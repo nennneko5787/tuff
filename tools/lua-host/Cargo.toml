@@ -12,6 +12,9 @@ crate-type = ["cdylib"]
 [dependencies]
 tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
 piccolo = "0.3"
+# piccolo -> rand -> getrandom needs a source on wasm32-unknown-unknown;
+# the plugin has no browser JS, so provide a custom (deterministic) one.
+getrandom = { version = "0.2", features = ["custom"] }
 
 [profile.release]
 opt-level = "s"

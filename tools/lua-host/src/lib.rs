@@ -13,7 +13,7 @@
 
 #![deny(deprecated)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use piccolo::compiler::Compiler;
@@ -21,6 +21,28 @@ use piccolo::fuel::Fuel;
 use piccolo::{Executor, Lua};
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
+
+// piccolo -> rand -> getrandom needs a random source on wasm32; the plugin
+// sandbox has no browser JS, so provide a small deterministic one.
+thread_local! {
+    static RNG: Cell<u64> = const { Cell::new(0x9E37_79B9_7F4A_7C15) };
+}
+
+fn custom_getrandom(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    RNG.with(|cell| {
+        let mut x = cell.get();
+        for byte in buf {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *byte = (x & 0xFF) as u8;
+        }
+        cell.set(x);
+    });
+    Ok(())
+}
+
+getrandom::register_custom_getrandom!(custom_getrandom);
 
 thread_local! {
     static LUA: RefCell<Option<Lua>> = const { RefCell::new(None) };
