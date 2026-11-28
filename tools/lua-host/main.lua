@@ -8,12 +8,20 @@ tuff.log("info", "hello from lua")
 
 tuff.on("chat", function(ctx)
     tuff.log("info", util.chat_line(ctx))
+    -- ctx is a player object: use its methods.
+    ctx:tell_minimessage("<gray>" .. ctx.message .. "</gray>")
 end)
 
 tuff.on("join", function(ctx)
-    tuff.log("info", ctx.name .. " joined")
+    ctx:tell_minimessage("<green>Welcome, " .. ctx.name .. "!")
 end)
 
 tuff.on("leave", function(ctx)
     tuff.log("info", ctx.name .. " left")
 end)
+
+-- Look up any online player by name and act on them.
+local target = tuff.player_by_name("Steve")
+if target then
+    target:tell("hello from lua")
+end
