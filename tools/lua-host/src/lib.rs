@@ -197,6 +197,76 @@ fn install(lua: &Lua) {
         .expect("create tuff.after");
     tuff.set("after", after_fn).expect("set tuff.after");
 
+    // tuff.tell_minimessage(text): MiniMessage to the acting player.
+    let tell_mm = lua
+        .create_function(|_, text: String| -> mlua::Result<()> {
+            if let Some(player) = acting::player() {
+                player
+                    .tell_minimessage(&text)
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.tell_minimessage");
+    tuff.set("tell_minimessage", tell_mm).ok();
+
+    // tuff.broadcast_minimessage(text): MiniMessage to everyone.
+    let broadcast_mm = lua
+        .create_function(|_, text: String| -> mlua::Result<()> {
+            tuff_plugin_sdk::world::broadcast_minimessage(&text)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))
+        })
+        .expect("create tuff.broadcast_minimessage");
+    tuff.set("broadcast_minimessage", broadcast_mm).ok();
+
+    // tuff.minimessage_parse(text) -> component JSON.
+    let mm_parse = lua
+        .create_function(|_, text: String| -> mlua::Result<String> {
+            tuff_plugin_sdk::world::minimessage_parse(&text)
+                .map_err(mlua::Error::RuntimeError)
+        })
+        .expect("create tuff.minimessage_parse");
+    tuff.set("minimessage_parse", mm_parse).ok();
+
+    // tuff.player_by_name(name) -> {name, uuid} or nil.
+    let by_name = lua
+        .create_function(|lua, name: String| -> mlua::Result<Option<Table>> {
+            let Some(player) = tuff_plugin_sdk::world::player_by_name(&name) else {
+                return Ok(None);
+            };
+            let table = lua.create_table()?;
+            table.set("name", player.name.clone())?;
+            table.set("uuid", format!("{:?}", player.uuid))?;
+            Ok(Some(table))
+        })
+        .expect("create tuff.player_by_name");
+    tuff.set("player_by_name", by_name).ok();
+
+    // tuff.tell_to(name, text): tell a player by name.
+    let tell_to = lua
+        .create_function(|_, (name, text): (String, String)| -> mlua::Result<()> {
+            if let Some(player) = tuff_plugin_sdk::world::player_by_name(&name) {
+                player
+                    .tell(text)
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.tell_to");
+    tuff.set("tell_to", tell_to).ok();
+
+    // tuff.give_to(name, item, count).
+    let give_to = lua
+        .create_function(|_, (name, item, count): (String, String, u32)| -> mlua::Result<()> {
+            if let Some(player) = tuff_plugin_sdk::world::player_by_name(&name) {
+                player
+                    .give(&item, count)
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.give_to");
+    tuff.set("give_to", give_to).ok();
     tuff.set("_handlers", lua.create_table().unwrap()).ok();
     tuff.set("_timers", lua.create_table().unwrap()).ok();
     lua.globals().set("tuff", tuff).expect("set global tuff");

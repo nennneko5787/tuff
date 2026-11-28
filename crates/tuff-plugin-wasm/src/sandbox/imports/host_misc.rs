@@ -255,6 +255,57 @@ impl State {
         self.effects.rich_tells.push((uuid_of(player), message));
         Ok(Ok(()))
     }
+    pub(in crate::sandbox) fn host_tell_minimessage(
+        &mut self,
+        player: Uuid,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.running() {
+            return Ok(Err(HostError::WrongPhase));
+        }
+        if self.messages() >= self.limits.messages {
+            return Ok(Err(HostError::LimitReached));
+        }
+        let message = tuff_core::minimessage::parse(text);
+        self.effects.rich_tells.push((uuid_of(player), message));
+        Ok(Ok(()))
+    }
+
+    pub(in crate::sandbox) fn host_broadcast_minimessage(
+        &mut self,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.running() {
+            return Ok(Err(HostError::WrongPhase));
+        }
+        if self.messages() >= self.limits.messages {
+            return Ok(Err(HostError::LimitReached));
+        }
+        let message = tuff_core::minimessage::parse(text);
+        self.effects.rich_broadcasts.push(message);
+        Ok(Ok(()))
+    }
+
+    pub(in crate::sandbox) fn host_minimessage_parse(
+        &mut self,
+        text: &str,
+    ) -> value::Result<Result<String, String>> {
+        let component = tuff_core::minimessage::parse(text);
+        match serde_json::to_string(&component) {
+            Ok(json) => Ok(Ok(json)),
+            Err(error) => Ok(Err(error.to_string())),
+        }
+    }
+
+    pub(in crate::sandbox) fn host_player_by_name(
+        &mut self,
+        name: &str,
+    ) -> value::Result<Option<wit::Player>> {
+        Ok(crate::sandbox::state::online_players(self, None)
+            .into_iter()
+            .find(|(player, _)| player.name == name)
+            .map(|(player, _)| player))
+    }
 
     pub(in crate::sandbox) fn host_show_title(
         &mut self,

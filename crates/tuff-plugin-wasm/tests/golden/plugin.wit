@@ -1618,6 +1618,9 @@ interface host {
     /// and hover events: at most 32 spans, each text, hover, insertion
     /// and click value at most 256 bytes. Counts against the message limit.
     tell-rich: func(player: uuid, spans: list<rich-span>) -> result<_, host-error>;
+    tell-minimessage: func(player: uuid, text: string) -> result<_, host-error>;
+    broadcast-minimessage: func(text: string) -> result<_, host-error>;
+    minimessage-parse: func(text: string) -> result<string, string>;
     /// Queues a title and subtitle for an online player (legacy `\u{a7}`
     /// codes style them, as in messages); times are in ticks. Either text
     /// may be empty.
@@ -1661,6 +1664,7 @@ interface host {
 
     /// The player the current call acts for.
     acting-player: func() -> option<player>;
+    player-by-name: func(name: string) -> option<player>;
     acting-location: func() -> option<location>;
     /// Whether the acting player holds `node`; none without one.
     @since(version = 0.1.0)

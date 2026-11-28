@@ -325,6 +325,7 @@ impl State {
             + effects.broadcasts.len()
             + effects.tells.len()
             + effects.rich_tells.len()
+            + effects.rich_broadcasts.len()
     }
 
     pub(super) fn message(&mut self, text: &str, broadcast: bool) -> Result<(), HostError> {

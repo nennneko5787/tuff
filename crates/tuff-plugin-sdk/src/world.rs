@@ -412,6 +412,7 @@ impl From<&Entity> for EntityRef {
 pub trait PlayerExt {
     /// Messages the player from any callback.
     fn tell(&self, text: impl AsRef<str>) -> Result<(), crate::HostError>;
+    fn tell_minimessage(&self, text: &str) -> Result<(), crate::HostError>;
 
     /// Messages the player with click and hover events; see [`Rich`].
     fn tell_rich(&self, message: &crate::text::Rich) -> Result<(), crate::HostError>;
@@ -614,6 +615,10 @@ impl PlayerExt for Player {
         host::tell(self.uuid, text.as_ref()).map_err(Into::into)
     }
 
+    fn tell_minimessage(&self, text: &str) -> Result<(), crate::HostError> {
+        host::tell_minimessage(self.uuid, text).map_err(Into::into)
+    }
+
     fn tell_rich(&self, message: &crate::text::Rich) -> Result<(), crate::HostError> {
         host::tell_rich(self.uuid, message.spans()).map_err(Into::into)
     }
@@ -799,4 +804,19 @@ mod tests {
         );
         assert_eq!(BlockState::from("x").to_string(), "x");
     }
+}
+
+/// Looks up an online player by exact name.
+pub fn player_by_name(name: &str) -> Option<Player> {
+    host::player_by_name(name)
+}
+
+/// Parses MiniMessage markup into a text component JSON string.
+pub fn minimessage_parse(text: &str) -> Result<String, String> {
+    host::minimessage_parse(text)
+}
+
+/// Broadcasts MiniMessage markup to everyone.
+pub fn broadcast_minimessage(text: &str) -> Result<(), crate::HostError> {
+    host::broadcast_minimessage(text).map_err(Into::into)
 }

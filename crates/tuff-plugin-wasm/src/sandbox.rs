@@ -215,6 +215,8 @@ pub struct Effects {
     /// `(player uuid, text)` for players other than the acting one.
     pub tells: Vec<(u128, String)>,
     pub rich_tells: Vec<(u128, tuff_item::text::TextComponent)>,
+    /// Rich (MiniMessage) broadcasts to everyone.
+    pub rich_broadcasts: Vec<tuff_item::text::TextComponent>,
     /// `(delay in server ticks, token)`.
     pub timers: Vec<(u64, u32)>,
     /// Changes to the persistent store, in order; `None` removes.
@@ -1144,6 +1146,25 @@ impl Imports for State {
 
     fn host_acting_player(&mut self) -> value::Result<Option<wit::Player>> {
         State::host_acting_player(self)
+    }
+    fn host_player_by_name(&mut self, name: &str) -> value::Result<Option<wit::Player>> {
+        State::host_player_by_name(self, name)
+    }
+
+    fn host_minimessage_parse(&mut self, text: &str) -> value::Result<Result<String, String>> {
+        State::host_minimessage_parse(self, text)
+    }
+
+    fn host_tell_minimessage(
+        &mut self,
+        player: Uuid,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        State::host_tell_minimessage(self, player, text)
+    }
+
+    fn host_broadcast_minimessage(&mut self, text: &str) -> value::Result<Result<(), HostError>> {
+        State::host_broadcast_minimessage(self, text)
     }
 
     fn host_acting_location(&mut self) -> value::Result<Option<Location>> {

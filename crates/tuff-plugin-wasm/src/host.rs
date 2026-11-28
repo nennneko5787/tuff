@@ -1235,6 +1235,13 @@ impl Actor {
                 .send(CoordinatorMessage::Announce(text(message)))
                 .await;
         }
+        for message in effects.rich_broadcasts {
+            let _ = self
+                .shared
+                .coordinator
+                .send(CoordinatorMessage::Announce(message))
+                .await;
+        }
         if !effects.timers.is_empty() {
             let now = *self.shared.server_ticks.borrow();
             let generation = self.plugins.get(id).map_or(0, |plugin| plugin.generation);
