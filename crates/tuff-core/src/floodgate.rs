@@ -195,10 +195,17 @@ pub struct Skin {
 /// `None` when there is nothing to fetch (no subscription, or no answer).
 pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
     if subscribe_id == -1 {
+        log::debug!("floodgate: no skin subscription (subscribe id -1)");
         return None;
     }
     let url = format!("{WEBSOCKET_URL}?subscribed_to={subscribe_id}&verify_code={verify_code}");
-    let (mut socket, _) = tokio_tungstenite::connect_async(url).await.ok()?;
+    let (mut socket, _) = match tokio_tungstenite::connect_async(url).await {
+        Ok(connected) => connected,
+        Err(error) => {
+            log::debug!("floodgate: skin websocket connect failed: {error}");
+            return None;
+        }
+    };
     while let Some(message) = socket.next().await {
         let text = match message.ok()? {
             tokio_tungstenite::tungstenite::Message::Text(text) => text,
@@ -213,6 +220,7 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
             continue;
         }
         if !json.get("success").and_then(Value::as_bool).unwrap_or(false) {
+            log::debug!("floodgate: skin upload failed for subscribe {subscribe_id}");
             return None;
         }
         let data = json.get("data")?;
@@ -225,16 +233,17 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
 
 /// The whole handshake path: the skin for a `server_address`, if it carries
 /// Floodgate data this key can read and the upload service answers.
-pub async fn skin_from_handshake(
-    key: &Key,
-    server_address: &str,
-    timeout: Duration,
-) -> Option<Skin> {
+pub async fn skin_from_handshake(key: &Key, server_address: &str, timeout: Duration) -> Option<Skin> {
     let (part, version) = separate(server_address);
     if version != Some(VERSION) {
         return None;
     }
     let data = BedrockData::parse(&decrypt(key, part?).ok()?)?;
+    log::debug!(
+        "floodgate: handshake read (subscribe {}, verify {}), fetching skin",
+        data.subscribe_id,
+        data.verify_code
+    );
     tokio::time::timeout(timeout, fetch_skin(data.subscribe_id, &data.verify_code))
         .await
         .ok()
