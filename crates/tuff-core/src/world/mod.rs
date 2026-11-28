@@ -1085,6 +1085,9 @@ impl World {
                 }
             }));
         }
+        // Write tuff.properties once at startup so it lists every setting
+        // (with defaults), not only the ones changed from default.
+        let _ = config_handle.send(config_actor::ConfigRequest::Settings(settings.all_text()));
         tokio::spawn(RegionManager::new(shared.clone(), manager_rx).run());
         let (tick_times, _) = tokio::sync::broadcast::channel(TICK_TIMES_BACKLOG);
         tokio::spawn(

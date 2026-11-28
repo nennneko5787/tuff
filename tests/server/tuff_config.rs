@@ -74,7 +74,12 @@ async fn settings_persist_across_restarts_and_keep_the_file_tidy() {
     .await;
     assert!(again[0].contains("tuff.http.port = 8123"), "{again:?}");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(!text.contains("tuff.http.host"), "back to default: {text}");
+    // Every key is written with its default, so a reset key is present at
+    // its default value rather than removed.
+    assert!(
+        text.contains("tuff.http.host=0.0.0.0"),
+        "back to default: {text}"
+    );
     assert!(text.contains("other.plugin.key=keep me\n"), "{text}");
 }
 

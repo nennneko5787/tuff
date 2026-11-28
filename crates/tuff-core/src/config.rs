@@ -420,7 +420,7 @@ impl ConfigStore {
             }));
         }
         if let (true, Some(sink)) = (persist && saved && stored_changed, &inner.sink) {
-            sink(snapshot(&inner));
+            sink(snapshot_all(&inner));
         }
         Ok(())
     }
@@ -451,6 +451,13 @@ impl ConfigStore {
     /// The saved settings as key and text pairs.
     pub fn saved_text(&self) -> Vec<(String, String)> {
         snapshot(&self.lock())
+    }
+
+    /// Every saved key with its stored value, defaults included, as key and
+    /// text pairs. This is what `tuff.properties` is written from, so the
+    /// file lists every setting (not only the ones changed from default).
+    pub fn all_text(&self) -> Vec<(String, String)> {
+        snapshot_all(&self.lock())
     }
 
     pub fn reset(&self, name: &str) -> Result<(), ConfigError> {
@@ -502,6 +509,20 @@ fn snapshot(inner: &Inner) -> Vec<(String, String)> {
         .entries
         .values()
         .filter(|e| e.key.saved && e.stored != e.key.default)
+        .map(|e| (e.key.name.clone(), e.stored.to_string()))
+        .chain(inner.orphans.iter().map(|(k, v)| (k.clone(), v.clone())))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+/// Like [`snapshot`], but every saved key is included with its stored value
+/// (the default when unset), so the written file lists all settings.
+fn snapshot_all(inner: &Inner) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = inner
+        .entries
+        .values()
+        .filter(|e| e.key.saved)
         .map(|e| (e.key.name.clone(), e.stored.to_string()))
         .chain(inner.orphans.iter().map(|(k, v)| (k.clone(), v.clone())))
         .collect();
