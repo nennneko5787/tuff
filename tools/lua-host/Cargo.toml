@@ -1,0 +1,22 @@
+[package]
+name = "lua-host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "lua_host"
+crate-type = ["cdylib"]
+
+[dependencies]
+tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true
+
+[workspace]
