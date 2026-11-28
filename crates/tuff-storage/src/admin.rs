@@ -374,7 +374,10 @@ impl ServerProperties {
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = String::from("#Minecraft server properties\n");
+        let mut out = String::from(
+            "#Minecraft server properties\n\
+             # Keys this version defines are settable; any other key is kept as-is.\n",
+        );
         for (key, value) in self.entries() {
             out.push_str(&key);
             out.push('=');

@@ -371,9 +371,10 @@ fn value_suggestions(key: &Key, store: &ConfigStore) -> Vec<String> {
 async fn config(ctx: &mut Context<'_>) -> Result<i32, CommandError> {
     let store = ctx.shared().config.clone();
     let Some(Value::Str(name)) = ctx.arg("key").cloned() else {
-        let names = store.names();
+        let mut names = store.names();
+        names.extend(crate::minecraft_config::names());
         ctx.reply(text(format!(
-            "{} config keys: {}",
+            "{} settable config keys: {}",
             names.len(),
             names.join(", ")
         )));

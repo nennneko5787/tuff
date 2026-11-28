@@ -551,7 +551,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             fs::read_to_string(dir.path().join(PROPERTIES_FILE)).unwrap(),
-            "#Minecraft server properties\nenforce-whitelist=false\n\
+            "#Minecraft server properties\n\
+             # Keys this version defines are settable; any other key is kept as-is.\n\
+             enforce-whitelist=false\n\
              function-permission-level=2\nmotd=Hi\nop-permission-level=4\nwhite-list=true\n"
         );
     }

@@ -140,17 +140,21 @@ impl Coordinator {
     }
 
     /// The properties to write: command-line overrides are for this run
-    /// only, so their keys go back to what the file held.
+    /// only, so their keys go back to what the file held. Every key this
+    /// version defines is written with its default when unset, so the file
+    /// lists what can be set; unknown keys already in it are kept as-is.
     pub(super) fn properties_to_save(&self) -> ServerProperties {
-        if self.property_baseline.is_empty() {
-            return self.properties.clone();
-        }
         let mut entries = self.properties.entries();
         for (key, saved) in &self.property_baseline {
             match saved {
                 Some(value) => entries.insert(key.clone(), value.clone()),
                 None => entries.remove(key),
             };
+        }
+        for spec in crate::property_spec::PROPERTIES {
+            entries
+                .entry(spec.name.to_owned())
+                .or_insert_with(|| spec.default.to_owned());
         }
         ServerProperties::from_entries(entries)
     }
