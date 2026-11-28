@@ -299,6 +299,10 @@ impl Coordinator {
             lock: config.lock,
         };
         coordinator.sync_gameplay_properties();
+        // Write server.properties once at startup so it lists every key this
+        // version defines (with defaults) right away, not only after the first
+        // change.
+        coordinator.save_config(ConfigRequest::Properties(coordinator.properties_to_save()));
         coordinator
     }
 

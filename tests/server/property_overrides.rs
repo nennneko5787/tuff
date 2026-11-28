@@ -44,14 +44,18 @@ async fn property_override_wins_and_is_not_written_back() {
     let instance = TempDir::new();
     let file = instance.path().join("server.properties");
     std::fs::write(&file, "enable-code-of-conduct=true\n").unwrap();
-    let before = std::fs::read_to_string(&file).unwrap();
     let server = server(&instance, &[("minecraft.enable-code-of-conduct", "false")]);
     let handle = server.handle();
     let task = tokio::spawn(server.run());
     handle.local_addrs().await.unwrap();
     handle.shutdown().await.unwrap();
     task.await.unwrap().unwrap();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    // The override is for this run only: the file keeps the baseline value,
+    // and now lists every key this version defines (with defaults).
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("enable-code-of-conduct=true"), "{saved}");
+    assert!(!saved.contains("enable-code-of-conduct=false"), "{saved}");
+    assert!(saved.contains("white-list=true"), "{saved}");
 }
 
 #[tuff_core::watchdog]
