@@ -121,7 +121,7 @@ impl Plugin for LuaHost {
 plugin!(LuaHost {
     id: "lua-host",
     version: "0.5.0",
-    description = "Runs main.lua (Lua 5.3, piccolo) from the plugin directory",
+    description: "Runs main.lua (Lua 5.3, piccolo) from the plugin directory",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
     ],
