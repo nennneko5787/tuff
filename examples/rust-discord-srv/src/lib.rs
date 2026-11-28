@@ -33,14 +33,21 @@ const COLOR_LEAVE: u32 = 0x747F8D;
 const COLOR_DEATH: u32 = 0xED4245;
 const COLOR_CHAT: u32 = 0x5865F2;
 
+/// A player as the bridge tracks them, like a Bukkit `Player` value: the
+/// identity plus what the bridge has learned (name, last attacker).
+#[derive(Clone, Debug)]
+struct TrackedPlayer {
+    name: String,
+    /// The last attacker's uuid, from the damage filter.
+    last_attacker: Option<(u64, u64)>,
+}
+
 #[derive(Default)]
 struct Bridge {
     queue: VecDeque<String>,
     sending: bool,
-    /// Player uuid -> name, learned from joins and chat.
-    names: HashMap<(u64, u64), String>,
-    /// Victim player uuid -> the last attacker's uuid.
-    last_attacker: HashMap<(u64, u64), (u64, u64)>,
+    /// Known players by uuid.
+    players: HashMap<(u64, u64), TrackedPlayer>,
 }
 
 fn key(uuid: &Uuid) -> (u64, u64) {
@@ -183,7 +190,13 @@ impl Plugin for DiscordSrv {
 
         on::<ev::Join>(|player| {
             bridge(|b| {
-                b.names.insert(key(&player.uuid), player.name.clone());
+                b.players.insert(
+                    key(&player.uuid),
+                    TrackedPlayer {
+                        name: player.name.clone(),
+                        last_attacker: None,
+                    },
+                );
             });
             enqueue(embed(
                 COLOR_JOIN,
@@ -202,7 +215,13 @@ impl Plugin for DiscordSrv {
 
         on::<ev::Chat>(|chat| {
             bridge(|b| {
-                b.names.insert(key(&chat.player.uuid), chat.player.name.clone());
+                b.players
+                    .entry(key(&chat.player.uuid))
+                    .and_modify(|p| p.name = chat.player.name.clone())
+                    .or_insert_with(|| TrackedPlayer {
+                        name: chat.player.name.clone(),
+                        last_attacker: None,
+                    });
             });
             enqueue(embed(
                 COLOR_CHAT,
@@ -218,8 +237,15 @@ impl Plugin for DiscordSrv {
             let Some(attacker) = &hit.attacker else {
                 return;
             };
+            let attacker = key(attacker);
             bridge(|b| {
-                b.last_attacker.insert(key(&victim.uuid), key(attacker));
+                b.players
+                    .entry(key(&victim.uuid))
+                    .and_modify(|p| p.last_attacker = Some(attacker))
+                    .or_insert_with(|| TrackedPlayer {
+                        name: victim.name.clone(),
+                        last_attacker: Some(attacker),
+                    });
             });
         })?;
 
@@ -229,12 +255,13 @@ impl Plugin for DiscordSrv {
                 "{:.1}, {:.1}, {:.1}",
                 death.pos.x, death.pos.y, death.pos.z
             );
-            // A player killer's name is known from the last matched hit; a
-            // mob killer is not in the event, so fall back to the cause.
+            // A player killer's name is known from the tracked player; a mob
+            // killer is not in the event, so fall back to the cause.
             let killer = bridge(|b| {
-                b.last_attacker
+                b.players
                     .get(&key(&death.player.uuid))
-                    .and_then(|attacker| b.names.get(attacker).cloned())
+                    .and_then(|p| p.last_attacker)
+                    .and_then(|attacker| b.players.get(&attacker).map(|p| p.name.clone()))
             });
             let description = match killer {
                 Some(killer) => format!(
