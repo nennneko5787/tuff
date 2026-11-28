@@ -2,30 +2,32 @@
 //! A prototype Lua scripting host for tuff.
 //!
 //! It embeds Lua 5.4 (`mlua`, vendored) in a WebAssembly plugin, loads every
-//! `.lua` file under the plugin directory (so scripts can be split across
-//! files/folders and use `require("name")`), and forwards events to the
-//! script's `tuff.on(event, fn)` handlers. `tuff.log(level, message)` writes to
-//! the server log.
+//! `.lua` file under the plugin directory (scripts can be split across
+//! files/folders and use `require("name")`), and exposes a `tuff` API plus
+//! `tuff.on(event, fn)` handlers.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
 //! Prototype: `mlua` vendored compiles C, so the wasm target needs a C
-//! toolchain (clang). The `tuff` API is intentionally small; it is meant to be
-//! extended (commands, world, items, store, timers, ...).
+//! toolchain (clang). The API covers what the plugin ABI exposes; player-aspect
+//! chat/break/place, client-side block display and MiniMessage parsing are not
+//! in the ABI and are not provided.
 
 #![deny(deprecated)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use mlua::{Function, Lua, Table};
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
+use tuff_plugin_sdk::world::acting;
 
 thread_local! {
     static LUA: RefCell<Option<Lua>> = const { RefCell::new(None) };
     /// Preloaded `.lua` sources by relative path, read once at `enable`.
     static SOURCES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
 }
 
 fn with_lua<R>(f: impl FnOnce(&Lua) -> R) -> Option<R> {
@@ -35,7 +37,12 @@ fn with_lua<R>(f: impl FnOnce(&Lua) -> R) -> Option<R> {
     })
 }
 
-/// Installs the `tuff` table and a `require` that loads from `SOURCES`.
+fn tuff_table(lua: &Lua) -> Table {
+    lua.globals()
+        .get::<_, Table>("tuff")
+        .expect("tuff table installed")
+}
+
 fn install(lua: &Lua) {
     // require("foo.bar") -> foo/bar.lua, cached in __loaded.
     let require = lua
@@ -60,6 +67,7 @@ fn install(lua: &Lua) {
     lua.globals().set("require", require).expect("set require");
 
     let tuff = lua.create_table().expect("create tuff table");
+
     let log = lua
         .create_function(|_, (level, message): (String, String)| {
             let level = match level.as_str() {
@@ -77,7 +85,7 @@ fn install(lua: &Lua) {
     // tuff.on(event, fn): store the handler in tuff._handlers.
     let on = lua
         .create_function(|lua, (event, handler): (String, Function)| -> mlua::Result<()> {
-            let tuff: Table = lua.globals().get("tuff")?;
+            let tuff = tuff_table(lua);
             let handlers: Table = tuff
                 .get("_handlers")
                 .unwrap_or_else(|_| lua.create_table().unwrap());
@@ -88,15 +96,144 @@ fn install(lua: &Lua) {
         .expect("create tuff.on");
     tuff.set("on", on).expect("set tuff.on");
 
+    // tuff.broadcast(text): every player.
+    let broadcast = lua
+        .create_function(|_, text: String| {
+            broadcast(&text);
+            Ok(())
+        })
+        .expect("create tuff.broadcast");
+    tuff.set("broadcast", broadcast).expect("set tuff.broadcast");
+
+    // tuff.tell(text): the acting player (the event/command's player).
+    let tell = lua
+        .create_function(|_, text: String| -> mlua::Result<()> {
+            if let Some(player) = acting::player() {
+                player.tell(text).map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.tell");
+    tuff.set("tell", tell).expect("set tuff.tell");
+
+    // tuff.action_bar(text): the acting player.
+    let action_bar = lua
+        .create_function(|_, text: String| -> mlua::Result<()> {
+            if let Some(player) = acting::player() {
+                player
+                    .action_bar(Span::new(text))
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.action_bar");
+    tuff.set("action_bar", action_bar).expect("set tuff.action_bar");
+
+    // tuff.block_get(x, y, z) -> state string (acting player's dimension).
+    let block_get = lua
+        .create_function(|_, (x, y, z): (i32, i32, i32)| -> mlua::Result<Option<String>> {
+            let Some(world) = acting::world() else { return Ok(None) };
+            world
+                .block(BlockPos::new(x, y, z))
+                .map(Some)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))
+        })
+        .expect("create tuff.block_get");
+    tuff.set("block_get", block_get).expect("set tuff.block_get");
+
+    // tuff.block_set(x, y, z, state): world write (not as a player).
+    let block_set = lua
+        .create_function(|_, (x, y, z, state): (i32, i32, i32, String)| -> mlua::Result<()> {
+            let Some(world) = acting::world() else { return Ok(()) };
+            world
+                .set_block(BlockPos::new(x, y, z), &state)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))
+        })
+        .expect("create tuff.block_set");
+    tuff.set("block_set", block_set).expect("set tuff.block_set");
+
+    // tuff.give(item, count): the acting player.
+    let give = lua
+        .create_function(|_, (item, count): (String, u32)| -> mlua::Result<()> {
+            if let Some(player) = acting::player() {
+                player
+                    .give(&item, count)
+                    .map_err(|e| mlua::Error::RuntimeError(e.to_string()))?;
+            }
+            Ok(())
+        })
+        .expect("create tuff.give");
+    tuff.set("give", give).expect("set tuff.give");
+
+    // tuff.teleport(x, y, z): the acting player.
+    let teleport = lua
+        .create_function(|_, (x, y, z): (f64, f64, f64)| -> mlua::Result<()> {
+            let (Some(player), Some(world)) = (acting::player(), acting::world()) else {
+                return Ok(());
+            };
+            player
+                .teleport(&world, Vec3 { x, y, z }, None)
+                .map_err(|e| mlua::Error::RuntimeError(e.to_string()))
+        })
+        .expect("create tuff.teleport");
+    tuff.set("teleport", teleport).expect("set tuff.teleport");
+
+    // tuff.every(ticks, fn) / tuff.after(ticks, fn): timers.
+    let every_fn = lua
+        .create_function(|lua, (ticks, handler): (u64, Function)| -> mlua::Result<()> {
+            let id = store_timer(lua, handler)?;
+            every(ticks, move || with_lua(|lua| call_timer(lua, id)));
+            Ok(())
+        })
+        .expect("create tuff.every");
+    tuff.set("every", every_fn).expect("set tuff.every");
+
+    let after_fn = lua
+        .create_function(|lua, (ticks, handler): (u64, Function)| -> mlua::Result<()> {
+            let id = store_timer(lua, handler)?;
+            after(ticks, move || with_lua(|lua| call_timer(lua, id)));
+            Ok(())
+        })
+        .expect("create tuff.after");
+    tuff.set("after", after_fn).expect("set tuff.after");
+
     tuff.set("_handlers", lua.create_table().unwrap()).ok();
+    tuff.set("_timers", lua.create_table().unwrap()).ok();
     lua.globals().set("tuff", tuff).expect("set global tuff");
 }
 
-fn call_handler(lua: &Lua, event: &str, fields: &[(&str, String)]) {
-    let tuff: Table = match lua.globals().get("tuff") {
-        Ok(tuff) => tuff,
+fn store_timer(lua: &Lua, handler: Function) -> mlua::Result<u64> {
+    let tuff = tuff_table(lua);
+    let timers: Table = tuff
+        .get("_timers")
+        .unwrap_or_else(|_| lua.create_table().unwrap());
+    let id = NEXT_ID.with(|cell| {
+        let id = cell.get();
+        cell.set(id + 1);
+        id
+    });
+    timers.set(id, handler)?;
+    tuff.set("_timers", timers)?;
+    Ok(id)
+}
+
+fn call_timer(lua: &Lua, id: u64) {
+    let tuff = tuff_table(lua);
+    let timers: Table = match tuff.get("_timers") {
+        Ok(timers) => timers,
         Err(_) => return,
     };
+    let handler: Function = match timers.get(id) {
+        Ok(handler) => handler,
+        Err(_) => return,
+    };
+    if let Err(error) = handler.call::<_, ()>(()) {
+        log(Level::Warn, &format!("lua timer {id} failed: {error}"));
+    }
+}
+
+fn call_handler(lua: &Lua, event: &str, fields: &[(&str, String)]) {
+    let tuff = tuff_table(lua);
     let handlers: Table = match tuff.get("_handlers") {
         Ok(handlers) => handlers,
         Err(_) => return,
@@ -229,8 +366,8 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.2.0",
-    description = "Runs main.lua + require() modules (Lua 5.4) and forwards events",
+    version: "0.3.0",
+    description = "Runs main.lua + require() modules (Lua 5.4) with a broad tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
     ],
