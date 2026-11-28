@@ -61,6 +61,14 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Configure Bun
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          Write-Host "Bun executable: $bun"
+          & $bun --version
+          "BUN=$bun" >> $env:GITHUB_ENV
+
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
