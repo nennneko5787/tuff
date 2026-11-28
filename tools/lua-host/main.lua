@@ -1,16 +1,19 @@
--- tuff Lua host sample.
--- Hot reload: edit this file, then run `/tuff plugin reload lua-host`.
+-- tuff Lua host sample (main entry).
+-- Split logic across files/folders and load them with require("name").
+-- Hot reload: edit any .lua file, then `/tuff plugin reload lua-host`.
+
+local util = require("util")
 
 tuff.log("info", "hello from lua")
 
-function on_chat(ctx)
-    tuff.log("info", ctx.name .. ": " .. ctx.message)
-end
+tuff.on("chat", function(ctx)
+    tuff.log("info", util.chat_line(ctx))
+end)
 
-function on_join(ctx)
+tuff.on("join", function(ctx)
     tuff.log("info", ctx.name .. " joined")
-end
+end)
 
-function on_leave(ctx)
+tuff.on("leave", function(ctx)
     tuff.log("info", ctx.name .. " left")
-end
+end)

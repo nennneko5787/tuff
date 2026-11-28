@@ -1,52 +1,52 @@
 # lua-host (prototype)
 
-A prototype that lets you write plugin logic in **Lua 5.4** and hot-reload it.
-It embeds a Lua VM (`mlua`, vendored) in a WebAssembly plugin, loads
-`main.lua` from the plugin directory, and forwards chat/join/leave to the
-script.
+Write plugin logic in **Lua 5.4** and hot-reload it. The plugin embeds a Lua
+VM (`mlua`, vendored) in WebAssembly, loads **every `.lua` file** under its
+directory (so you can split code across files/folders and use
+`require("name")`), and forwards events to `tuff.on(event, fn)` handlers.
 
-> Prototype: only events + logging are wired. Commands cannot be registered
-> from Lua (the ABI allows that only in `register`), and the `mlua` vendored
-> build compiles C, so the wasm target needs a C toolchain (clang) available.
+> Prototype. `mlua` vendored compiles C, so the wasm target needs a C
+> toolchain (clang). The `tuff` API is intentionally small and meant to grow
+> (commands, world, items, store, timers, ...).
 
-## Build
+## Build & install
 
 ```sh
 cargo build --release --target wasm32-unknown-unknown --manifest-path tools/lua-host/Cargo.toml
 mkdir -p plugins/lua-host
 cp tools/lua-host/target/wasm32-unknown-unknown/release/lua_host.wasm plugins/lua-host/
-cp tools/lua-host/main.lua plugins/lua-host/
+cp tools/lua-host/main.lua tools/lua-host/util.lua plugins/lua-host/
 ```
 
-The plugin reads `main.lua` from its own directory (`plugins/lua-host/`).
+The plugin reads every `.lua` file in its own directory (`plugins/lua-host/`),
+recursively.
 
-## Use
+## Script API
 
-Start the server, then:
-
-```
-/tuff plugin load lua-host
-```
-
-The script's `on_chat` / `on_join` / `on_leave` are called with a table
-(`{ name = ..., message = ... }`), and `tuff.log(level, message)` writes to the
-server log (`level` = `"info" | "warn" | "error" | "debug"`).
+- `tuff.log(level, message)` — `level` = `"info" | "warn" | "error" | "debug"`.
+- `tuff.on(event, fn)` — `event` = `"chat" | "join" | "leave" | "block_break" | "block_place"`.
+  The handler gets a table:
+  - chat: `{ name, message }`
+  - join/leave: `{ name }`
+  - block_break/block_place: `{ x, y, z, state }`
+- `require("name")` — loads `name.lua` (dots become `/`, so `require("util")`
+  → `util.lua`, `require("lib.util")` → `lib/util.lua`), cached.
 
 ## Hot reload
 
-Edit `plugins/lua-host/main.lua`, then:
+Edit any `.lua` file, then:
 
 ```
 /tuff plugin reload lua-host
 ```
 
-The module is re-instantiated and `main.lua` is read again.
+The module is re-instantiated and every script is read again.
 
-## Next steps (if this direction is kept)
+## Next steps
 
-- Register a fixed set of commands in `register()` and dispatch to Lua
-  functions by name (since dynamic registration is not allowed).
-- Add a `tuff.command(name, fn)` shim backed by a pre-declared command table.
-- Swap `mlua` (C) for a pure-Rust Lua VM (e.g. `piccolo`) to drop the C
-  toolchain requirement and shrink the module.
-- Expose more of the SDK (`world`, `items`, `store`, timers) to Lua.
+- Register a fixed command table in `register()` and dispatch to Lua
+  functions (dynamic command registration is not allowed by the ABI).
+- Expose more of the SDK: `world` (blocks/teleport), `items`, `store`,
+  timers (`every`/`after`), settings, `broadcast`.
+- Swap `mlua` (C) for a pure-Rust VM (e.g. `piccolo`) to drop the C
+  toolchain requirement.
