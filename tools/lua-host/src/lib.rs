@@ -16,9 +16,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use piccolo::compiler::Compiler;
-use piccolo::fuel::Fuel;
-use piccolo::{Executor, Lua};
+use piccolo::compiler::interning::BasicInterner;
+use piccolo::compiler::{compile_chunk, parse_chunk};
+use piccolo::{Closure, Executor, Fuel, Function, Lua};
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
 
@@ -52,22 +52,28 @@ thread_local! {
 fn load_script(sources: HashMap<String, String>) {
     let main = sources.get("main.lua").cloned().unwrap_or_default();
     let mut lua = Lua::full();
-    let result = lua.enter(|ctx| -> Result<(), piccolo::Error<'_>> {
-        let prototype = Compiler::from_source(&main).compile(ctx)?;
-        let function = piccolo::Function::from_prototype(ctx, prototype);
+    let result = lua.enter(|ctx| -> Result<(), String> {
+        let mut interner = BasicInterner::default();
+        let chunk = parse_chunk(std::io::Cursor::new(main.as_bytes()), &mut interner)
+            .map_err(|e| e.to_string())?;
+        let compiled = compile_chunk(&chunk, &mut interner).map_err(|e| e.to_string())?;
+        let prototype = compiled.into_prototype();
+        let closure = Closure::new(ctx, prototype, None).map_err(|e| e.to_string())?;
+        let function = Function::from(closure);
         let executor = Executor::start(ctx, function, ());
-        let mut fuel = Fuel::new(10_000_000);
+        let mut fuel = Fuel::with(10_000_000);
         while !executor.step(ctx, &mut fuel) {
-            fuel = Fuel::new(10_000_000);
+            fuel = Fuel::with(10_000_000);
         }
         Ok(())
     });
-    if let Err(error) = result {
-        log::error!("lua-host: main.lua error: {error}");
-        return;
+    match result {
+        Ok(()) => {
+            LUA.with(|cell| *cell.borrow_mut() = Some(lua));
+            log(Level::Info, "lua-host: scripts loaded");
+        }
+        Err(error) => log(Level::Error, &format!("lua-host: main.lua error: {error}")),
     }
-    LUA.with(|cell| *cell.borrow_mut() = Some(lua));
-    log::info!("lua-host: scripts loaded");
 }
 
 /// Reads every `.lua` file under the plugin directory (recursively).
