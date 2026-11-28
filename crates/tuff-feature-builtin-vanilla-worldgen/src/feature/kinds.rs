@@ -206,6 +206,20 @@ pub fn register(registry: &mut Registry) {
             replace_with_barrier: BlockPredicate::parse(o.req("can_replace_with_barrier")?)?,
         }))
     });
+    registry.register("minecraft:random_patch", |r, v| {
+        let o = obj(
+            v,
+            &["tries", "xz_spread", "y_spread", "feature", "project"],
+            "random_patch",
+        )?;
+        Ok(Arc::new(RandomPatch {
+            tries: o.i32("tries")?,
+            xz_spread: o.i32("xz_spread")?,
+            y_spread: o.i32("y_spread")?,
+            feature: r.feature(o.req("feature")?)?,
+            project: o.bool_or("project", false)?,
+        }))
+    });
 }
 
 fn placed_list(registry: &mut Registry, value: &Value) -> Result<Vec<Arc<PlacedFeature>>> {
@@ -933,6 +947,49 @@ impl Feature for Lake {
             }
         }
         true
+    }
+}
+
+/// `minecraft:random_patch`: tries a feature at random offsets around the
+/// origin, stopping at the first placement that takes. `project` lifts the
+/// origin to the world surface first (used by a few patches).
+struct RandomPatch {
+    tries: i32,
+    xz_spread: i32,
+    y_spread: i32,
+    feature: Arc<dyn Feature>,
+    project: bool,
+}
+
+/// A random offset in `[-radius, radius)`, as the game's `nextInt` pairs do.
+fn spread(random: &mut impl RandomSource, radius: i32) -> i32 {
+    if radius <= 0 {
+        return 0;
+    }
+    random.next_int_bounded(radius) - random.next_int_bounded(radius)
+}
+
+impl Feature for RandomPatch {
+    fn place(&self, ctx: &mut PlaceContext, origin: BlockPos) -> bool {
+        let origin = if self.project {
+            let surface = ctx
+                .level
+                .height(HeightmapKind::WorldSurface, origin.x, origin.z);
+            BlockPos::new(origin.x, surface, origin.z)
+        } else {
+            origin
+        };
+        for _ in 0..self.tries {
+            let pos = BlockPos::new(
+                origin.x + spread(ctx.random, self.xz_spread),
+                origin.y + spread(ctx.random, self.y_spread),
+                origin.z + spread(ctx.random, self.xz_spread),
+            );
+            if self.feature.place(ctx, pos) {
+                return true;
+            }
+        }
+        false
     }
 }
 
