@@ -15,8 +15,9 @@
 //!   require("name")                 -- load a module (a .lua file) once
 //!
 //! A player object (from `tuff.player_by_name` or the `player` field of an
-//! event) has `name`/`uuid` fields and `tell`/`tell_minimessage`/`title`/
-//! `action_bar` methods.
+//! event) has `name`/`uuid` fields and methods: `tell`, `tell_minimessage`,
+//! `title`, `show_title`, `clear_title`, `action_bar`, `give`, `take`,
+//! `clear_inventory`, `heal`, `set_game_mode`, `teleport`.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -82,6 +83,34 @@ fn pop_u64(stack: &mut Stack) -> u64 {
         Value::Integer(i) => i.max(0) as u64,
         Value::Number(n) => n.max(0.0) as u64,
         _ => 0,
+    }
+}
+
+fn pop_opt_f64(stack: &mut Stack) -> Option<f64> {
+    match stack.pop_front() {
+        Value::Integer(i) => Some(i as f64),
+        Value::Number(n) => Some(n),
+        _ => None,
+    }
+}
+
+fn pop_f64(stack: &mut Stack) -> f64 {
+    pop_opt_f64(stack).unwrap_or(0.0)
+}
+
+fn pop_opt_u32(stack: &mut Stack) -> Option<u32> {
+    match stack.pop_front() {
+        Value::Integer(i) => Some(i.max(0) as u32),
+        Value::Number(n) => Some(n.max(0.0) as u32),
+        _ => None,
+    }
+}
+
+fn pop_opt_i32(stack: &mut Stack) -> Option<i32> {
+    match stack.pop_front() {
+        Value::Integer(i) => Some(i as i32),
+        Value::Number(n) => Some(n as i32),
+        _ => None,
     }
 }
 
@@ -159,6 +188,132 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         Ok(CallbackReturn::Return)
     });
     player.set(ctx, "action_bar", Value::from(action_bar_cb)).ok();
+
+    let give_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let count = pop_opt_u32(&mut stack).unwrap_or(1);
+        let item = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }.give(&item, count).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "give", Value::from(give_cb)).ok();
+
+    let take_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let all_or_nothing = matches!(stack.pop_front(), Value::Boolean(true));
+        let count = pop_opt_u32(&mut stack).unwrap_or(1);
+        let item = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }
+                    .take(&item, count, all_or_nothing)
+                    .ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "take", Value::from(take_cb)).ok();
+
+    let clear_inventory_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }.clear_inventory().ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "clear_inventory", Value::from(clear_inventory_cb)).ok();
+
+    let heal_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let food = pop_opt_i32(&mut stack);
+        let health = pop_opt_f64(&mut stack).map(|v| v as f32);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid") {
+                tuff_plugin_sdk::players::set_vitals(&uuid, health, food).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "heal", Value::from(heal_cb)).ok();
+
+    let gamemode_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let mode = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid") {
+                let mode = match mode.as_str() {
+                    "creative" => tuff_plugin_sdk::types::GameMode::Creative,
+                    "adventure" => tuff_plugin_sdk::types::GameMode::Adventure,
+                    "spectator" => tuff_plugin_sdk::types::GameMode::Spectator,
+                    _ => tuff_plugin_sdk::types::GameMode::Survival,
+                };
+                tuff_plugin_sdk::players::set_game_mode(&uuid, mode).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "set_game_mode", Value::from(gamemode_cb)).ok();
+
+    let teleport_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let pitch = pop_opt_f64(&mut stack);
+        let yaw = pop_opt_f64(&mut stack);
+        let z = pop_f64(&mut stack);
+        let y = pop_f64(&mut stack);
+        let x = pop_f64(&mut stack);
+        let dimension = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid") {
+                let rotation = match (yaw, pitch) {
+                    (Some(yaw), Some(pitch)) => Some((yaw as f32, pitch as f32)),
+                    _ => None,
+                };
+                teleport_player(&uuid, &dimension, [x, y, z], rotation).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "teleport", Value::from(teleport_cb)).ok();
+
+    let show_title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let fade_out = pop_opt_u32(&mut stack);
+        let stay = pop_opt_u32(&mut stack);
+        let fade_in = pop_opt_u32(&mut stack);
+        let subtitle = pop_string(&mut stack);
+        let title = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                let mut spec = Title::new(Span::new(&title));
+                if !subtitle.is_empty() {
+                    spec = spec.subtitle(Span::new(&subtitle));
+                }
+                if let (Some(fade_in), Some(stay), Some(fade_out)) = (fade_in, stay, fade_out) {
+                    spec = spec.times(fade_in, stay, fade_out);
+                }
+                Player { uuid, name: String::new() }.show_title(&spec).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "show_title", Value::from(show_title_cb)).ok();
+
+    let clear_title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }.clear_title().ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "clear_title", Value::from(clear_title_cb)).ok();
 
     player
 }

@@ -14,6 +14,7 @@ end)
 
 tuff.on("join", function(ctx)
     ctx:tell_minimessage("<green>Welcome, " .. ctx.name .. "!")
+    ctx:show_title("Welcome", "<gray>Enjoy your stay</gray>", 10, 70, 20)
 end)
 
 tuff.on("leave", function(ctx)
@@ -24,6 +25,10 @@ end)
 local target = tuff.player_by_name("Steve")
 if target then
     target:tell("hello from lua")
+    target:give("minecraft:stone", 64)
+    target:heal(20, 20)
+    target:set_game_mode("survival")
+    target:teleport("minecraft:overworld", 0, 64, 0)
 end
 
 -- Timers run in server ticks (20 per second).
