@@ -486,10 +486,6 @@ impl Plugin for DiscordSrv {
 
         on::<ev::PlayerDeath>(|death| {
             let name = sanitize(&death.player.name);
-            let coords = format!(
-                "{:.1}, {:.1}, {:.1}",
-                death.pos.x, death.pos.y, death.pos.z
-            );
             // A player killer's name is known from the tracked player; a mob
             // killer is not in the event, so fall back to the cause.
             let killer = bridge(|b| {
@@ -499,18 +495,8 @@ impl Plugin for DiscordSrv {
                     .and_then(|attacker| b.players.get(&attacker).map(|p| p.player.name.clone()))
             });
             let description = match killer {
-                Some(killer) => format!(
-                    "{} が {} に殺害された\n{}",
-                    name,
-                    sanitize(&killer),
-                    coords
-                ),
-                None => format!(
-                    "{} が{}で死亡しました\n{}",
-                    name,
-                    cause(&death.damage_type),
-                    coords
-                ),
+                Some(killer) => format!("{} が {} に殺害された", name, sanitize(&killer)),
+                None => format!("{} が{}で死亡しました", name, cause(&death.damage_type)),
             };
             enqueue(embed(COLOR_DEATH, "死亡", &description));
         })?;
