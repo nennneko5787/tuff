@@ -1,0 +1,47 @@
+# rust-discord-srv
+
+A DiscordSRV-style bridge for [tuff](https://github.com/nennneko5787/tuff),
+written as a WebAssembly runtime plugin.
+
+This is **not** the Bukkit DiscordSRV plugin (that is a Java/Spigot plugin).
+It is a tuff-native reimplementation of the core bridge on the plugin ABI:
+
+- **Join / leave** → a Discord embed.
+- **Death** → a Discord embed with a Japanese cause (落下, 爆発, 溶岩, ...).
+- **Chat** → relayed to the webhook as an embed.
+
+## Build
+
+Requires the `wasm32-unknown-unknown` target (the pinned toolchain has it).
+
+```sh
+cargo build --release --target wasm32-unknown-unknown --manifest-path examples/rust-discord-srv/Cargo.toml
+mkdir -p plugins
+cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.wasm plugins/
+```
+
+## Configure
+
+1. Create a Discord webhook in the channel you want the logs in.
+2. Set the webhook URL (secret setting):
+   ```
+   /tuff config plugins.discord-srv.webhook <url>
+   ```
+   or in `tuff.properties`:
+   ```
+   plugins.discord-srv.webhook=<url>
+   ```
+3. Grant the HTTP capability (the plugin requests `discord.com/api/webhooks/`):
+   ```
+   /tuff plugin grant discord-srv http discord.com/api/webhooks/
+   ```
+   (or `all-requested`).
+4. Load it: `/tuff plugin load discord-srv` (or restart).
+
+## Notes
+
+- The plugin only forwards; it cannot verify the webhook or send private data.
+- Death messages use the vanilla damage type; the killer's name is not in the
+  `player-death` event, so the message names the cause (e.g. `... が落下で死亡しました`).
+- This is a starting point, not full DiscordSRV parity (no role sync, no
+  console relay, no per-channel routing). Those can be added on the same base.

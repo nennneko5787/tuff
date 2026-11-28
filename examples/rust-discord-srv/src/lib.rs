@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: MIT
+//! A DiscordSRV-style bridge for tuff: joins, leaves and deaths go to a
+//! Discord webhook as embeds (deaths in Japanese), and chat is relayed.
+//!
+//! This is not the Bukkit DiscordSRV plugin; it is a tuff-native plugin that
+//! reimplements the core bridge on the WebAssembly plugin ABI. Set the
+//! `plugins.discord-srv.webhook` setting to a Discord webhook URL and grant
+//! the `cap.http` capability for `discord.com/api/webhooks/`.
+
+#![deny(deprecated)]
+
+use std::collections::VecDeque;
+
+use tuff_plugin_sdk::net::{self, Request, json_string};
+use tuff_plugin_sdk::prelude::*;
+
+static WEBHOOK: Setting<String> = Setting::new(
+    "webhook",
+    "",
+    "Discord webhook URL that joins, leaves, deaths and chat are posted to",
+)
+.secret();
+
+const QUEUE_LIMIT: usize = 64;
+const MAX_ATTEMPTS: u32 = 3;
+const DEFAULT_RETRY_TICKS: u64 = 100;
+const MAX_RETRY_TICKS: u64 = 20 * 60;
+
+const COLOR_JOIN: u32 = 0x57F287;
+const COLOR_LEAVE: u32 = 0x747F8D;
+const COLOR_DEATH: u32 = 0xED4245;
+const COLOR_CHAT: u32 = 0x5865F2;
+
+#[derive(Default)]
+struct Bridge {
+    queue: VecDeque<String>,
+    sending: bool,
+}
+
+plugin_state!(BRIDGE: Bridge = Bridge::default());
+
+fn bridge<R>(f: impl FnOnce(&mut Bridge) -> R) -> R {
+    BRIDGE.with(f)
+}
+
+/// Discord renders markdown and mentions; neutralize what a player can type.
+fn sanitize(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '@' => out.push_str("@\u{200b}"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.chars().take(1500).collect()
+}
+
+/// A webhook body carrying a single embed.
+fn embed(color: u32, title: &str, description: &str) -> String {
+    format!(
+        "{{\"embeds\":[{{\"title\":{},\"description\":{},\"color\":{}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
+        json_string(title),
+        json_string(description),
+        color
+    )
+}
+
+/// Japanese cause for a vanilla damage type (`minecraft:...`).
+fn cause(damage_type: &str) -> &'static str {
+    match damage_type {
+        "minecraft:fall" => "落下",
+        "minecraft:falling_block" | "minecraft:falling_stalactite" => "落下したブロック",
+        "minecraft:explosion" | "minecraft:explosion.player" => "爆発",
+        "minecraft:fire" | "minecraft:in_fire" | "minecraft:hot_floor" => "火",
+        "minecraft:lava" => "溶岩",
+        "minecraft:drowning" => "溺死",
+        "minecraft:cramming" => "窒息",
+        "minecraft:starve" => "飢餓",
+        "minecraft:cactus" => "サボテン",
+        "minecraft:lightning_bolt" => "雷",
+        "minecraft:trident" => "トライデント",
+        "minecraft:mob_attack" | "minecraft:mob_attack_no_aggro" => "モブの攻撃",
+        "minecraft:player_attack" => "プレイヤーの攻撃",
+        "minecraft:arrow" | "minecraft:spectral_arrow" => "矢",
+        "minecraft:spit" => " spit",
+        "minecraft:sonic_boom" => "ソニックブーム",
+        "minecraft:dragon_breath" => "ドラゴンブレス",
+        "minecraft:fly_into_wall" => "壁への衝突",
+        "minecraft:freeze" => "凍結",
+        "minecraft:stalagmite" => "鍾乳石",
+        "minecraft:out_of_world" | "minecraft:generic_kill" => "奈落",
+        "minecraft:indirect_magic" | "minecraft:magic" => "魔法",
+        "minecraft:wither" | "minecraft:wither_skull" => "ウィザー",
+        "minecraft:bad_respawn_point" => "リスポーン地点の欠如",
+        _ => "不明",
+    }
+}
+
+fn retry_ticks(response: &net::Response) -> u64 {
+    let seconds = response
+        .header("retry-after")
+        .and_then(|v| v.trim().parse::<f64>().ok());
+    match seconds {
+        Some(s) if s.is_finite() && s >= 0.0 => {
+            ((s * 20.0).ceil() as u64).clamp(1, MAX_RETRY_TICKS)
+        }
+        _ => DEFAULT_RETRY_TICKS,
+    }
+}
+
+async fn deliver(url: &str, body: &str) -> Result<(), String> {
+    for _ in 0..MAX_ATTEMPTS {
+        let response = Request::new("POST", url)
+            .json(body.to_owned())
+            .timeout_ms(10_000)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        match response.status {
+            200..=299 => return Ok(()),
+            429 => sleep(retry_ticks(&response)).await,
+            status => return Err(format!("discord answered {status}")),
+        }
+    }
+    Err("rate limited".to_owned())
+}
+
+async fn drain() {
+    loop {
+        let url = WEBHOOK.get();
+        let next = bridge(|b| match b.queue.pop_front() {
+            Some(body) if !url.is_empty() => Some((body, url)),
+            _ => {
+                b.queue.clear();
+                b.sending = false;
+                None
+            }
+        });
+        let Some((body, url)) = next else { return };
+        if let Err(reason) = deliver(&url, &body).await {
+            log(Level::Warn, &format!("discord-srv delivery failed: {reason}"));
+        }
+    }
+}
+
+fn enqueue(body: String) {
+    let start = bridge(|b| {
+        if WEBHOOK.get().is_empty() || b.queue.len() >= QUEUE_LIMIT {
+            return false;
+        }
+        b.queue.push_back(body);
+        !std::mem::replace(&mut b.sending, true)
+    });
+    if start {
+        spawn(drain());
+    }
+}
+
+struct DiscordSrv;
+
+impl Plugin for DiscordSrv {
+    fn register() -> Result<(), String> {
+        WEBHOOK.declare()?;
+
+        on::<ev::Join>(|player| {
+            enqueue(embed(
+                COLOR_JOIN,
+                "参加",
+                &format!("{} がサーバーに参加しました", sanitize(&player.name)),
+            ));
+        })?;
+
+        on::<ev::Leave>(|player| {
+            enqueue(embed(
+                COLOR_LEAVE,
+                "退出",
+                &format!("{} がサーバーから退出しました", sanitize(&player.name)),
+            ));
+        })?;
+
+        on::<ev::Chat>(|chat| {
+            enqueue(embed(
+                COLOR_CHAT,
+                &sanitize(&chat.player.name),
+                &sanitize(&chat.message),
+            ));
+        })?;
+
+        on::<ev::PlayerDeath>(|death| {
+            let name = sanitize(&death.player.name);
+            let coords = format!(
+                "{:.1}, {:.1}, {:.1}",
+                death.pos.x, death.pos.y, death.pos.z
+            );
+            enqueue(embed(
+                COLOR_DEATH,
+                "死亡",
+                &format!(
+                    "{} が{}で死亡しました\n{}",
+                    name,
+                    cause(&death.damage_type),
+                    coords
+                ),
+            ));
+        })?;
+
+        Ok(())
+    }
+
+    fn enable() {
+        if WEBHOOK.get().is_empty() {
+            log(
+                Level::Warn,
+                "set plugins.discord-srv.webhook to the Discord webhook URL",
+            );
+        }
+    }
+
+    fn disable() {
+        bridge(|b| *b = Bridge::default());
+    }
+}
+
+plugin!(DiscordSrv {
+    id: "discord-srv",
+    version: "1.0.0",
+    description: "Bridges joins, leaves, deaths (Japanese embeds) and chat to a Discord webhook",
+    caps: [
+        http("discord.com/api/webhooks/", "Posts joins, leaves, deaths and chat to your Discord webhook"),
+    ],
+});
