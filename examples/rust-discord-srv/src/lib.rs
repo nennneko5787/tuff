@@ -1,32 +1,51 @@
 // SPDX-License-Identifier: MIT
-//! A DiscordSRV-style bridge for tuff: joins, leaves and deaths go to a
-//! Discord webhook as embeds (deaths in Japanese), and chat is relayed.
+//! A DiscordSRV-style bridge for tuff, driven by a Discord bot token.
+//!
+//! On enable it resolves (or creates) a webhook in the configured channel and
+//! posts joins, leaves, deaths (Japanese embeds) and chat there. It also opens
+//! the Discord gateway and relays incoming messages back to Minecraft chat.
 //!
 //! This is not the Bukkit DiscordSRV plugin; it is a tuff-native plugin that
-//! reimplements the core bridge on the WebAssembly plugin ABI. Set the
-//! `plugins.discord-srv.webhook` setting to a Discord webhook URL and grant
-//! the `cap.http` capability for `discord.com/api/webhooks/`.
+//! reimplements the bridge on the WebAssembly plugin ABI.
+//!
+//! Setup:
+//!   plugins.discord-srv.bot-token  = a bot token with the MESSAGE CONTENT intent
+//!   plugins.discord-srv.channel-id = the channel to bridge
+//! and grant `cap.http` for `discord.com/api/` and `cap.websocket` for
+//! `gateway.discord.gg`.
 
 #![deny(deprecated)]
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
+use serde_json::{Value, json};
 use tuff_plugin_sdk::combat;
 use tuff_plugin_sdk::net::{self, Request, json_string};
 use tuff_plugin_sdk::prelude::*;
+use tuff_plugin_sdk::sockets::ws;
 use tuff_plugin_sdk::types::DamageVictim;
 
-static WEBHOOK: Setting<String> = Setting::new(
-    "webhook",
+static BOT_TOKEN: Setting<String> = Setting::new(
+    "bot-token",
     "",
-    "Discord webhook URL that joins, leaves, deaths and chat are posted to",
+    "Discord bot token (enables the bridge and the Discord -> Minecraft relay)",
 )
 .secret();
+static CHANNEL_ID: Setting<String> = Setting::new(
+    "channel-id",
+    "",
+    "Discord channel id to bridge to and from",
+);
 
 const QUEUE_LIMIT: usize = 64;
 const MAX_ATTEMPTS: u32 = 3;
 const DEFAULT_RETRY_TICKS: u64 = 100;
 const MAX_RETRY_TICKS: u64 = 20 * 60;
+
+// Gateway intents: GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT.
+const INTENTS: u64 = (1 << 0) | (1 << 9) | (1 << 15);
 
 const COLOR_JOIN: u32 = 0x57F287;
 const COLOR_LEAVE: u32 = 0x747F8D;
@@ -35,7 +54,6 @@ const COLOR_CHAT: u32 = 0x5865F2;
 
 /// A player as the bridge tracks them, like a Bukkit `Player`: the SDK
 /// player value plus what the bridge learned (online state, last attacker).
-/// `tell` / `give` wrap the SDK's `PlayerExt` methods.
 #[derive(Clone, Debug)]
 struct TrackedPlayer {
     player: Player,
@@ -77,6 +95,10 @@ impl TrackedPlayer {
 struct Bridge {
     queue: VecDeque<String>,
     sending: bool,
+    /// Resolved webhook URL (empty until the bot has set it up).
+    webhook: String,
+    /// The bot's own user id, so its messages are not relayed back.
+    bot_id: String,
     /// Known players by uuid.
     players: HashMap<(u64, u64), TrackedPlayer>,
 }
@@ -180,9 +202,8 @@ async fn deliver(url: &str, body: &str) -> Result<(), String> {
 
 async fn drain() {
     loop {
-        let url = WEBHOOK.get();
         let next = bridge(|b| match b.queue.pop_front() {
-            Some(body) if !url.is_empty() => Some((body, url)),
+            Some(body) if !b.webhook.is_empty() => Some((body, b.webhook.clone())),
             _ => {
                 b.queue.clear();
                 b.sending = false;
@@ -198,7 +219,7 @@ async fn drain() {
 
 fn enqueue(body: String) {
     let start = bridge(|b| {
-        if WEBHOOK.get().is_empty() || b.queue.len() >= QUEUE_LIMIT {
+        if b.webhook.is_empty() || b.queue.len() >= QUEUE_LIMIT {
             return false;
         }
         b.queue.push_back(body);
@@ -209,11 +230,183 @@ fn enqueue(body: String) {
     }
 }
 
+/// One authenticated REST call to the Discord API; the JSON body is returned.
+async fn rest(token: &str, method: &str, path: &str, body: Option<String>) -> Result<Value, String> {
+    let mut request = Request::new(method, &format!("https://discord.com/api/{path}"))
+        .header("authorization", format!("Bot {token}"))
+        .header(
+            "user-agent",
+            "tuff-discord-srv (https://github.com/nennneko5787/tuff)",
+        );
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let response = request
+        .timeout_ms(10_000)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !response.ok() {
+        return Err(format!("discord {method} {path} answered {}", response.status));
+    }
+    serde_json::from_str(&response.text()).map_err(|e| format!("bad json from {path}: {e}"))
+}
+
+/// Finds the bot's webhook in `channel_id`, creating one if there is none.
+/// Returns the webhook URL and the bot's own user id.
+async fn resolve_webhook(token: &str, channel_id: &str) -> Result<(String, String), String> {
+    let me = rest(token, "GET", "users/@me", None).await?;
+    let bot_id = me["id"].as_str().unwrap_or_default().to_owned();
+    let hooks = rest(
+        token,
+        "GET",
+        &format!("channels/{channel_id}/webhooks"),
+        None,
+    )
+    .await?;
+    for hook in hooks.as_array().into_iter().flatten() {
+        if hook["user"]["id"].as_str() == Some(bot_id.as_str()) {
+            if let Some(url) = hook["url"].as_str() {
+                return Ok((url.to_owned(), bot_id));
+            }
+        }
+    }
+    let created = rest(
+        token,
+        "POST",
+        &format!("channels/{channel_id}/webhooks"),
+        Some(r#"{"name":"tuff"}"#.to_owned()),
+    )
+    .await?;
+    let url = created["url"]
+        .as_str()
+        .ok_or_else(|| "discord did not return a webhook url".to_owned())?;
+    Ok((url.to_owned(), bot_id))
+}
+
+/// Relays a Discord message to Minecraft chat, skipping the bot itself.
+fn relay(data: &Value, bot_id: &str) {
+    let author = &data["author"];
+    if author["id"].as_str() == Some(bot_id) {
+        return;
+    }
+    if author["bot"].as_bool().unwrap_or(false) {
+        return;
+    }
+    let content = data["content"].as_str().unwrap_or_default();
+    if content.trim().is_empty() {
+        return;
+    }
+    let name = author["username"].as_str().unwrap_or("?");
+    broadcast(&format!("[Discord] {name}: {}", sanitize(content)));
+}
+
+/// Connects to the gateway and relays messages until the socket closes.
+async fn gateway_loop(token: &str, bot_id: &str) -> Result<(), String> {
+    let info = rest(token, "GET", "gateway/bot", None).await?;
+    let base = info["url"]
+        .as_str()
+        .ok_or_else(|| "no gateway url".to_owned())?;
+    let url = format!("{base}/?v=10&encoding=json");
+    let socket = Rc::new(
+        ws::connect(&url, &[("user-agent", "tuff-discord-srv")], &[])
+            .await
+            .map_err(|e| e.to_string())?,
+    );
+
+    let seq = Rc::new(Cell::new(None::<u64>));
+    let done = Rc::new(Cell::new(false));
+
+    let result = gateway_session(&socket, token, bot_id, &seq, &done).await;
+    done.set(true);
+    result
+}
+
+async fn gateway_session(
+    socket: &Rc<ws::WebSocket>,
+    token: &str,
+    bot_id: &str,
+    seq: &Rc<Cell<Option<u64>>>,
+    done: &Rc<Cell<bool>>,
+) -> Result<(), String> {
+    loop {
+        let event = socket.recv().await.ok_or("gateway closed")?;
+        let text = match event {
+            ws::Event::Text(text) => text,
+            ws::Event::Binary(_) => continue,
+            ws::Event::Closed(close) => {
+                return Err(format!("gateway closed: {:?}", close));
+            }
+        };
+        let message: Value = match serde_json::from_str(&text) {
+            Ok(message) => message,
+            Err(_) => continue,
+        };
+        if let Some(sequence) = message["s"].as_u64() {
+            seq.set(Some(sequence));
+        }
+        match message["op"].as_u64() {
+            // Hello: start heartbeating and identify.
+            Some(10) => {
+                let interval = message["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
+                let identify = json!({
+                    "op": 2,
+                    "d": {
+                        "token": token,
+                        "intents": INTENTS,
+                        "properties": { "os": "linux", "browser": "tuff", "device": "tuff" },
+                    },
+                });
+                socket
+                    .send_text(&identify.to_string())
+                    .map_err(|e| e.to_string())?;
+                let heartbeat = socket.clone();
+                let heartbeat_seq = seq.clone();
+                let heartbeat_done = done.clone();
+                spawn(async move {
+                    while !heartbeat_done.get() {
+                        sleep(interval).await;
+                        if heartbeat_done.get() {
+                            break;
+                        }
+                        let sequence = match heartbeat_seq.get() {
+                            Some(sequence) => sequence.to_string(),
+                            None => "null".to_owned(),
+                        };
+                        let _ = heartbeat.send_text(&format!("{{\"op\":1,\"d\":{sequence}}}"));
+                    }
+                });
+            }
+            // Heartbeat request from Discord.
+            Some(1) => {
+                let sequence = match seq.get() {
+                    Some(sequence) => sequence.to_string(),
+                    None => "null".to_owned(),
+                };
+                let _ = socket.send_text(&format!("{{\"op\":1,\"d\":{sequence}}}"));
+            }
+            // Heartbeat ack.
+            Some(11) => {}
+            // Dispatch.
+            Some(0) => {
+                if message["t"].as_str() == Some("MESSAGE_CREATE") {
+                    relay(&message["d"], bot_id);
+                }
+            }
+            // Reconnect / invalid session.
+            Some(7) => return Err("gateway asked to reconnect".to_owned()),
+            Some(9) => return Err("invalid session".to_owned()),
+            _ => {}
+        }
+    }
+}
+
 struct DiscordSrv;
 
 impl Plugin for DiscordSrv {
     fn register() -> Result<(), String> {
-        WEBHOOK.declare()?;
+        BOT_TOKEN.declare()?;
+        CHANNEL_ID.declare()?;
         // Match every hit on players (scale 1.0 leaves damage unchanged) so
         // the `damage-filtered` event reports the attacker, which the death
         // event itself does not carry.
@@ -326,12 +519,38 @@ impl Plugin for DiscordSrv {
     }
 
     fn enable() {
-        if WEBHOOK.get().is_empty() {
+        let token = BOT_TOKEN.get();
+        let channel = CHANNEL_ID.get();
+        if token.is_empty() || channel.is_empty() {
             log(
                 Level::Warn,
-                "set plugins.discord-srv.webhook to the Discord webhook URL",
+                "set plugins.discord-srv.bot-token and plugins.discord-srv.channel-id",
             );
+            return;
         }
+        spawn(async move {
+            match resolve_webhook(&token, &channel).await {
+                Ok((url, bot_id)) => bridge(|b| {
+                    b.webhook = url;
+                    b.bot_id = bot_id;
+                }),
+                Err(error) => {
+                    log(Level::Error, &format!("discord-srv setup failed: {error}"));
+                    return;
+                }
+            }
+            // Reconnect with backoff whenever the gateway drops.
+            loop {
+                let bot_id = bridge(|b| b.bot_id.clone());
+                match gateway_loop(&token, &bot_id).await {
+                    Ok(()) => break,
+                    Err(error) => {
+                        log(Level::Warn, &format!("discord-srv gateway: {error}"));
+                        sleep(DEFAULT_RETRY_TICKS).await;
+                    }
+                }
+            }
+        });
     }
 
     fn disable() {
@@ -341,10 +560,11 @@ impl Plugin for DiscordSrv {
 
 plugin!(DiscordSrv {
     id: "discord-srv",
-    version: "1.0.0",
-    description: "Bridges joins, leaves, deaths (Japanese embeds) and chat to a Discord webhook",
+    version: "2.0.0",
+    description: "Bridges joins, leaves, deaths (Japanese embeds) and chat to Discord, and relays Discord messages to chat",
     caps: [
-        http("discord.com/api/webhooks/", "Posts joins, leaves, deaths and chat to your Discord webhook"),
+        http("discord.com/api/", "Resolves or creates the channel webhook and reads the gateway URL"),
+        websocket("gateway.discord.gg", "Receives Discord messages to relay to Minecraft"),
     ],
     requests: [
         "cap.player-write = all -- reads the last attacker (damage filter) for death messages",
