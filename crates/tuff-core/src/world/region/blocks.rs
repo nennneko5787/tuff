@@ -596,7 +596,13 @@ impl RegionActor {
         let Some(state) = self.block(pos) else {
             return reject(self);
         };
-        if !self.owns(pos) || is_air(state) || UNBREAKABLE.contains(&state.block()) {
+        // Creative may break every block, including the ones survival may
+        // not (bedrock, barriers, portals, command and structure blocks):
+        // `creative_break` below handles their special drops. Survival and
+        // every other mode still refuse them.
+        let unbreakable = UNBREAKABLE.contains(&state.block())
+            && !matches!(mode, BreakMode::Creative);
+        if !self.owns(pos) || is_air(state) || unbreakable {
             return reject(self);
         }
         if !self.allows_block_action(player.id, pos, state, BlockAction::Broke) {

@@ -91,12 +91,16 @@ impl RegionActor {
             .filter(|p| crate::world::distance_sq(p.position, position) <= RANGE * RANGE)
             .map(|p| p.handle.id)
             .collect();
+        // The entity's own uuid: refresh it every tick so a bar that somehow
+        // kept a stale id (e.g. after the entity was removed and re-added)
+        // still addresses the bar the client knows.
         let entry = self.ents.boss_bars.entry(id).or_insert_with(|| Shown {
             uuid,
             viewers: HashSet::new(),
             progress: -1.0,
         });
-        let add = || {
+        entry.uuid = uuid;
+        let add = |uuid| {
             packets([framed(&BossEvent {
                 uuid,
                 action: BossAction::Add {
@@ -108,13 +112,22 @@ impl RegionActor {
                 },
             })])
         };
-        for player in seen
+        // Send `Add` to everyone who should see the bar but has not been
+        // sent it yet. This must come before any `Progress`/`Title` for a
+        // viewer, or the client's boss bar map has no entry and the update
+        // packet crashes it (the `LerpingBossEvent` null dereference).
+        let fresh: Vec<PlayerId> = seen
             .iter()
             .filter(|p| nearby.contains(&p.handle.id) && !entry.viewers.contains(&p.handle.id))
+            .map(|p| p.handle.id)
+            .collect();
+        for player in seen
+            .iter()
+            .filter(|p| fresh.contains(&p.handle.id))
         {
-            player.handle.send(PlayerEvent::Packets(add()));
+            player.handle.send(PlayerEvent::Packets(add(uuid)));
         }
-        if entry.progress != state.progress {
+        if entry.progress.to_bits() != state.progress.to_bits() {
             let update = packets([framed(&BossEvent {
                 uuid,
                 action: BossAction::Progress(state.progress),
