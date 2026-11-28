@@ -12,9 +12,13 @@ crate-type = ["cdylib"]
 [dependencies]
 tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
 piccolo = "0.3"
-# piccolo -> rand -> getrandom needs a source on wasm32-unknown-unknown;
+# piccolo -> rand -> getrandom 0.2 needs a source on wasm32-unknown-unknown;
 # the plugin has no browser JS, so provide a custom (deterministic) one.
 getrandom = { version = "0.2", features = ["custom"] }
+# Pin ahash to the last release that uses getrandom 0.2. ahash 0.8.12+ pulls
+# getrandom 0.4, whose `wasm_js` backend needs wasm-bindgen (unavailable in the
+# plugin sandbox); 0.8.11 keeps the tree on the custom getrandom 0.2 above.
+ahash = "=0.8.11"
 
 [profile.release]
 opt-level = "s"
