@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -246,12 +246,44 @@ impl LogHub {
 
 static INSTALLED: RwLock<Option<LogHub>> = RwLock::new(None);
 static LOGGER: Logger = Logger;
+/// The process-wide maximum level, from `RUST_LOG` (default `info`).
+static MAX_LEVEL: AtomicU8 = AtomicU8::new(LevelFilter::Info as u8);
+
+/// The level `RUST_LOG` asks for, as a bare token (`debug`, `tuff=trace`, ...).
+fn configured_level() -> LevelFilter {
+    let spec = std::env::var("RUST_LOG").unwrap_or_default();
+    let mut level = LevelFilter::Info;
+    for token in spec.split([',', '=']) {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "error" => level = LevelFilter::Error,
+            "warn" => level = LevelFilter::Warn,
+            "info" => level = LevelFilter::Info,
+            "debug" => level = LevelFilter::Debug,
+            "trace" => level = LevelFilter::Trace,
+            _ => {}
+        }
+    }
+    level
+}
+
+fn max_level() -> LevelFilter {
+    match MAX_LEVEL.load(Ordering::Relaxed) {
+        1 => LevelFilter::Error,
+        2 => LevelFilter::Warn,
+        3 => LevelFilter::Info,
+        4 => LevelFilter::Debug,
+        5 => LevelFilter::Trace,
+        _ => LevelFilter::Info,
+    }
+}
 
 /// Routes the `log` facade to this module (idempotent). Until a hub is
 /// installed, records go to stderr.
 pub fn init() {
     if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(LevelFilter::Info);
+        let level = configured_level();
+        MAX_LEVEL.store(level as u8, Ordering::Relaxed);
+        log::set_max_level(level);
     }
 }
 
@@ -319,7 +351,8 @@ pub async fn flush() {
 fn enabled(level: Level, target: &str) -> bool {
     let root = target.split("::").next().unwrap_or(target);
     let quiet = QUIET_TARGETS.contains(&root);
-    level <= if quiet { Level::Warn } else { Level::Info }
+    let cap = if quiet { LevelFilter::Warn } else { max_level() };
+    level <= cap
 }
 
 /// Where a record went.

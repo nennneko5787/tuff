@@ -457,7 +457,7 @@ end
 fn compile_function<'gc>(ctx: Context<'gc>, name: &str, source: &str) -> Result<Function<'gc>, String> {
     let prototype = FunctionPrototype::compile(ctx, name, std::io::Cursor::new(source.as_bytes()))
         .map_err(|e| e.to_string())?;
-    let closure = Closure::new(&ctx, prototype, None).map_err(|e| e.to_string())?;
+    let closure = Closure::new(&ctx, prototype, Some(ctx.globals())).map_err(|e| e.to_string())?;
     Ok(Function::from(closure))
 }
 

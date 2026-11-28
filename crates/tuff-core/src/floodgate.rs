@@ -202,7 +202,7 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
     let (mut socket, _) = match tokio_tungstenite::connect_async(url).await {
         Ok(connected) => connected,
         Err(error) => {
-            log::debug!("floodgate: skin websocket connect failed: {error}");
+            log::warn!("floodgate: skin websocket connect failed: {error}");
             return None;
         }
     };
@@ -220,7 +220,7 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
             continue;
         }
         if !json.get("success").and_then(Value::as_bool).unwrap_or(false) {
-            log::debug!("floodgate: skin upload failed for subscribe {subscribe_id}");
+            log::warn!("floodgate: skin upload failed for subscribe {subscribe_id}");
             return None;
         }
         let data = json.get("data")?;
@@ -238,16 +238,32 @@ pub async fn skin_from_handshake(key: &Key, server_address: &str, timeout: Durat
     if version != Some(VERSION) {
         return None;
     }
-    let data = BedrockData::parse(&decrypt(key, part?).ok()?)?;
-    log::debug!(
-        "floodgate: handshake read (subscribe {}, verify {}), fetching skin",
+    let data = match part
+        .and_then(|part| decrypt(key, part).ok())
+        .and_then(|text| BedrockData::parse(&text))
+    {
+        Some(data) => data,
+        None => {
+            log::warn!(
+                "floodgate: could not read the Bedrock handshake (wrong key or corrupt data)"
+            );
+            return None;
+        }
+    };
+    log::info!(
+        "floodgate: Bedrock handshake from {} (subscribe {}, verify {})",
+        data.username,
         data.subscribe_id,
         data.verify_code
     );
-    tokio::time::timeout(timeout, fetch_skin(data.subscribe_id, &data.verify_code))
+    let skin = tokio::time::timeout(timeout, fetch_skin(data.subscribe_id, &data.verify_code))
         .await
         .ok()
-        .flatten()
+        .flatten();
+    if skin.is_some() {
+        log::info!("floodgate: fetched skin for {}", data.username);
+    }
+    skin
 }
 
 #[cfg(test)]
