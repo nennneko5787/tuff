@@ -196,16 +196,17 @@ jobs:
           key: wasm-plugins
           cache-all-crates: true
 
-      # lua-host uses mlua (vendored), whose lua-src does not support
-      # wasm32-unknown-unknown, so it is not built here yet. Porting it to a
-      # pure-Rust Lua VM (e.g. piccolo) is required to ship it.
+      # Both plugins are pure Rust (lua-host uses the pure-Rust piccolo VM),
+      # so no C toolchain is needed for wasm32.
       - name: Build WASM plugins
         run: |
+          cargo build --release --target wasm32-unknown-unknown --manifest-path tools/lua-host/Cargo.toml
           cargo build --release --target wasm32-unknown-unknown --manifest-path examples/rust-discord-srv/Cargo.toml
 
       - name: Package
         run: |
           mkdir -p dist
+          cp tools/lua-host/target/wasm32-unknown-unknown/release/lua_host.wasm dist/
           cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.wasm dist/
           tar -czf tuff-plugins.tar.gz -C dist .
 

@@ -1,6 +1,6 @@
 [package]
 name = "lua-host"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
-mlua = { version = "0.10", features = ["lua54", "vendored"] }
+piccolo = "0.3"
 
 [profile.release]
 opt-level = "s"
