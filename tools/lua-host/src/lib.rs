@@ -3,8 +3,16 @@
 //! (so it builds for `wasm32-unknown-unknown` without a C toolchain).
 //!
 //! Loads every `.lua` file under the plugin directory and runs `main.lua`,
-//! exposing a `tuff` table (`tuff.log`, `tuff.on`) and forwarding events to
-//! the script's handlers.
+//! exposing a `tuff` table and forwarding events to the script's handlers.
+//!
+//! The `tuff` API:
+//!   tuff.log(level, message)        -- write to the server log
+//!   tuff.broadcast(text)            -- message every player
+//!   tuff.on(event, handler)         -- register a handler for "chat"/"join"/"leave"
+//!   tuff.player_by_name(name)       -- a player object, or nil
+//!
+//! A player object (from `tuff.player_by_name` or the `player` field of an
+//! event) has `name`/`uuid` fields and `tell`/`tell_minimessage` methods.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -16,8 +24,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use piccolo::{
-    Callback, CallbackReturn, Closure, Context, Executor, FromValue, Fuel, Function, FunctionPrototype, Lua,
-    Stack, Table, Value,
+    Callback, CallbackReturn, Closure, Context, Executor, FromValue, Fuel, Function,
+    FunctionPrototype, Lua, Stack, Table, Value,
 };
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
@@ -63,6 +71,14 @@ fn pop_string(stack: &mut Stack) -> String {
     }
 }
 
+/// Reads a string field from a Lua table, if present.
+fn table_string<'gc>(ctx: Context<'gc>, table: &Table<'gc>, key: &str) -> Option<String> {
+    match table.get(ctx, key.to_owned()) {
+        Value::String(s) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
 fn level_of(name: &str) -> Level {
     match name {
         "error" => Level::Error,
@@ -72,7 +88,42 @@ fn level_of(name: &str) -> Level {
     }
 }
 
-/// Installs the `tuff` table (log / on) into the globals.
+/// Builds a Lua player object with `name`/`uuid` fields and methods.
+fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
+    let player = Table::new(&ctx);
+    player.set(ctx, "name", name.to_owned()).ok();
+    player.set(ctx, "uuid", uuid.to_owned()).ok();
+
+    let tell_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let text = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }.tell(text).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "tell", Value::from(tell_cb)).ok();
+
+    let tell_mm_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let text = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }
+                    .tell_minimessage(&text)
+                    .ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "tell_minimessage", Value::from(tell_mm_cb)).ok();
+
+    player
+}
+
+/// Installs the `tuff` table into the globals.
 fn install_tuff(ctx: Context) {
     let globals = ctx.globals();
     let tuff = Table::new(&ctx);
@@ -102,11 +153,29 @@ fn install_tuff(ctx: Context) {
     });
     tuff.set(ctx, "broadcast", Value::from(broadcast_cb)).ok();
 
+    let player_by_name_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let name = pop_string(&mut stack);
+        match world::player_by_name(&name) {
+            Some(player) => {
+                let table = player_table(ctx, &player.name, &player.uuid.to_string());
+                stack.push_back(Value::from(table));
+            }
+            None => stack.push_back(Value::Nil),
+        }
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "player_by_name", Value::from(player_by_name_cb)).ok();
+
     tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx))).ok();
     globals.set(ctx, "tuff", Value::from(tuff)).ok();
 }
 
-fn call_handler(lua: &mut Lua, event: &str, fields: &[(&str, String)]) {
+fn call_handler(
+    lua: &mut Lua,
+    event: &str,
+    fields: &[(&str, String)],
+    player: Option<(&str, &str)>,
+) {
     let _ = lua.enter(|ctx| -> Result<(), String> {
         let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(()) };
         let handlers: Table = match tuff.get(ctx, "_handlers") { Value::Table(t) => t, _ => return Ok(()) };
@@ -119,6 +188,11 @@ fn call_handler(lua: &mut Lua, event: &str, fields: &[(&str, String)]) {
         for (key, value) in fields {
             table.set(ctx, (*key).to_owned(), value.clone()).ok();
         }
+        if let Some((name, uuid)) = player {
+            table
+                .set(ctx, "player", Value::from(player_table(ctx, name, uuid)))
+                .ok();
+        }
         let executor = Executor::start(ctx, function, (Value::from(table),));
         let mut fuel = Fuel::with(10_000_000);
         while !executor.step(ctx, &mut fuel) {
@@ -128,21 +202,67 @@ fn call_handler(lua: &mut Lua, event: &str, fields: &[(&str, String)]) {
     });
 }
 
+/// Lua source for `require`, backed by the `__tuff_modules` table of compiled
+/// module functions. Runs on the same executor as the caller, so no nesting.
+const REQUIRE_PRELUDE: &str = r#"
+__tuff_cache = __tuff_cache or {}
+function require(name)
+    local cached = __tuff_cache[name]
+    if cached ~= nil then
+        return cached
+    end
+    local loader = __tuff_modules[name]
+    if loader == nil then
+        error("module not found: " .. tostring(name))
+    end
+    local result = loader()
+    __tuff_cache[name] = result
+    return result
+end
+"#;
+
+/// Compiles `source` into a `Function` on `ctx`.
+fn compile_function<'gc>(ctx: Context<'gc>, name: &str, source: &str) -> Result<Function<'gc>, String> {
+    let prototype = FunctionPrototype::compile(ctx, name, std::io::Cursor::new(source.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    let closure = Closure::new(&ctx, prototype, None).map_err(|e| e.to_string())?;
+    Ok(Function::from(closure))
+}
+
+/// Runs a compiled function to completion on a fresh executor.
+fn run_function<'gc>(ctx: Context<'gc>, function: Function<'gc>) {
+    let executor = Executor::start(ctx, function, ());
+    let mut fuel = Fuel::with(10_000_000);
+    while !executor.step(ctx, &mut fuel) {
+        fuel = Fuel::with(10_000_000);
+    }
+}
+
 fn load_script(sources: HashMap<String, String>) {
     let main = sources.get("main.lua").cloned().unwrap_or_default();
     let mut lua = Lua::full();
     let result = lua.enter(|ctx| -> Result<(), String> {
         install_tuff(ctx);
-        let prototype =
-            FunctionPrototype::compile(ctx, "main.lua", std::io::Cursor::new(main.as_bytes()))
-                .map_err(|e| e.to_string())?;
-        let closure = Closure::new(&ctx, prototype, None).map_err(|e| e.to_string())?;
-        let function = Function::from(closure);
-        let executor = Executor::start(ctx, function, ());
-        let mut fuel = Fuel::with(10_000_000);
-        while !executor.step(ctx, &mut fuel) {
-            fuel = Fuel::with(10_000_000);
+
+        // Compile every module (everything but main.lua) into `__tuff_modules`,
+        // keyed by file name without the `.lua` extension.
+        let modules = Table::new(&ctx);
+        for (path, source) in &sources {
+            if path == "main.lua" || !path.ends_with(".lua") {
+                continue;
+            }
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let name = name.strip_suffix(".lua").unwrap_or(name);
+            let function = compile_function(ctx, path, source)?;
+            modules.set(ctx, name.to_owned(), Value::from(function)).ok();
         }
+        ctx.globals()
+            .set(ctx, "__tuff_modules", Value::from(modules))
+            .ok();
+
+        // Install `require`, then run the entry point.
+        run_function(ctx, compile_function(ctx, "require.lua", REQUIRE_PRELUDE)?);
+        run_function(ctx, compile_function(ctx, "main.lua", &main)?);
         Ok(())
     });
     match result {
@@ -186,22 +306,30 @@ struct LuaHost;
 impl Plugin for LuaHost {
     fn register() -> Result<(), String> {
         on::<ev::Chat>(|chat| {
+            let name = chat.player.name.clone();
+            let uuid = chat.player.uuid.to_string();
             with_lua(|lua| {
                 call_handler(
                     lua,
                     "chat",
-                    &[
-                        ("name", chat.player.name.clone()),
-                        ("message", chat.message.clone()),
-                    ],
+                    &[("name", name.clone()), ("message", chat.message.clone())],
+                    Some((&name, &uuid)),
                 );
             });
         })?;
         on::<ev::Join>(|player| {
-            with_lua(|lua| call_handler(lua, "join", &[("name", player.name.clone())]));
+            let name = player.name.clone();
+            let uuid = player.uuid.to_string();
+            with_lua(|lua| {
+                call_handler(lua, "join", &[("name", name.clone())], Some((&name, &uuid)));
+            });
         })?;
         on::<ev::Leave>(|player| {
-            with_lua(|lua| call_handler(lua, "leave", &[("name", player.name.clone())]));
+            let name = player.name.clone();
+            let uuid = player.uuid.to_string();
+            with_lua(|lua| {
+                call_handler(lua, "leave", &[("name", name.clone())], Some((&name, &uuid)));
+            });
         })?;
         Ok(())
     }
@@ -222,7 +350,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.6.0",
+    version: "0.7.0",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
