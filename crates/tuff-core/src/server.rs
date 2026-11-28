@@ -299,6 +299,34 @@ impl Server {
                 }
             });
         }
+        let floodgate = if config.get_bool(crate::config::FLOODGATE_ENABLED) == Some(true) {
+            let file = config
+                .get_string(crate::config::FLOODGATE_KEY_FILE)
+                .unwrap_or_default();
+            let mut path = std::path::PathBuf::from(&file);
+            if path.is_relative()
+                && let Some(base) = world.network().instance_dir.as_deref()
+            {
+                path = base.join(path);
+            }
+            match crate::floodgate::Key::from_file(&path) {
+                Ok(key) => {
+                    log::info!(
+                        "Floodgate handshake reading is on: Bedrock skins come from the upload service (key {})",
+                        path.display()
+                    );
+                    Some(key)
+                }
+                Err(error) => {
+                    log::warn!(
+                        "Floodgate is enabled but its key could not be read ({error:#}); Bedrock skins are off"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let network = world.network();
         if serve && let Some(query_port) = network.query_port {
             let query = crate::query::QueryServer::bind(
@@ -329,6 +357,7 @@ impl Server {
                 session,
                 online_mode,
                 velocity,
+                floodgate,
                 tracer: world.tracer(),
                 metrics: world.metrics(),
                 admission: Admission::default(),
@@ -793,6 +822,7 @@ struct ConnectionContext {
     session: SessionService,
     online_mode: watch::Receiver<bool>,
     velocity: Option<crate::net::velocity::Secret>,
+    floodgate: Option<crate::floodgate::Key>,
     world: World,
     tracer: tuff_trace::Tracer,
     metrics: crate::metrics::Metrics,
@@ -862,7 +892,9 @@ async fn handle_connection(
         match intention.intent {
             Intent::Status if !context.world.network().enable_status => Ok(None),
             Intent::Status => handle_status(context, conn).await.map(|_| None),
-            Intent::Login => handle_login(context, conn, intention.protocol_version, address).await,
+            Intent::Login => {
+                handle_login(context, conn, intention.protocol_version, address, intention.server_address).await
+            }
             Intent::Transfer if !context.world.network().accepts_transfers => disconnect(
                 conn,
                 TextComponent::translate("multiplayer.disconnect.transfers_disabled", []),
@@ -870,7 +902,7 @@ async fn handle_connection(
             .await
             .map(|_| None),
             Intent::Transfer => {
-                handle_login(context, conn, intention.protocol_version, address).await
+                handle_login(context, conn, intention.protocol_version, address, intention.server_address).await
             }
         }
     })
@@ -922,6 +954,7 @@ async fn handle_login(
     mut conn: Connection,
     protocol_version: i32,
     address: std::net::IpAddr,
+    server_address: String,
 ) -> Result<Option<(Connection, GameProfile, ClientDetails, std::net::IpAddr)>> {
     if protocol_version != PROTOCOL_VERSION {
         let key = if protocol_version < PROTOCOL_VERSION {
@@ -941,7 +974,7 @@ async fn handle_login(
 
     let online_mode = *context.online_mode.borrow();
     let mut address = address;
-    let profile = if let Some(secret) = &context.velocity {
+    let mut profile = if let Some(secret) = &context.velocity {
         match crate::net::velocity::forwarded_identity(secret, &mut conn, &login_start.name).await?
         {
             Ok(forwarded) => {
@@ -976,6 +1009,23 @@ async fn handle_login(
             properties: Vec::new(),
         }
     };
+    // A Floodgate (Bedrock) player's real skin is not in the Java profile the
+    // proxy forwards: fetch it from the upload service with the handshake's
+    // subscription and attach it as the `textures` property. This blocks the
+    // login briefly (bounded by `SKIN_TIMEOUT`) so the skin is present from the
+    // first player-info update rather than needing a later profile change.
+    if let Some(key) = &context.floodgate
+        && let Some(skin) =
+            crate::floodgate::skin_from_handshake(key, &server_address, crate::floodgate::SKIN_TIMEOUT)
+                .await
+    {
+        profile.properties.retain(|property| property.name != "textures");
+        profile.properties.push(crate::auth::ProfileProperty {
+            name: "textures".to_owned(),
+            value: skin.value,
+            signature: Some(skin.signature),
+        });
+    }
     let user = NameAndId {
         uuid: profile.id,
         name: profile.name.clone(),

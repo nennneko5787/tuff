@@ -529,6 +529,8 @@ pub const STORAGE_SQLITE_ENTITY_INDEX: &str = "tuff.storage.sqlite.entityIndex";
 pub const OFFLINE_OPS: &str = "tuff.offlineOps";
 pub const ALLOW_PUBLIC_OFFLINE: &str = "tuff.allowPublicOffline";
 pub const REFUSE_DUPLICATE_LOGIN: &str = "tuff.refuseDuplicateLogin";
+pub const FLOODGATE_ENABLED: &str = "tuff.floodgate.enabled";
+pub const FLOODGATE_KEY_FILE: &str = "tuff.floodgate.keyFile";
 pub const ITEMS_CONSERVATION_CHECKS: &str = "tuff.items.conservationChecks";
 pub const ITEMS_CONSERVATION_KICK: &str = "tuff.items.conservationKick";
 pub const BLOCKS_TNT_DUPLICATION: &str = "tuff.blocks.tntDuplication";
@@ -581,6 +583,16 @@ fn core_keys() -> Vec<Key> {
             REFUSE_DUPLICATE_LOGIN,
             Value::Bool(false),
             "Refuse a login whose player is already online instead of kicking the online player",
+        ),
+        Key::new(
+            FLOODGATE_ENABLED,
+            Value::Bool(false),
+            "Read the Floodgate data Geyser appends to the handshake and show the Bedrock player's uploaded skin; needs the shared key file; read at startup",
+        ),
+        Key::new(
+            FLOODGATE_KEY_FILE,
+            Value::String("plugins/floodgate/key.pem".to_owned()),
+            "The Floodgate key file shared with the proxy (16 raw bytes despite the .pem name); relative paths resolve against the instance directory; read at startup",
         ),
         Key::new(
             crate::net::velocity::ENABLED_KEY,

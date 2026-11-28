@@ -23,6 +23,7 @@ pub use log;
 pub mod code_of_conduct;
 pub mod crash_report;
 pub mod feature;
+pub mod floodgate;
 pub mod logging;
 pub mod metrics;
 pub mod minimessage;

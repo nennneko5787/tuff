@@ -10,12 +10,14 @@ workspace = true
 [dependencies]
 tuff-http = { workspace = true }
 aes = { workspace = true }
+aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 bon = { workspace = true }
 bytes = { workspace = true }
 cfb8 = { workspace = true }
 flate2 = { workspace = true }
+futures-util = { workspace = true }
 image = { workspace = true }
 indexmap = { workspace = true }
 log = { workspace = true }
@@ -40,6 +42,7 @@ hmac = { workspace = true }
 socket2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+tokio-tungstenite = { workspace = true }
 tuff-datapack = { workspace = true }
 tuff-macros = { workspace = true }
 tuff-web-ui = { workspace = true }
