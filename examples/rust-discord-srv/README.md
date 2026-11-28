@@ -31,9 +31,11 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
    ```
    plugins.discord-srv.webhook=<url>
    ```
-3. Grant the HTTP capability (the plugin requests `discord.com/api/webhooks/`):
+3. Grant the capabilities (the plugin requests `discord.com/api/webhooks/`
+   and `cap.player-write` for the damage filter that learns the killer):
    ```
    /tuff plugin grant discord-srv http discord.com/api/webhooks/
+   /tuff plugin grant discord-srv player-write all
    ```
    (or `all-requested`).
 4. Load it: `/tuff plugin load discord-srv` (or restart).
@@ -41,7 +43,9 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
 ## Notes
 
 - The plugin only forwards; it cannot verify the webhook or send private data.
-- Death messages use the vanilla damage type; the killer's name is not in the
-  `player-death` event, so the message names the cause (e.g. `... が落下で死亡しました`).
+- Death messages name the killer when it is a **player** (learned from the
+  `damage-filtered` event, which carries the attacker uuid). A **mob** killer
+  is not in the death event, so those fall back to the cause (e.g.
+  `... が落下で死亡しました`).
 - This is a starting point, not full DiscordSRV parity (no role sync, no
   console relay, no per-channel routing). Those can be added on the same base.

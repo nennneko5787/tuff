@@ -9,10 +9,12 @@
 
 #![deny(deprecated)]
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
+use tuff_plugin_sdk::combat;
 use tuff_plugin_sdk::net::{self, Request, json_string};
 use tuff_plugin_sdk::prelude::*;
+use tuff_plugin_sdk::types::DamageVictim;
 
 static WEBHOOK: Setting<String> = Setting::new(
     "webhook",
@@ -35,6 +37,14 @@ const COLOR_CHAT: u32 = 0x5865F2;
 struct Bridge {
     queue: VecDeque<String>,
     sending: bool,
+    /// Player uuid -> name, learned from joins and chat.
+    names: HashMap<(u64, u64), String>,
+    /// Victim player uuid -> the last attacker's uuid.
+    last_attacker: HashMap<(u64, u64), (u64, u64)>,
+}
+
+fn key(uuid: &Uuid) -> (u64, u64) {
+    (uuid.high, uuid.low)
 }
 
 plugin_state!(BRIDGE: Bridge = Bridge::default());
@@ -166,8 +176,15 @@ struct DiscordSrv;
 impl Plugin for DiscordSrv {
     fn register() -> Result<(), String> {
         WEBHOOK.declare()?;
+        // Match every hit on players (scale 1.0 leaves damage unchanged) so
+        // the `damage-filtered` event reports the attacker, which the death
+        // event itself does not carry.
+        combat::damage().scale(1.0)?;
 
         on::<ev::Join>(|player| {
+            bridge(|b| {
+                b.names.insert(key(&player.uuid), player.name.clone());
+            });
             enqueue(embed(
                 COLOR_JOIN,
                 "参加",
@@ -184,11 +201,26 @@ impl Plugin for DiscordSrv {
         })?;
 
         on::<ev::Chat>(|chat| {
+            bridge(|b| {
+                b.names.insert(key(&chat.player.uuid), chat.player.name.clone());
+            });
             enqueue(embed(
                 COLOR_CHAT,
                 &sanitize(&chat.player.name),
                 &sanitize(&chat.message),
             ));
+        })?;
+
+        on::<ev::DamageFiltered>(|hit| {
+            let DamageVictim::Player(victim) = &hit.victim else {
+                return;
+            };
+            let Some(attacker) = &hit.attacker else {
+                return;
+            };
+            bridge(|b| {
+                b.last_attacker.insert(key(&victim.uuid), key(attacker));
+            });
         })?;
 
         on::<ev::PlayerDeath>(|death| {
@@ -197,16 +229,28 @@ impl Plugin for DiscordSrv {
                 "{:.1}, {:.1}, {:.1}",
                 death.pos.x, death.pos.y, death.pos.z
             );
-            enqueue(embed(
-                COLOR_DEATH,
-                "死亡",
-                &format!(
+            // A player killer's name is known from the last matched hit; a
+            // mob killer is not in the event, so fall back to the cause.
+            let killer = bridge(|b| {
+                b.last_attacker
+                    .get(&key(&death.player.uuid))
+                    .and_then(|attacker| b.names.get(attacker).cloned())
+            });
+            let description = match killer {
+                Some(killer) => format!(
+                    "{} が {} に殺害された\n{}",
+                    name,
+                    sanitize(&killer),
+                    coords
+                ),
+                None => format!(
                     "{} が{}で死亡しました\n{}",
                     name,
                     cause(&death.damage_type),
                     coords
                 ),
-            ));
+            };
+            enqueue(embed(COLOR_DEATH, "死亡", &description));
         })?;
 
         Ok(())
@@ -232,5 +276,8 @@ plugin!(DiscordSrv {
     description: "Bridges joins, leaves, deaths (Japanese embeds) and chat to a Discord webhook",
     caps: [
         http("discord.com/api/webhooks/", "Posts joins, leaves, deaths and chat to your Discord webhook"),
+    ],
+    requests: [
+        "cap.player-write = all -- reads the last attacker (damage filter) for death messages",
     ],
 });
