@@ -15,7 +15,8 @@
 //!   require("name")                 -- load a module (a .lua file) once
 //!
 //! A player object (from `tuff.player_by_name` or the `player` field of an
-//! event) has `name`/`uuid` fields and `tell`/`tell_minimessage` methods.
+//! event) has `name`/`uuid` fields and `tell`/`tell_minimessage`/`title`/
+//! `action_bar` methods.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -132,6 +133,32 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         Ok(CallbackReturn::Return)
     });
     player.set(ctx, "tell_minimessage", Value::from(tell_mm_cb)).ok();
+
+    let title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let text = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }.title(Span::new(&text)).ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "title", Value::from(title_cb)).ok();
+
+    let action_bar_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let text = pop_string(&mut stack);
+        if let Value::Table(self_table) = self_value {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+                Player { uuid, name: String::new() }
+                    .action_bar(Span::new(&text))
+                    .ok();
+            }
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "action_bar", Value::from(action_bar_cb)).ok();
 
     player
 }
