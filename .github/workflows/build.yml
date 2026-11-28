@@ -107,11 +107,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Termux on modern 64-bit devices.
           - abi: arm64-v8a
             target: aarch64-linux-android
             artifact: tuff-android-arm64-v8a
-          # Termux on older 32-bit devices.
           - abi: armeabi-v7a
             target: armv7-linux-androideabi
             artifact: tuff-android-armeabi-v7a
@@ -192,28 +190,22 @@ jobs:
           toolchain: nightly-2026-09-11
           targets: wasm32-unknown-unknown
 
-      - name: Install C toolchain (mlua vendored builds C for wasm32)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang
-
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
           key: wasm-plugins
           cache-all-crates: true
 
+      # lua-host uses mlua (vendored), whose lua-src does not support
+      # wasm32-unknown-unknown, so it is not built here yet. Porting it to a
+      # pure-Rust Lua VM (e.g. piccolo) is required to ship it.
       - name: Build WASM plugins
-        env:
-          CC_wasm32_unknown_unknown: clang
         run: |
-          cargo build --release --target wasm32-unknown-unknown --manifest-path tools/lua-host/Cargo.toml
           cargo build --release --target wasm32-unknown-unknown --manifest-path examples/rust-discord-srv/Cargo.toml
 
       - name: Package
         run: |
           mkdir -p dist
-          cp tools/lua-host/target/wasm32-unknown-unknown/release/lua_host.wasm dist/
           cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.wasm dist/
           tar -czf tuff-plugins.tar.gz -C dist .
 
