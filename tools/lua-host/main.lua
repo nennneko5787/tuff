@@ -25,3 +25,12 @@ local target = tuff.player_by_name("Steve")
 if target then
     target:tell("hello from lua")
 end
+
+-- Timers run in server ticks (20 per second).
+tuff.after(100, function()
+    tuff.log("info", "five seconds later")
+end)
+
+tuff.every(1200, function()
+    tuff.broadcast("<aqua>a minute has passed")
+end)

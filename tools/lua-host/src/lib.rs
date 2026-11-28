@@ -10,6 +10,9 @@
 //!   tuff.broadcast(text)            -- message every player
 //!   tuff.on(event, handler)         -- register a handler for "chat"/"join"/"leave"
 //!   tuff.player_by_name(name)       -- a player object, or nil
+//!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
+//!   tuff.every(ticks, fn)           -- run fn every ticks until cancelled
+//!   require("name")                 -- load a module (a .lua file) once
 //!
 //! A player object (from `tuff.player_by_name` or the `player` field of an
 //! event) has `name`/`uuid` fields and `tell`/`tell_minimessage` methods.
@@ -55,6 +58,7 @@ getrandom::register_custom_getrandom!(custom_getrandom);
 thread_local! {
     static LUA: RefCell<Option<Lua>> = const { RefCell::new(None) };
     static SOURCES: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static TIMER_ID: Cell<i64> = const { Cell::new(0) };
 }
 
 fn with_lua<R>(f: impl FnOnce(&mut Lua) -> R) -> Option<R> {
@@ -68,6 +72,15 @@ fn pop_string(stack: &mut Stack) -> String {
     match stack.pop_front() {
         Value::String(s) => s.to_string(),
         _ => String::new(),
+    }
+}
+
+/// Pops a non-negative tick count from the stack (integer or float).
+fn pop_u64(stack: &mut Stack) -> u64 {
+    match stack.pop_front() {
+        Value::Integer(i) => i.max(0) as u64,
+        Value::Number(n) => n.max(0.0) as u64,
+        _ => 0,
     }
 }
 
@@ -166,7 +179,44 @@ fn install_tuff(ctx: Context) {
     });
     tuff.set(ctx, "player_by_name", Value::from(player_by_name_cb)).ok();
 
+    let after_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let handler = stack.pop_front();
+        let ticks = pop_u64(&mut stack);
+        let id = TIMER_ID.with(|cell| {
+            let next = cell.get() + 1;
+            cell.set(next);
+            next
+        });
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        timers.set(ctx, id, handler).ok();
+        after(ticks, move || {
+            with_lua(|lua| call_timer(lua, id, true));
+        });
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "after", Value::from(after_cb)).ok();
+
+    let every_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let handler = stack.pop_front();
+        let ticks = pop_u64(&mut stack);
+        let id = TIMER_ID.with(|cell| {
+            let next = cell.get() + 1;
+            cell.set(next);
+            next
+        });
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        timers.set(ctx, id, handler).ok();
+        every(ticks, move || {
+            with_lua(|lua| call_timer(lua, id, false));
+        });
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "every", Value::from(every_cb)).ok();
+
     tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx))).ok();
+    tuff.set(ctx, "_timers", Value::from(Table::new(&ctx))).ok();
     globals.set(ctx, "tuff", Value::from(tuff)).ok();
 }
 
@@ -236,6 +286,28 @@ fn run_function<'gc>(ctx: Context<'gc>, function: Function<'gc>) {
     while !executor.step(ctx, &mut fuel) {
         fuel = Fuel::with(10_000_000);
     }
+}
+
+/// Invokes a stored timer handler by id, optionally removing it (one-shot).
+fn call_timer(lua: &mut Lua, id: i64, remove: bool) {
+    let _ = lua.enter(|ctx| -> Result<(), String> {
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(()) };
+        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(()) };
+        let handler = timers.get(ctx, id);
+        if handler.is_nil() {
+            return Ok(());
+        }
+        if remove {
+            timers.set(ctx, id, Value::Nil).ok();
+        }
+        let function = Function::from_value(ctx, handler).map_err(|e| e.to_string())?;
+        let executor = Executor::start(ctx, function, ());
+        let mut fuel = Fuel::with(10_000_000);
+        while !executor.step(ctx, &mut fuel) {
+            fuel = Fuel::with(10_000_000);
+        }
+        Ok(())
+    });
 }
 
 fn load_script(sources: HashMap<String, String>) {
