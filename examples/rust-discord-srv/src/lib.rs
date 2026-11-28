@@ -33,13 +33,44 @@ const COLOR_LEAVE: u32 = 0x747F8D;
 const COLOR_DEATH: u32 = 0xED4245;
 const COLOR_CHAT: u32 = 0x5865F2;
 
-/// A player as the bridge tracks them, like a Bukkit `Player` value: the
-/// identity plus what the bridge has learned (name, last attacker).
+/// A player as the bridge tracks them, like a Bukkit `Player`: the SDK
+/// player value plus what the bridge learned (online state, last attacker).
+/// `tell` / `give` wrap the SDK's `PlayerExt` methods.
 #[derive(Clone, Debug)]
 struct TrackedPlayer {
-    name: String,
+    player: Player,
+    online: bool,
     /// The last attacker's uuid, from the damage filter.
     last_attacker: Option<(u64, u64)>,
+}
+
+#[allow(dead_code)]
+impl TrackedPlayer {
+    fn uuid(&self) -> (u64, u64) {
+        key(&self.player.uuid)
+    }
+
+    fn name(&self) -> &str {
+        &self.player.name
+    }
+
+    fn is_online(&self) -> bool {
+        self.online
+    }
+
+    fn last_attacker(&self) -> Option<(u64, u64)> {
+        self.last_attacker
+    }
+
+    /// Messages the player (like Bukkit's `Player#sendMessage`).
+    fn tell(&self, text: impl AsRef<str>) -> Result<(), String> {
+        self.player.tell(text).map_err(|e| e.to_string())
+    }
+
+    /// Gives items to the player (like Bukkit's `Player#give`).
+    fn give(&self, item: &str, count: u32) -> Result<(), String> {
+        self.player.give(item, count).map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Default)]
@@ -193,7 +224,8 @@ impl Plugin for DiscordSrv {
                 b.players.insert(
                     key(&player.uuid),
                     TrackedPlayer {
-                        name: player.name.clone(),
+                        player: player.clone(),
+                        online: true,
                         last_attacker: None,
                     },
                 );
@@ -206,6 +238,11 @@ impl Plugin for DiscordSrv {
         })?;
 
         on::<ev::Leave>(|player| {
+            bridge(|b| {
+                if let Some(p) = b.players.get_mut(&key(&player.uuid)) {
+                    p.online = false;
+                }
+            });
             enqueue(embed(
                 COLOR_LEAVE,
                 "退出",
@@ -217,9 +254,13 @@ impl Plugin for DiscordSrv {
             bridge(|b| {
                 b.players
                     .entry(key(&chat.player.uuid))
-                    .and_modify(|p| p.name = chat.player.name.clone())
+                    .and_modify(|p| {
+                        p.player = chat.player.clone();
+                        p.online = true;
+                    })
                     .or_insert_with(|| TrackedPlayer {
-                        name: chat.player.name.clone(),
+                        player: chat.player.clone(),
+                        online: true,
                         last_attacker: None,
                     });
             });
@@ -243,7 +284,8 @@ impl Plugin for DiscordSrv {
                     .entry(key(&victim.uuid))
                     .and_modify(|p| p.last_attacker = Some(attacker))
                     .or_insert_with(|| TrackedPlayer {
-                        name: victim.name.clone(),
+                        player: victim.clone(),
+                        online: true,
                         last_attacker: Some(attacker),
                     });
             });
@@ -261,7 +303,7 @@ impl Plugin for DiscordSrv {
                 b.players
                     .get(&key(&death.player.uuid))
                     .and_then(|p| p.last_attacker)
-                    .and_then(|attacker| b.players.get(&attacker).map(|p| p.name.clone()))
+                    .and_then(|attacker| b.players.get(&attacker).map(|p| p.player.name.clone()))
             });
             let description = match killer {
                 Some(killer) => format!(
