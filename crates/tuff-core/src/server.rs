@@ -1147,11 +1147,11 @@ async fn synchronize(
 
     loop {
         match next_configuration_packet(conn).await? {
-            configuration::Serverbound::KnownPacks(_packs) => {
-                // The known-packs exchange is only an optimization: a client
-                // that does not have the core pack (an older client through a
-                // proxy such as Via, for example) is simply sent the full
-                // registry data below, so there is no reason to disconnect.
+            configuration::Serverbound::KnownPacks(packs) => {
+                ensure!(
+                    packs.contains(&core),
+                    "client does not have the {VERSION_NAME} core data pack"
+                );
                 break;
             }
             other => client.absorb(other),
