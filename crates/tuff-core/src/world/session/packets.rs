@@ -3,6 +3,38 @@ use super::*;
 const CHAT_FILTER_QUEUE: usize = 32;
 
 impl PlayerSession {
+    /// Applies a skin Geyser sent on the `floodgate:skin` plugin message. The
+    /// payload is `value\0signature`; the profile's `textures` property is
+    /// replaced and the new entry is broadcast so every client shows it.
+    async fn apply_floodgate_skin(&mut self, data: &[u8]) {
+        let text = match std::str::from_utf8(data) {
+            Ok(text) => text,
+            Err(_) => return,
+        };
+        let mut parts = text.split('\0');
+        let value = parts.next().unwrap_or_default();
+        let signature = parts.next().unwrap_or_default();
+        if value.is_empty() || signature.is_empty() {
+            return;
+        }
+        self.profile
+            .properties
+            .retain(|property| property.name != "textures");
+        self.profile.properties.push(crate::auth::ProfileProperty {
+            name: "textures".to_owned(),
+            value: value.to_owned(),
+            signature: Some(signature.to_owned()),
+        });
+        self.coordinator(CoordinatorMessage::Info {
+            player: self.id,
+            actions: play::player_info::ADD_PLAYER,
+            entry: self.info_entry(),
+            listed: self.info.allow_server_listings,
+        })
+        .await;
+        log::debug!("floodgate: applied skin for {}", self.profile.name);
+    }
+
     pub async fn on_packet(&mut self, packet: Serverbound) {
         let _timer = tuff_timings::timer!("session.packet");
         if self.inventory_busy() && menus::deferred::defers_packet(&packet) {
@@ -538,8 +570,14 @@ impl PlayerSession {
             Serverbound::SetCommandMinecart { .. }
             | Serverbound::CookieResponse(_)
             | Serverbound::ConfigurationAcknowledged
-            | Serverbound::Ignored
-            | Serverbound::CustomPayload { .. } => {}
+            | Serverbound::Ignored => {}
+            Serverbound::CustomPayload { channel, data } => {
+                // Geyser delivers a Bedrock player's skin here (the handshake's
+                // subscribe id is -1 for a backend without the Floodgate plugin).
+                if channel == "floodgate:skin" {
+                    self.apply_floodgate_skin(&data).await;
+                }
+            }
         }
     }
 
