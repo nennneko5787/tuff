@@ -286,6 +286,11 @@ async fn resolve_webhook(token: &str, channel_id: &str) -> Result<(String, Strin
 
 /// Relays a Discord message to Minecraft chat, skipping the bot itself.
 fn relay(data: &Value, bot_id: &str) {
+    // Only relay the configured channel, not every channel the bot can see.
+    let channel = CHANNEL_ID.get();
+    if !channel.is_empty() && data["channel_id"].as_str() != Some(channel.as_str()) {
+        return;
+    }
     let author = &data["author"];
     if author["id"].as_str() == Some(bot_id) {
         return;
