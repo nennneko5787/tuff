@@ -349,6 +349,8 @@ async fn gateway_session(
             // Hello: start heartbeating and identify.
             Some(10) => {
                 let interval = message["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
+                // Discord sends the interval in milliseconds; `sleep` takes ticks (20/s).
+                let interval_ticks = (interval / 50).max(1);
                 let identify = json!({
                     "op": 2,
                     "d": {
@@ -365,7 +367,7 @@ async fn gateway_session(
                 let heartbeat_done = done.clone();
                 spawn(async move {
                     while !heartbeat_done.get() {
-                        sleep(interval).await;
+                        sleep(interval_ticks).await;
                         if heartbeat_done.get() {
                             break;
                         }
