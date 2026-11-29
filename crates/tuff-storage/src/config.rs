@@ -163,6 +163,12 @@ pub trait ConfigStore: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Whether a settings file with content exists. Used to avoid overwriting
+    /// a real config with defaults when a load unexpectedly read nothing.
+    fn settings_present(&self) -> bool {
+        false
+    }
+
     /// Players seen before, most recently used first. Stores that keep
     /// none return nothing.
     fn read_user_cache(&self) -> io::Result<Vec<UserCacheEntry>> {

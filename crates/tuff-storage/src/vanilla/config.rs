@@ -199,6 +199,13 @@ impl ConfigStore for VanillaConfig {
         )
     }
 
+    fn settings_present(&self) -> bool {
+        matches!(
+            read_optional(&self.dir.join(SETTINGS_FILE)),
+            Ok(Some(text)) if !text.trim().is_empty()
+        )
+    }
+
     fn read_user_cache(&self) -> io::Result<Vec<UserCacheEntry>> {
         Ok(self
             .read_array(USER_CACHE_FILE)?
