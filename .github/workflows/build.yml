@@ -21,18 +21,28 @@ jobs:
         include:
           - name: Linux x86_64
             os: ubuntu-24.04
+            target: ""
             artifact: tuff-linux-x86_64
+            binary: tuff
+            archive: tar.gz
+
+          - name: Linux ARM64
+            os: ubuntu-24.04
+            target: aarch64-unknown-linux-gnu
+            artifact: tuff-linux-aarch64
             binary: tuff
             archive: tar.gz
 
           - name: Windows x86_64
             os: windows-2025
+            target: ""
             artifact: tuff-windows-x86_64
             binary: tuff.exe
             archive: zip
 
           - name: macOS ARM64
             os: macos-15
+            target: ""
             artifact: tuff-macos-aarch64
             binary: tuff
             archive: tar.gz
@@ -49,13 +59,19 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-09-11
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown ${{ matrix.target }}
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config curl
+
+      - name: Install cross toolchain
+        if: runner.os == 'Linux' && matrix.target != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -74,14 +90,18 @@ jobs:
           cache-all-crates: true
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release ${{ matrix.target && format('--target {0}', matrix.target) }}
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
 
       - name: Package (Linux / macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/release/${{ matrix.binary }}" dist/
+          src="target/release/${{ matrix.binary }}"
+          if [ -n "${{ matrix.target }}" ]; then src="target/${{ matrix.target }}/release/${{ matrix.binary }}"; fi
+          cp "$src" dist/
           tar -czf "${{ matrix.artifact }}.${{ matrix.archive }}" -C dist .
 
       - name: Package (Windows)
@@ -188,7 +208,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-09-11
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown ${{ matrix.target }}
 
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
