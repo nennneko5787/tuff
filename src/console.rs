@@ -81,7 +81,9 @@ pub fn spawn_input(
     runtime: tokio::runtime::Handle,
 ) -> mpsc::Receiver<String> {
     let (lines, receiver) = mpsc::channel(CONSOLE_QUEUE);
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let interactive = std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("TUFF_PLAIN_CONSOLE").is_none();
     let spawned = std::thread::Builder::new()
         .name("console-stdin".into())
         .spawn(move || {
