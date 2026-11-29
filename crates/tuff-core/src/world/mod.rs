@@ -1086,16 +1086,8 @@ impl World {
             }));
         }
         // Write tuff.properties once at startup so it lists every setting
-        // (with defaults), not only the ones changed from default. Skip it if
-        // nothing was loaded but the file has content, so a read hiccup cannot
-        // clobber a real config with defaults.
-        if saved_settings.is_empty() && config_store.settings_present() {
-            log::warn!(
-                "tuff.properties has content but no settings were loaded; keeping it as-is instead of writing defaults"
-            );
-        } else {
-            let _ = config_handle.send(config_actor::ConfigRequest::Settings(settings.all_text()));
-        }
+        // (with defaults), not only the ones changed from default.
+        let _ = config_handle.send(config_actor::ConfigRequest::Settings(settings.all_text()));
         tokio::spawn(RegionManager::new(shared.clone(), manager_rx).run());
         let (tick_times, _) = tokio::sync::broadcast::channel(TICK_TIMES_BACKLOG);
         tokio::spawn(
