@@ -47,10 +47,6 @@ const MAX_RETRY_TICKS: u64 = 20 * 60;
 // Gateway intents: GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT.
 const INTENTS: u64 = (1 << 0) | (1 << 9) | (1 << 15);
 
-const COLOR_JOIN: u32 = 0x57F287;
-const COLOR_LEAVE: u32 = 0x747F8D;
-const COLOR_DEATH: u32 = 0xED4245;
-const COLOR_CHAT: u32 = 0x5865F2;
 
 /// A player as the bridge tracks them, like a Bukkit `Player`: the SDK
 /// player value plus what the bridge learned (online state, last attacker).
@@ -130,13 +126,33 @@ fn sanitize(text: &str) -> String {
     out.chars().take(1500).collect()
 }
 
-/// A webhook body carrying a single embed.
-fn embed(color: u32, title: &str, description: &str) -> String {
+const COLOR_JOIN: u32 = 0x57F287;
+const COLOR_LEAVE: u32 = 0x747F8D;
+const COLOR_DEATH: u32 = 0xED4245;
+const COLOR_CHAT: u32 = 0x5865F2;
+
+/// A player's face avatar, used as the embed author's icon.
+fn avatar(uuid: &Uuid) -> String {
+    format!("https://api.mineatar.io/face/{uuid}")
+}
+
+/// A webhook body carrying a single embed, optionally with an author
+/// (`name` and a face `icon_url`).
+fn embed(color: u32, author: Option<(&str, &str)>, title: &str, description: &str) -> String {
+    let author = match author {
+        Some((name, icon)) => format!(
+            ",\"author\":{{\"name\":{},\"icon_url\":{}}}",
+            json_string(name),
+            json_string(icon)
+        ),
+        None => String::new(),
+    };
     format!(
-        "{{\"embeds\":[{{\"title\":{},\"description\":{},\"color\":{}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
+        "{{\"embeds\":[{{\"title\":{},\"description\":{},\"color\":{}{}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
         json_string(title),
         json_string(description),
-        color
+        color,
+        author
     )
 }
 
@@ -430,8 +446,10 @@ impl Plugin for DiscordSrv {
                     },
                 );
             });
+            let icon = avatar(&player.uuid);
             enqueue(embed(
                 COLOR_JOIN,
+                Some(("参加", icon.as_str())),
                 "参加",
                 &format!("{} がサーバーに参加しました", sanitize(&player.name)),
             ));
@@ -443,8 +461,10 @@ impl Plugin for DiscordSrv {
                     p.online = false;
                 }
             });
+            let icon = avatar(&player.uuid);
             enqueue(embed(
                 COLOR_LEAVE,
+                Some(("退出", icon.as_str())),
                 "退出",
                 &format!("{} がサーバーから退出しました", sanitize(&player.name)),
             ));
@@ -466,6 +486,7 @@ impl Plugin for DiscordSrv {
             });
             enqueue(embed(
                 COLOR_CHAT,
+                None,
                 &sanitize(&chat.player.name),
                 &sanitize(&chat.message),
             ));
@@ -501,11 +522,23 @@ impl Plugin for DiscordSrv {
                     .and_then(|p| p.last_attacker)
                     .and_then(|attacker| b.players.get(&attacker).map(|p| p.player.name.clone()))
             });
-            let description = match killer {
-                Some(killer) => format!("{} が {} に殺害された", name, sanitize(&killer)),
-                None => format!("{} が{}で死亡しました", name, cause(&death.damage_type)),
+            let (reason, description) = match killer {
+                Some(killer) => (
+                    sanitize(&killer),
+                    format!("{} が {} に殺害された", name, sanitize(&killer)),
+                ),
+                None => (
+                    cause(&death.damage_type).to_owned(),
+                    format!("{} が{}で死亡しました", name, cause(&death.damage_type)),
+                ),
             };
-            enqueue(embed(COLOR_DEATH, "死亡", &description));
+            let icon = avatar(&death.player.uuid);
+            enqueue(embed(
+                COLOR_DEATH,
+                Some((&reason, icon.as_str())),
+                "死亡",
+                &description,
+            ));
         })?;
 
         Ok(())
