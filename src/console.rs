@@ -16,6 +16,43 @@ use tokio::sync::mpsc;
 use tuff_core::ServerHandle;
 use tuff_item::text::TextComponent;
 
+/// Restores the terminal's original attributes at process exit. The line
+/// editor puts stdin in raw mode; when the server is stopped with `stop` the
+/// process exits from another thread without dropping the editor, which would
+/// otherwise leave the shell in raw mode (no echo) after tuff quits.
+#[cfg(unix)]
+mod term_restore {
+    use std::sync::Mutex;
+
+    static ORIGINAL: Mutex<Option<libc::termios>> = Mutex::new(None);
+
+    extern "C" fn restore() {
+        if let Ok(guard) = ORIGINAL.lock()
+            && let Some(original) = *guard
+        {
+            unsafe {
+                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &original);
+            }
+        }
+    }
+
+    /// Remembers the current attributes and restores them on exit.
+    pub fn register() {
+        let mut original = std::mem::MaybeUninit::uninit();
+        let saved = unsafe { libc::tcgetattr(libc::STDIN_FILENO, original.as_mut_ptr()) } == 0;
+        if saved {
+            *ORIGINAL.lock().unwrap() = Some(unsafe { original.assume_init() });
+            unsafe {
+                libc::atexit(restore);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod term_restore {
+    pub fn register() {}
+}
 /// Typed lines waiting for the previous command to finish.
 const CONSOLE_QUEUE: usize = 16;
 const PROMPT: &str = "> ";
@@ -112,18 +149,9 @@ fn edit_lines(
     handle: &ServerHandle,
     runtime: &tokio::runtime::Handle,
 ) -> rustyline::Result<()> {
+    term_restore::register();
     let mut editor: Editor<Editing, DefaultHistory> = Editor::new()?;
-    // Persistent history, like Paper's console: `~/.tuff_history` (or
-    // `$XDG_DATA_HOME/tuff/history`).
-    let history = std::env::var_os("HOME")
-        .map(|home| std::path::PathBuf::from(home).join(".tuff_history"))
-        .or_else(|| {
-            std::env::var_os("XDG_DATA_HOME")
-                .map(|data| std::path::PathBuf::from(data).join("tuff").join("history"))
-        });
-    if let Some(path) = &history {
-        let _ = editor.load_history(path);
-    }    let source: CompletionSource = {
+    let source: CompletionSource = {
         let handle = handle.clone();
         let runtime = runtime.clone();
         Arc::new(move |line| server_completions(&runtime, &handle, line))
@@ -163,9 +191,6 @@ fn edit_lines(
         }
     }
     tuff_core::logging::set_terminal_sink(None);
-    if let Some(path) = &history {
-        let _ = editor.save_history(path);
-    }
     Ok(())
 }
 
