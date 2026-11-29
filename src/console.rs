@@ -81,9 +81,7 @@ pub fn spawn_input(
     runtime: tokio::runtime::Handle,
 ) -> mpsc::Receiver<String> {
     let (lines, receiver) = mpsc::channel(CONSOLE_QUEUE);
-    let interactive = std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
-        && std::env::var_os("TUFF_PLAIN_CONSOLE").is_none();
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let spawned = std::thread::Builder::new()
         .name("console-stdin".into())
         .spawn(move || {
@@ -115,7 +113,17 @@ fn edit_lines(
     runtime: &tokio::runtime::Handle,
 ) -> rustyline::Result<()> {
     let mut editor: Editor<Editing, DefaultHistory> = Editor::new()?;
-    let source: CompletionSource = {
+    // Persistent history, like Paper's console: `~/.tuff_history` (or
+    // `$XDG_DATA_HOME/tuff/history`).
+    let history = std::env::var_os("HOME")
+        .map(|home| std::path::PathBuf::from(home).join(".tuff_history"))
+        .or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(|data| std::path::PathBuf::from(data).join("tuff").join("history"))
+        });
+    if let Some(path) = &history {
+        let _ = editor.load_history(path);
+    }    let source: CompletionSource = {
         let handle = handle.clone();
         let runtime = runtime.clone();
         Arc::new(move |line| server_completions(&runtime, &handle, line))
@@ -155,6 +163,9 @@ fn edit_lines(
         }
     }
     tuff_core::logging::set_terminal_sink(None);
+    if let Some(path) = &history {
+        let _ = editor.save_history(path);
+    }
     Ok(())
 }
 
