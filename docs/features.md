@@ -1,14 +1,19 @@
 # Built-in features
 
-The vanilla game is 16 built-in features loaded on an inert core: `worldgen`,
-`redstone`, `items`, `maps`, `recipes`, `loot`, `blocks`, `combat`,
-`players`, `entities`, `mobs`, `survival`, `dimensions`, `tuff-feature-builtin-core-commands`,
-`tuff-feature-builtin-vanilla-commands` and `anticheat`. They load by default. Leave one out
-(for example on a minigame server) with
-`tuff.vanilla.<name>.enabled=false`, where `<name>` is the feature id
-without `vanilla-` (`tuff-feature-builtin-core-commands` keeps its full name). If a feature that
-stays needs one you left out, the server refuses to start and names both.
-The loaded set is logged at start-up.
+The vanilla game is 17 built-in features loaded on an inert core: `worldgen`,
+`redstone`, `alternate-current-redstone`, `items`, `maps`, `recipes`, `loot`,
+`blocks`, `combat`, `players`, `entities`, `mobs`, `survival`, `dimensions`,
+`tuff-feature-builtin-core-commands`, `tuff-feature-builtin-vanilla-commands`
+and `anticheat`. They load by default. Leave one out (for example on a minigame
+server) with `tuff.vanilla.<name>.enabled=false`, where `<name>` is the feature
+id without `vanilla-` (`tuff-feature-builtin-core-commands` keeps its full
+name). If a feature that stays needs one you left out, the server refuses to
+start and names both. The loaded set is logged at start-up.
+
+`alternate-current-redstone` loads after `redstone` and replaces the wire
+update algorithm when `tuff.redstone.implementation` is `alternate-current`;
+otherwise it leaves the vanilla wire in place (see
+[settings](settings.md#redstone-implementation)).
 
 Optional built-in features change vanilla behaviour and are off by default:
 

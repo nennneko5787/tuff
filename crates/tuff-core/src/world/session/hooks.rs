@@ -19,6 +19,7 @@ use crate::protocol::play::Serverbound;
 use crate::world::contact::PortalContact;
 use crate::world::menu::MenuKind;
 use crate::world::messages::PlayerEvent;
+use tuff_world_model::BlockPos;
 
 /// What an async hook returns.
 pub type HookFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -232,6 +233,9 @@ pub trait SessionHooks: Send + Sync {
     /// The player came back to life.
     fn respawned(&self, _session: &PlayerSession) {}
 
+    /// The player fell asleep in the bed at `pos`.
+    fn bed_slept(&self, _session: &PlayerSession, _pos: BlockPos) {}
+
     /// The player started or stopped sneaking.
     fn sneak_changed(&self, _session: &PlayerSession, _sneaking: bool) {}
 
@@ -433,6 +437,12 @@ impl PlayerSession {
     pub fn respawned_hooks(&self) {
         for hook in self.shared.session_hooks.iter() {
             hook.respawned(self);
+        }
+    }
+
+    pub fn bed_slept_hooks(&self, pos: BlockPos) {
+        for hook in self.shared.session_hooks.iter() {
+            hook.bed_slept(self, pos);
         }
     }
 

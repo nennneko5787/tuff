@@ -26,6 +26,10 @@ use tuff_world_model::chunk::Chunk;
 use tuff_world_model::pos::ChunkPos;
 
 pub const HOPPER_COOLDOWN: i32 = 8;
+/// The setting for how often hoppers run, in server ticks.
+pub const HOPPER_TICK_RATE_KEY: &str = "tuff.hoppers.tickRate";
+/// The setting for the hopper ticks a hopper waits after a transfer.
+pub const HOPPER_TRANSFER_TICKS_KEY: &str = "tuff.hoppers.transferTicks";
 const NO_COOLDOWN: i32 = -1;
 const ITEMS: &str = "Items";
 const CUSTOM_NAME: &str = "CustomName";

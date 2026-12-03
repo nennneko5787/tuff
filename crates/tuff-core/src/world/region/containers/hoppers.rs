@@ -1,5 +1,14 @@
 use super::*;
 
+/// A stable phase per hopper, so a slower tick rate spreads the work over
+/// the ticks of its period instead of running every hopper at once.
+fn hopper_phase(pos: BlockPos) -> u64 {
+    (pos.x as u32 as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (pos.y as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ (pos.z as u32 as u64)
+}
+
 impl RegionActor {
     /// The container block at `pos` as a hopper sees it: its kind and the
     /// block entities behind it in slot order.
@@ -21,11 +30,31 @@ impl RegionActor {
         Some((kind, parts))
     }
 
+    /// How often hopper logic runs, in server ticks.
+    fn hopper_tick_rate(&self) -> u64 {
+        self.shared
+            .config
+            .get_int(block_entity::HOPPER_TICK_RATE_KEY)
+            .unwrap_or(1)
+            .clamp(1, 1000) as u64
+    }
+
+    /// The ticks a hopper waits after a transfer.
+    fn hopper_transfer_ticks(&self) -> i32 {
+        self.shared
+            .config
+            .get_int(block_entity::HOPPER_TRANSFER_TICKS_KEY)
+            .unwrap_or(block_entity::HOPPER_COOLDOWN as i64)
+            .clamp(0, 1000) as i32
+    }
+
     pub(crate) fn tick_block_entities(&mut self) {
         let _span = tuff_timings::span!("region.block_entities");
         let mut positions: Vec<BlockPos> = self.menus.ticking.iter().copied().collect();
         positions.sort_by_key(|p| (p.y, p.z, p.x));
         let border = self.dimension().border();
+        let tick_rate = self.hopper_tick_rate();
+        let transfer_ticks = self.hopper_transfer_ticks();
         for pos in positions {
             if !border.contains_block(pos)
                 || self
@@ -56,6 +85,9 @@ impl RegionActor {
             let Some(facing) = state.facing() else {
                 continue;
             };
+            if tick_rate > 1 && !(self.sched.tick + hopper_phase(pos)).is_multiple_of(tick_rate) {
+                continue;
+            }
             let cooldown = {
                 let Some(entity) = self.block_entity_mut(pos) else {
                     continue;
@@ -86,7 +118,7 @@ impl RegionActor {
                 changed
             });
             if changed && let Some(entity) = self.block_entity_mut(pos) {
-                entity.transfer_cooldown = block_entity::HOPPER_COOLDOWN;
+                entity.transfer_cooldown = transfer_ticks;
             }
         }
     }
@@ -160,7 +192,8 @@ impl RegionActor {
     }
 
     /// Whether a hopper that just received its first item should skip a
-    /// tick of cooldown because it was fed by a hopper it ticks after.
+    /// hopper tick of cooldown because it was fed by a hopper it ticks
+    /// after.
     pub(crate) fn hopper_cooldown_after_insert(
         &mut self,
         target: BlockPos,
@@ -178,11 +211,12 @@ impl RegionActor {
                 ))
             })
             .is_some_and(|(target_tick, from_tick)| target_tick >= from_tick);
+        let cooldown = self.hopper_transfer_ticks();
         if let Some(entity) = self.block_entity_mut(target)
             && entity.kind == ContainerKind::Hopper
-            && entity.transfer_cooldown <= block_entity::HOPPER_COOLDOWN
+            && entity.transfer_cooldown <= cooldown
         {
-            entity.transfer_cooldown = block_entity::HOPPER_COOLDOWN - skip as i32;
+            entity.transfer_cooldown = cooldown.saturating_sub(skip as i32);
         }
     }
 

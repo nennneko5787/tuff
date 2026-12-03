@@ -967,6 +967,8 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_PAYLOAD (1ULL << 32)
 // One of the plugin's own fakes was hurt (see `fake-damage`).
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_FAKE_HURT (1ULL << 33)
+// A player fell asleep in a bed.
+#define TUFF_PLUGIN_TYPES_EVENT_KINDS_BED_SLEEP (1ULL << 34)
 
 typedef uint8_t tuff_plugin_types_direction_t;
 
@@ -990,6 +992,13 @@ typedef struct tuff_plugin_types_block_change_t {
   plugin_string_t   dimension;
   plugin_string_t   state;
 } tuff_plugin_types_block_change_t;
+
+// A player fell asleep in the bed at `pos`.
+typedef struct tuff_plugin_types_bed_sleep_t {
+  tuff_plugin_types_player_t   player;
+  tuff_plugin_types_block_pos_t   pos;
+  plugin_string_t   dimension;
+} tuff_plugin_types_bed_sleep_t;
 
 // A click a filter matched and the server cancelled; `state` is the
 // block as the client sees it, empty if it was not loaded.
@@ -2146,6 +2155,7 @@ typedef struct tuff_plugin_types_event_t {
     tuff_plugin_types_state_change_t     player_state;
     tuff_plugin_types_payload_message_t     payload;
     tuff_plugin_types_fake_damage_t     fake_hurt;
+    tuff_plugin_types_bed_sleep_t     bed_sleep;
   } val;
 } tuff_plugin_types_event_t;
 
@@ -2197,6 +2207,8 @@ typedef struct tuff_plugin_types_event_t {
 // One of the plugin's own fakes was hurt, or died of it; heard
 // by the plugin that owns the fake and no other.
 #define TUFF_PLUGIN_TYPES_EVENT_FAKE_HURT 33
+// A player fell asleep in a bed.
+#define TUFF_PLUGIN_TYPES_EVENT_BED_SLEEP 34
 
 // A box in which the server stops changes that no player makes.
 // Each flag says whether that kind of change is allowed.
@@ -2385,6 +2397,14 @@ typedef struct {
   tuff_plugin_host_rich_span_t *ptr;
   size_t len;
 } tuff_plugin_host_list_rich_span_t;
+
+typedef struct {
+  bool is_err;
+  union {
+    plugin_string_t ok;
+    plugin_string_t err;
+  } val;
+} tuff_plugin_host_result_string_string_t;
 
 typedef struct {
   uint64_t *ptr;
@@ -2864,6 +2884,12 @@ extern bool tuff_plugin_host_tell(tuff_plugin_host_uuid_t *player, plugin_string
 // and hover events: at most 32 spans, each text, hover, insertion
 // and click value at most 256 bytes. Counts against the message limit.
 extern bool tuff_plugin_host_tell_rich(tuff_plugin_host_uuid_t *player, tuff_plugin_host_list_rich_span_t *spans, tuff_plugin_host_host_error_t *err);
+// Messages an online player with MiniMessage markup.
+extern bool tuff_plugin_host_tell_minimessage(tuff_plugin_host_uuid_t *player, plugin_string_t *text, tuff_plugin_host_host_error_t *err);
+// Broadcasts MiniMessage markup to everyone.
+extern bool tuff_plugin_host_broadcast_minimessage(plugin_string_t *text, tuff_plugin_host_host_error_t *err);
+// Parses MiniMessage markup into a text component JSON string.
+extern bool tuff_plugin_host_minimessage_parse(plugin_string_t *text, plugin_string_t *ret, plugin_string_t *err);
 // Queues a title and subtitle for an online player (legacy `\u{a7}`
 // codes style them, as in messages); times are in ticks. Either text
 // may be empty.
@@ -2905,6 +2931,8 @@ extern bool tuff_plugin_host_plugin_loaded(plugin_string_t *id, plugin_string_t 
 extern bool tuff_plugin_host_schedule(uint64_t delay, uint32_t token, tuff_plugin_host_host_error_t *err);
 // The player the current call acts for.
 extern bool tuff_plugin_host_acting_player(tuff_plugin_host_player_t *ret);
+// Looks up an online player by exact name.
+extern bool tuff_plugin_host_player_by_name(plugin_string_t *name, tuff_plugin_host_player_t *ret);
 extern bool tuff_plugin_host_acting_location(tuff_plugin_host_location_t *ret);
 // Whether the acting player holds `node`; none without one.
 extern bool tuff_plugin_host_has_permission(plugin_string_t *node, bool *ret);
@@ -3452,6 +3480,8 @@ void tuff_plugin_types_chat_message_free(tuff_plugin_types_chat_message_t *ptr);
 
 void tuff_plugin_types_block_change_free(tuff_plugin_types_block_change_t *ptr);
 
+void tuff_plugin_types_bed_sleep_free(tuff_plugin_types_bed_sleep_t *ptr);
+
 void tuff_plugin_types_click_free(tuff_plugin_types_click_t *ptr);
 
 void tuff_plugin_types_entity_free(tuff_plugin_types_entity_t *ptr);
@@ -3727,6 +3757,8 @@ void tuff_plugin_host_result_void_register_error_free(tuff_plugin_host_result_vo
 void tuff_plugin_host_result_void_host_error_free(tuff_plugin_host_result_void_host_error_t *ptr);
 
 void tuff_plugin_host_list_rich_span_free(tuff_plugin_host_list_rich_span_t *ptr);
+
+void tuff_plugin_host_result_string_string_free(tuff_plugin_host_result_string_string_t *ptr);
 
 void plugin_list_u64_free(plugin_list_u64_t *ptr);
 

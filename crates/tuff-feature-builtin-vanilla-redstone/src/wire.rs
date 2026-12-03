@@ -65,7 +65,7 @@ fn cross(power: u8) -> BlockState {
     )
 }
 
-fn can_survive_on(below: BlockState) -> bool {
+pub fn can_survive_on(below: BlockState) -> bool {
     below.is_face_sturdy(Facing::Up, Support::Full) || below.block() == Block::Hopper
 }
 
@@ -236,7 +236,7 @@ fn check_corner_change_at(level: &mut dyn RedstoneLevel, pos: BlockPos) {
     }
 }
 
-fn update_neighbors_of_neighboring_wires(level: &mut dyn RedstoneLevel, pos: BlockPos) {
+pub fn update_neighbors_of_neighboring_wires(level: &mut dyn RedstoneLevel, pos: BlockPos) {
     for direction in Facing::HORIZONTAL {
         check_corner_change_at(level, step(pos, direction));
     }

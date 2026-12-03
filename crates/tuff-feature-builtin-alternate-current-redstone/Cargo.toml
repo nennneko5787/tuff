@@ -1,0 +1,16 @@
+[package]
+name = "tuff-feature-builtin-alternate-current-redstone"
+version = "0.1.0"
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tuff-item = { workspace = true }
+tuff-world-model = { workspace = true }
+tuff-core = { workspace = true }
+tuff-vanilla-common = { workspace = true }
+tuff-vanilla-data = { workspace = true }
+tuff-feature-builtin-vanilla-redstone = { workspace = true }

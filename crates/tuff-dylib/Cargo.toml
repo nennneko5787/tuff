@@ -20,6 +20,7 @@ tuff-feature-builtin-core-commands = { workspace = true }
 tuff-feature-builtin-vanilla-worldgen = { workspace = true }
 tuff-feature-builtin-vanilla-blocks = { workspace = true }
 tuff-feature-builtin-vanilla-redstone = { workspace = true }
+tuff-feature-builtin-alternate-current-redstone = { workspace = true }
 tuff-feature-builtin-vanilla-items = { workspace = true }
 tuff-feature-builtin-vanilla-maps = { workspace = true }
 tuff-feature-builtin-vanilla-recipes = { workspace = true }

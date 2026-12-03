@@ -242,6 +242,8 @@ pub enum Event {
     /// One of the plugin's fakes was hurt; the payload is
     /// `"fake attacker_uuid_or_- damage_type health_lost"`.
     FakeHurt,
+    /// A player fell asleep in a bed; the payload is `"x y z dimension"`.
+    BedSleep,
 }
 
 fn uuid_hex(uuid: wit::Uuid) -> String {
@@ -412,6 +414,10 @@ pub fn payload(event: wit::Event) -> (Event, String) {
                 d.health_lost
             ),
         ),
+        wit::Event::BedSleep(b) => {
+            let p = b.pos;
+            (Event::BedSleep, format!("{} {} {} {}", p.x, p.y, p.z, b.dimension))
+        }
         wit::Event::Payload(m) => (
             Event::Payload,
             format!(
@@ -1180,6 +1186,9 @@ macro_rules! plugin {
     (@kind listen_tcp) => { "listen-tcp" };
     (@kind listen_udp) => { "listen-udp" };
     (@kind files) => { "files" };
+    (@kind player_write) => { "player-write" };
+    (@kind player_read) => { "player-read" };
+    (@kind world_write) => { "world-write" };
     (@kind http) => { "http" };
     (@kind websocket) => { "websocket" };
     (@kind tcp) => { "tcp" };

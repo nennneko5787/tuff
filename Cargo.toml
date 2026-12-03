@@ -127,6 +127,7 @@ members = [
     "crates/tuff-feature-builtin-vanilla-worldgen",
     "crates/tuff-feature-builtin-vanilla-blocks",
     "crates/tuff-feature-builtin-vanilla-redstone",
+    "crates/tuff-feature-builtin-alternate-current-redstone",
     "crates/tuff-feature-builtin-vanilla-items",
     "crates/tuff-feature-builtin-vanilla-maps",
     "crates/tuff-feature-builtin-vanilla-recipes",
@@ -240,6 +241,7 @@ tuff-bot = { path = "crates/tuff-bot" }
 tuff-feature-builtin-vanilla-worldgen = { path = "crates/tuff-feature-builtin-vanilla-worldgen" }
 tuff-feature-builtin-vanilla-blocks = { path = "crates/tuff-feature-builtin-vanilla-blocks" }
 tuff-feature-builtin-vanilla-redstone = { path = "crates/tuff-feature-builtin-vanilla-redstone" }
+tuff-feature-builtin-alternate-current-redstone = { path = "crates/tuff-feature-builtin-alternate-current-redstone" }
 tuff-feature-builtin-vanilla-items = { path = "crates/tuff-feature-builtin-vanilla-items" }
 tuff-feature-builtin-vanilla-maps = { path = "crates/tuff-feature-builtin-vanilla-maps" }
 tuff-feature-builtin-vanilla-recipes = { path = "crates/tuff-feature-builtin-vanilla-recipes" }
@@ -278,6 +280,7 @@ tuff-feature-builtin-core-commands = { workspace = true }
 tuff-feature-builtin-vanilla-worldgen = { workspace = true }
 tuff-feature-builtin-vanilla-blocks = { workspace = true }
 tuff-feature-builtin-vanilla-redstone = { workspace = true }
+tuff-feature-builtin-alternate-current-redstone = { workspace = true }
 tuff-feature-builtin-vanilla-items = { workspace = true }
 tuff-feature-builtin-vanilla-maps = { workspace = true }
 tuff-feature-builtin-vanilla-recipes = { workspace = true }

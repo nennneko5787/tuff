@@ -110,6 +110,9 @@ pub mod ev {
 
     /// `fake-hurt` events, carrying a [`crate::types::FakeDamage`].
     pub struct FakeHurt;
+
+    /// `bed-sleep` events, carrying a [`crate::types::BedSleep`].
+    pub struct BedSleep;
 }
 
 impl Case for ev::Join {
@@ -520,6 +523,18 @@ impl Case for ev::FakeHurt {
     }
 }
 
+impl Case for ev::BedSleep {
+    const KIND: EventKinds = EventKinds::BED_SLEEP;
+    type Payload = types::BedSleep;
+
+    fn get(event: &Event) -> Option<&types::BedSleep> {
+        match event {
+            Event::BedSleep(payload) => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 /// The kind flag of `event`.
 pub fn kind(event: &Event) -> EventKinds {
     match event {
@@ -557,6 +572,7 @@ pub fn kind(event: &Event) -> EventKinds {
         Event::PlayerState(_) => EventKinds::PLAYER_STATE,
         Event::Payload(_) => EventKinds::PAYLOAD,
         Event::FakeHurt(_) => EventKinds::FAKE_HURT,
+        Event::BedSleep(_) => EventKinds::BED_SLEEP,
     }
 }
 
@@ -735,6 +751,18 @@ impl HasPlayer for types::InventoryWindow {
 }
 
 impl HasPlayer for types::PayloadMessage {
+    fn player(&self) -> Option<&types::Player> {
+        Some(&self.player)
+    }
+}
+
+impl HasDimension for types::BedSleep {
+    fn dimension(&self) -> &str {
+        &self.dimension
+    }
+}
+
+impl HasPlayer for types::BedSleep {
     fn player(&self) -> Option<&types::Player> {
         Some(&self.player)
     }

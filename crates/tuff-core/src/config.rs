@@ -586,6 +586,39 @@ fn core_keys() -> Vec<Key> {
             "Keep vanilla's gravity block duplication through End portals, through the one named door that makes the copy",
         ),
         Key::new(
+            crate::world::block_entity::HOPPER_TICK_RATE_KEY,
+            Value::Int(1),
+            "Run hopper logic every N server ticks (1 = every tick, as vanilla); higher values trade hopper speed for less work",
+        )
+        .validated(|value| match value {
+            Value::Int(n) if (1..=1000).contains(n) => Ok(()),
+            _ => Err("must be between 1 and 1000".to_owned()),
+        }),
+        Key::new(
+            crate::world::block_entity::HOPPER_TRANSFER_TICKS_KEY,
+            Value::Int(crate::world::block_entity::HOPPER_COOLDOWN as i64),
+            "Hopper ticks a hopper waits after moving an item before it moves another (0 moves one item per hopper tick); one hopper tick is one run of the hopper logic",
+        )
+        .validated(|value| match value {
+            Value::Int(n) if (0..=1000).contains(n) => Ok(()),
+            _ => Err("must be between 0 and 1000".to_owned()),
+        }),
+        Key::new(
+            crate::world::redstone::IMPLEMENTATION_KEY,
+            Value::String(crate::world::redstone::VANILLA.to_owned()),
+            "Redstone wire implementation: `vanilla` updates wire in place; `alternate-current` evaluates a whole change before applying it, so wire timing depends less on update order",
+        )
+        .hinted(crate::world::redstone::IMPLEMENTATIONS)
+        .validated(|value| match value {
+            Value::String(s)
+                if s == crate::world::redstone::VANILLA
+                    || s == crate::world::redstone::ALTERNATE_CURRENT =>
+            {
+                Ok(())
+            }
+            _ => Err("must be `vanilla` or `alternate-current`".to_owned()),
+        }),
+        Key::new(
             ITEMS_CONSERVATION_KICK,
             Value::Bool(true),
             "Disconnect a player involved in a refused item operation so the client reloads from the server's last consistent save",

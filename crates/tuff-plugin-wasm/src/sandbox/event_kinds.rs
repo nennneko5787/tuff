@@ -37,5 +37,6 @@ pub fn kind_of(event: &Event) -> EventKinds {
         Event::PlayerState(_) => EventKinds::PLAYER_STATE,
         Event::Payload(_) => EventKinds::PAYLOAD,
         Event::FakeHurt(_) => EventKinds::FAKE_HURT,
+        Event::BedSleep(_) => EventKinds::BED_SLEEP,
     }
 }

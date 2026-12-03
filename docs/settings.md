@@ -280,6 +280,31 @@ many overlapping entities one mob pushes against per tick, keeping the
 nearest. It is never applied below `max_entity_cramming`, so cramming
 still triggers whatever the setting.
 
+## Hopper ticks
+
+`tuff.hoppers.tickRate` (default `1`, range 1 to 1000) runs hopper logic
+every N server ticks. `1` is vanilla, every tick; higher values cut the
+work dense hopper arrays cost, at the same ratio of transfer speed. Hopper
+phases are spread by position, so a rate above 1 does not make every
+hopper run on the same tick.
+
+`tuff.hoppers.transferTicks` (default `8`, range 0 to 1000) is how many
+hopper ticks a hopper waits after moving an item before it moves another;
+one hopper tick is one run of the tick rate above. `0` moves one item per
+hopper tick, as fast as the tick rate allows, and with a tick rate above
+`1` the wait in server ticks is multiplied by that rate. Changes apply
+from the next tick.
+
+## Redstone implementation
+
+`tuff.redstone.implementation` selects the wire engine. `vanilla` (the
+default) updates wire in place, with vanilla's update order. `alternate-current`
+runs Space Walker's Alternate Current algorithm: it builds the connected wire
+network, finds where power enters it, and writes each wire's final power once,
+in an order derived from the direction power flows. Wire timing therefore
+depends much less on the order updates arrive in. It is independent of the
+`minecraft:redstone_experiments` data pack; changes apply from the next tick.
+
 ## Map item frames
 
 `tuff.maps.frameReportInterval` (default `10`, range 1 to 1200) is how

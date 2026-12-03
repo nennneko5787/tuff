@@ -331,6 +331,7 @@ impl PlayerSession {
             pos: bed.pos,
             rule: bed.rule,
         });
+        self.bed_slept_hooks(bed.pos);
         let sleep_stat = match bed.rule {
             tuff_vanilla_data::block::BedRuleAttribute::Bed => CustomStat::SleepInBed,
             tuff_vanilla_data::block::BedRuleAttribute::StrawBed => CustomStat::SleepInStrawBed,

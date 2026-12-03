@@ -8,16 +8,26 @@
 //! The `tuff` API:
 //!   tuff.log(level, message)        -- write to the server log
 //!   tuff.broadcast(text)            -- message every player
-//!   tuff.on(event, handler)         -- register a handler for "chat"/"join"/"leave"
+//!   tuff.on(event, handler)         -- register a handler for "chat", "join",
+//!                                   --   "leave", "block_break", "block_place",
+//!                                   --   "bed_sleep", "menu_click", "menu_close"
 //!   tuff.player_by_name(name)       -- a player object, or nil
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
 //!   tuff.every(ticks, fn)           -- run fn every ticks until cancelled
+//!   tuff.menu.open(player, id, rows, title, items) -- open a chest menu
+//!   tuff.menu.update(player, slot, item)           -- change one slot (nil clears)
+//!   tuff.menu.close(player)                        -- close the menu
 //!   require("name")                 -- load a module (a .lua file) once
 //!
 //! A player object (from `tuff.player_by_name` or the `player` field of an
 //! event) has `name`/`uuid` fields and methods: `tell`, `tell_minimessage`,
 //! `title`, `show_title`, `clear_title`, `action_bar`, `give`, `take`,
 //! `clear_inventory`, `heal`, `set_game_mode`, `teleport`.
+//!
+//! A menu item is a table `{ item = "minecraft:stone", count = 1,
+//! name = "Stone", lore = { "A line" }, components = "{}", slot = 0 }`;
+//! only `item` is required, and `slot` defaults to the item's array index
+//! minus one (0 is the top-left slot).
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -318,6 +328,72 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
     player
 }
 
+/// Reads an integer field from a Lua table, if present.
+fn table_int<'gc>(ctx: Context<'gc>, table: &Table<'gc>, key: &str) -> Option<i64> {
+    match table.get(ctx, key.to_owned()) {
+        Value::Integer(i) => Some(i),
+        Value::Number(n) => Some(n as i64),
+        _ => None,
+    }
+}
+
+/// A player table or a uuid string, as the uuid the menu calls take.
+fn uuid_arg<'gc>(ctx: Context<'gc>, value: &Value<'gc>) -> Option<String> {
+    match value {
+        Value::Table(table) => table_string(ctx, table, "uuid"),
+        Value::String(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// Builds a menu item from a Lua table; `slot` defaults to `default_slot`.
+fn menu_item<'gc>(
+    ctx: Context<'gc>,
+    value: &Value<'gc>,
+    default_slot: u8,
+) -> Option<tuff_plugin_sdk::menu::MenuItem> {
+    let Value::Table(entry) = value else {
+        return None;
+    };
+    let slot = table_int(ctx, entry, "slot").unwrap_or(i64::from(default_slot));
+    let item = table_string(ctx, entry, "item")?;
+    let count = table_int(ctx, entry, "count").unwrap_or(1);
+    if !(0..=255).contains(&slot) || !(0..=255).contains(&count) {
+        return None;
+    }
+    let mut out = tuff_plugin_sdk::menu::item(slot as u8, &item, count as u8);
+    if let Some(name) = table_string(ctx, entry, "name") {
+        out = out.named(&name);
+    }
+    if let Value::Table(lore) = entry.get(ctx, "lore") {
+        for index in 1..=lore.length() {
+            if let Value::String(line) = lore.get(ctx, index) {
+                out = out.lore(&line.to_string());
+            }
+        }
+    }
+    if let Some(components) = table_string(ctx, entry, "components") {
+        out = out.components(&components);
+    }
+    Some(out)
+}
+
+/// Builds the items of a Lua array of menu item tables.
+fn menu_items<'gc>(
+    ctx: Context<'gc>,
+    value: &Value<'gc>,
+) -> Vec<tuff_plugin_sdk::menu::MenuItem> {
+    let Value::Table(items) = value else {
+        return Vec::new();
+    };
+    (1..=items.length())
+        .filter_map(|index| {
+            let slot = u8::try_from(index - 1).unwrap_or(u8::MAX);
+            menu_item(ctx, &items.get(ctx, index), slot)
+        })
+        .collect()
+}
+
 /// Installs the `tuff` table into the globals.
 fn install_tuff(ctx: Context) {
     let globals = ctx.globals();
@@ -396,6 +472,52 @@ fn install_tuff(ctx: Context) {
         Ok(CallbackReturn::Return)
     });
     tuff.set(ctx, "every", Value::from(every_cb)).ok();
+
+    let menu = Table::new(&ctx);
+
+    let open_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let who = stack.pop_front();
+        let id = pop_string(&mut stack);
+        let rows = pop_opt_u32(&mut stack).unwrap_or(1).clamp(1, 6) as u8;
+        let title = pop_string(&mut stack);
+        let items = stack.pop_front();
+        let opened = uuid_arg(ctx, &who).is_some_and(|uuid| {
+            tuff_plugin_sdk::menu::open(&uuid, &id, rows, &title, &menu_items(ctx, &items)).is_ok()
+        });
+        stack.push_back(Value::Boolean(opened));
+        Ok(CallbackReturn::Return)
+    });
+    menu.set(ctx, "open", Value::from(open_cb)).ok();
+
+    let update_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let who = stack.pop_front();
+        let slot = pop_opt_u32(&mut stack).unwrap_or(255).min(255) as u8;
+        let item = stack.pop_front();
+        let parsed = match &item {
+            Value::Nil => Some(None),
+            value => menu_item(ctx, value, slot).map(Some),
+        };
+        let updated = match (uuid_arg(ctx, &who), parsed) {
+            (Some(uuid), Some(item)) => {
+                tuff_plugin_sdk::menu::update_slot(&uuid, slot, item.as_ref()).is_ok()
+            }
+            _ => false,
+        };
+        stack.push_back(Value::Boolean(updated));
+        Ok(CallbackReturn::Return)
+    });
+    menu.set(ctx, "update", Value::from(update_cb)).ok();
+
+    let close_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let who = stack.pop_front();
+        if let Some(uuid) = uuid_arg(ctx, &who) {
+            tuff_plugin_sdk::menu::close(&uuid);
+        }
+        Ok(CallbackReturn::Return)
+    });
+    menu.set(ctx, "close", Value::from(close_cb)).ok();
+
+    tuff.set(ctx, "menu", Value::from(menu)).ok();
 
     tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx))).ok();
     tuff.set(ctx, "_timers", Value::from(Table::new(&ctx))).ok();
@@ -555,6 +677,20 @@ async fn read_sources() -> HashMap<String, String> {
     out
 }
 
+fn block_fields(change: &tuff_plugin_sdk::types::BlockChange) -> Vec<(&'static str, String)> {
+    vec![
+        ("x", change.pos.x.to_string()),
+        ("y", change.pos.y.to_string()),
+        ("z", change.pos.z.to_string()),
+        ("dimension", change.dimension.clone()),
+        ("state", change.state.clone()),
+    ]
+}
+
+fn player_fields(player: &tuff_plugin_sdk::types::Player) -> (String, String) {
+    (player.name.clone(), player.uuid.to_string())
+}
+
 struct LuaHost;
 
 impl Plugin for LuaHost {
@@ -585,6 +721,74 @@ impl Plugin for LuaHost {
                 call_handler(lua, "leave", &[("name", name.clone())], Some((&name, &uuid)));
             });
         })?;
+        on::<ev::BlockBreak>(|change| {
+            let fields = block_fields(change);
+            let who = change.player.as_ref().map(player_fields);
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "block_break",
+                    &fields,
+                    who.as_ref()
+                        .map(|(name, uuid)| (name.as_str(), uuid.as_str())),
+                );
+            });
+        })?;
+        on::<ev::BlockPlace>(|change| {
+            let fields = block_fields(change);
+            let who = change.player.as_ref().map(player_fields);
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "block_place",
+                    &fields,
+                    who.as_ref()
+                        .map(|(name, uuid)| (name.as_str(), uuid.as_str())),
+                );
+            });
+        })?;
+        on::<ev::BedSleep>(|sleep| {
+            let fields = vec![
+                ("x", sleep.pos.x.to_string()),
+                ("y", sleep.pos.y.to_string()),
+                ("z", sleep.pos.z.to_string()),
+                ("dimension", sleep.dimension.clone()),
+            ];
+            let who = player_fields(&sleep.player);
+            with_lua(|lua| {
+                call_handler(lua, "bed_sleep", &fields, Some((&who.0, &who.1)));
+            });
+        })?;
+        on::<ev::MenuClick>(|click| {
+            let kind = match click.click {
+                tuff_plugin_sdk::menu::MenuClickKind::Left => "left",
+                tuff_plugin_sdk::menu::MenuClickKind::Right => "right",
+                tuff_plugin_sdk::menu::MenuClickKind::ShiftLeft => "shift-left",
+                tuff_plugin_sdk::menu::MenuClickKind::ShiftRight => "shift-right",
+                tuff_plugin_sdk::menu::MenuClickKind::Middle => "middle",
+                tuff_plugin_sdk::menu::MenuClickKind::Drop => "drop",
+                tuff_plugin_sdk::menu::MenuClickKind::DropAll => "drop-all",
+                tuff_plugin_sdk::menu::MenuClickKind::HotbarSwap => "hotbar-swap",
+                tuff_plugin_sdk::menu::MenuClickKind::Double => "double",
+                tuff_plugin_sdk::menu::MenuClickKind::Drag => "drag",
+            };
+            let fields = vec![
+                ("menu", click.menu.clone()),
+                ("slot", click.slot.to_string()),
+                ("click", kind.to_owned()),
+            ];
+            let who = player_fields(&click.player);
+            with_lua(|lua| {
+                call_handler(lua, "menu_click", &fields, Some((&who.0, &who.1)));
+            });
+        })?;
+        on::<ev::MenuClose>(|close| {
+            let fields = vec![("menu", close.menu.clone())];
+            let who = player_fields(&close.player);
+            with_lua(|lua| {
+                call_handler(lua, "menu_close", &fields, Some((&who.0, &who.1)));
+            });
+        })?;
         Ok(())
     }
 
@@ -608,5 +812,6 @@ plugin!(LuaHost {
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
+        player_write("all", "Messages, items and chest menus for scripts"),
     ],
 });

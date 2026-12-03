@@ -128,6 +128,23 @@ impl RedstoneLevel for RegionActor {
             .has_feature(crate::world::redstone::REDSTONE_EXPERIMENTS)
     }
 
+    fn redstone_alternate(&self) -> bool {
+        self.sim.redstone_alternate
+    }
+
+    fn alternate_current_state(
+        &self,
+    ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+        self.sim.redstone.alternate_current.clone()
+    }
+
+    fn set_alternate_current_state(
+        &mut self,
+        state: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    ) {
+        self.sim.redstone.alternate_current = Some(state);
+    }
+
     fn random_orientation(&mut self) -> Orientation {
         Orientation::from_roll(self.rng.gen_range(0..Orientation::COUNT as u32))
     }
@@ -464,6 +481,22 @@ impl RedstoneLevel for RegionActor {
                     self.drop_items(pos, stacks);
                 }
             }
+        }
+    }
+}
+
+impl RegionActor {
+    /// Picks up `tuff.redstone.implementation` for the updates of this tick.
+    pub(in crate::world::region) fn refresh_redstone_implementation(&mut self) {
+        let alternate = self
+            .shared
+            .config
+            .get_string(crate::world::redstone::IMPLEMENTATION_KEY)
+            .is_some_and(|value| value == crate::world::redstone::ALTERNATE_CURRENT);
+        if self.sim.redstone_alternate != alternate {
+            self.sim.redstone_alternate = alternate;
+            // The engine's node snapshots belong to the old implementation.
+            self.sim.redstone.alternate_current = None;
         }
     }
 }

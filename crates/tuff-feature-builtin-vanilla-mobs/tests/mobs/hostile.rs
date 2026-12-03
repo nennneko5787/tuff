@@ -1360,6 +1360,52 @@ async fn endermen_teleport_away_from_arrows() {
 
 #[tuff_core::watchdog]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn endermen_in_the_end_stay_dry_while_the_overworld_rains() {
+    let dir = TestDir::new();
+    let world = TestWorld::start(dir.path());
+    let chunk = ChunkPos::new(0, 0);
+    let overworld = world.region(chunk.region()).await;
+    let end = world
+        .region_in(tuff_core::world::dimension::THE_END, chunk.region())
+        .await;
+    place_blocks(&world, &overworld, pen(2, 13)).await;
+    place_blocks(&world, &end, pen(2, 13)).await;
+    let at = [3.5, SKY as f64 + 1.0, 3.5];
+    summon(
+        &overworld,
+        EntityType::Enderman,
+        Compound::new().with("NoAI", true),
+        at,
+    )
+    .await;
+    summon(
+        &end,
+        EntityType::Enderman,
+        Compound::new().with("NoAI", true),
+        at,
+    )
+    .await;
+    world.weather.send_modify(|weather| {
+        weather.raining = true;
+        weather.rain_level = 1.0;
+    });
+    world.ticks(5).await;
+    let wet = mobs(&overworld, EntityType::Enderman).await;
+    assert!(
+        mob_health(&overworld, wet[0].id).await < 20.0,
+        "rain hurts an enderman under the overworld sky"
+    );
+    let dry = mobs(&end, EntityType::Enderman).await;
+    assert_eq!(
+        mob_health(&end, dry[0].id).await,
+        20.0,
+        "the overworld's rain does not fall in the End"
+    );
+    world.shutdown().await;
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mobs_hunt_players_across_region_borders_through_the_player_index() {
     use crate::world::nearby::{IndexedPlayer, PlayerIndex};
     let dir = TestDir::new();

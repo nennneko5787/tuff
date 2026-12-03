@@ -410,6 +410,7 @@ pub struct TickContext<'a> {
     pub ambient_light: f32,
     /// Undead mobs burn in the sun now.
     pub monsters_burn: bool,
+    /// Whether rain falls in this dimension now.
     pub raining: bool,
     /// The biome at a position, `None` where the region cannot see.
     pub biome: &'a dyn Fn(BlockPos) -> Option<&'static str>,

@@ -9,6 +9,9 @@ pub(super) struct Sim {
     /// The state of the game's cheap generator for random tick positions.
     pub(super) rand_value: i32,
     pub(super) redstone: redstone::RedstoneState,
+    /// Whether `tuff.redstone.implementation` asks for the alternate-current
+    /// wire engine, refreshed at the start of each tick.
+    pub(super) redstone_alternate: bool,
     /// What block changes are attributed to now.
     pub(super) cause: crate::world::region_api::BlockCause,
     /// The hooks that observe block changes, read once from the features.
@@ -31,6 +34,7 @@ impl Default for Sim {
             tick_order: 0,
             rand_value: 0,
             redstone: Default::default(),
+            redstone_alternate: false,
             cause: Default::default(),
             block_watchers: Default::default(),
             container_watchers: Default::default(),

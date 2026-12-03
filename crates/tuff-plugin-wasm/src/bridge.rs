@@ -13,7 +13,7 @@ use tuff_core::world::inventory::Inventory;
 use tuff_core::world::region_api::{BlockAction, PlayerBlockAction, RegionHooks, RegionWorld};
 use tuff_core::world::session::PlayerSession;
 use tuff_core::world::session::hooks::{HookFuture, PacketInterceptor, SessionHooks, Verdict};
-use tuff_world_model::Face;
+use tuff_world_model::{BlockPos as WorldBlockPos, Face};
 
 use std::sync::Arc;
 
@@ -25,8 +25,8 @@ use crate::host::WasmHost;
 use crate::line_filters::Outcome;
 use crate::sandbox::{Items, Player, Position, STANDING_EYE_HEIGHT, uuid};
 use crate::wit::bindings::types::{
-    BlockChange, BlockPos, ChatMessage, Click, ClickKind, Direction, Entity, Event, EventKinds,
-    Vec3,
+    BedSleep, BlockChange, BlockPos, ChatMessage, Click, ClickKind, Direction, Entity, Event,
+    EventKinds, Vec3,
 };
 
 /// After the anti-cheat's chat checks, beside the audit log.
@@ -261,6 +261,28 @@ impl SessionHooks for Sessions {
                 host.left(player(session)).await;
             }
         })
+    }
+
+    fn bed_slept(&self, session: &PlayerSession, pos: WorldBlockPos) {
+        let Some(host) = session.shared.services.get::<WasmHost>() else {
+            return;
+        };
+        if !host.listens(EventKinds::BED_SLEEP) {
+            return;
+        }
+        let who = player(session);
+        host.event(
+            Event::BedSleep(BedSleep {
+                player: who.to_wit(),
+                pos: BlockPos {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                dimension: session.shared.dimensions.get(session.dimension).key.clone(),
+            }),
+            Some(who),
+        );
     }
 }
 

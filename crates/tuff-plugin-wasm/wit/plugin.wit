@@ -452,6 +452,8 @@ interface types {
         payload,
         /// One of the plugin's own fakes was hurt (see `fake-damage`).
         fake-hurt,
+        /// A player fell asleep in a bed.
+        bed-sleep,
     }
 
     enum direction {
@@ -475,6 +477,13 @@ interface types {
         pos: block-pos,
         dimension: string,
         state: string,
+    }
+
+    /// A player fell asleep in the bed at `pos`.
+    record bed-sleep {
+        player: player,
+        pos: block-pos,
+        dimension: string,
     }
 
     /// A click a filter matched and the server cancelled; `state` is the
@@ -589,6 +598,8 @@ interface types {
         /// One of the plugin's own fakes was hurt, or died of it; heard
         /// by the plugin that owns the fake and no other.
         fake-hurt(fake-damage),
+        /// A player fell asleep in a bed.
+        bed-sleep(bed-sleep),
     }
 
     variant register-error {

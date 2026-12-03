@@ -462,6 +462,7 @@ impl RegionActor {
             shared,
         };
         actor.sim.fluid_settings = actor.current_fluid_settings();
+        actor.refresh_redstone_implementation();
         actor.light.sky_darken = crate::world::sky_darken(&actor.shared, actor.dimension());
         actor.sim.rand_value = actor.rng.r#gen();
         actor.sched.beat = Some(crate::world::stall::Beat::register(format!(
@@ -1193,6 +1194,7 @@ impl RegionActor {
         self.sched.tick = tick;
         self.sched.ticked = tick;
         self.sim.fluid_settings = self.current_fluid_settings();
+        self.refresh_redstone_implementation();
         self.refresh_anti_xray();
         self.light.sky_darken = crate::world::sky_darken(&self.shared, self.dimension());
         self.poll_chunk_queries();
@@ -1291,6 +1293,7 @@ impl RegionActor {
     /// reach viewers and neighbours, and chunks still unload and save.
     fn on_frozen_tick(&mut self) {
         let _span = span!("region.tick", self.timings_tag());
+        self.refresh_redstone_implementation();
         self.refresh_anti_xray();
         self.poll_chunk_queries();
         if self.border.neighbourhood_cache.is_none() {

@@ -275,6 +275,16 @@ pub use super::orientation::{Orientation, SideBias};
 /// The feature flag that turns on the experimental redstone rules.
 pub const REDSTONE_EXPERIMENTS: &str = "minecraft:redstone_experiments";
 
+/// The setting choosing the wire implementation.
+pub const IMPLEMENTATION_KEY: &str = "tuff.redstone.implementation";
+/// Update wire in place, as vanilla does.
+pub const VANILLA: &str = "vanilla";
+/// Evaluate the whole wire change before applying it, the alternate-current
+/// engine.
+pub const ALTERNATE_CURRENT: &str = "alternate-current";
+/// The accepted values of [`IMPLEMENTATION_KEY`].
+pub const IMPLEMENTATIONS: &[&str] = &[VANILLA, ALTERNATE_CURRENT];
+
 /// The world the redstone rules act on.
 pub trait RedstoneLevel: Reader {
     /// Sets a block with the game's update flags; false if nothing changed
@@ -432,6 +442,25 @@ pub trait RedstoneLevel: Reader {
     /// Whether the world runs the experimental redstone rules.
     fn redstone_experiments(&self) -> bool {
         false
+    }
+
+    /// Whether the world runs the alternate-current wire engine.
+    fn redstone_alternate(&self) -> bool {
+        false
+    }
+
+    /// The wire engine's state for this world, if it keeps any between
+    /// updates. The engine owns the concrete type; core only holds it so a
+    /// feature can find it again without a global map.
+    fn alternate_current_state(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
+    /// Stores the wire engine's state for this world.
+    fn set_alternate_current_state(
+        &mut self,
+        _state: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    ) {
     }
 
     /// An orientation drawn uniformly from the level's random source.

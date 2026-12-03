@@ -9,6 +9,7 @@ pub use tuff;
 pub use tuff_bot;
 pub use tuff_core;
 pub use tuff_datapack;
+pub use tuff_feature_builtin_alternate_current_redstone;
 pub use tuff_feature_builtin_audit_log;
 pub use tuff_feature_builtin_chunk_progress;
 pub use tuff_feature_builtin_core_commands;
