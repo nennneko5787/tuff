@@ -2,8 +2,9 @@
 //! A prototype Lua scripting host for tuff, using the pure-Rust `piccolo` VM
 //! (so it builds for `wasm32-unknown-unknown` without a C toolchain).
 //!
-//! Loads every `.lua` file under the plugin directory and runs `main.lua`,
-//! exposing a `tuff` table and forwarding events to the script's handlers.
+//! Loads every `.lua` file under the plugin's file store
+//! (`plugins/lua-host/files/`) and runs `main.lua`, exposing a `tuff` table and
+//! forwarding events to the script's handlers.
 //!
 //! The `tuff` API:
 //!   tuff.log(level, message)        -- write to the server log
@@ -13,7 +14,7 @@
 //!                                   --   "bed_sleep", "menu_click", "menu_close"
 //!   tuff.player_by_name(name)       -- a player object, or nil
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
-//!   tuff.every(ticks, fn)           -- run fn every ticks until cancelled
+//!   tuff.every(ticks, fn)           -- run fn every ticks until reload/unload
 //!   tuff.menu.open(player, id, rows, title, items) -- open a chest menu
 //!   tuff.menu.update(player, slot, item)           -- change one slot (nil clears)
 //!   tuff.menu.close(player)                        -- close the menu
@@ -650,7 +651,7 @@ fn load_script(sources: HashMap<String, String>) {
     }
 }
 
-/// Reads every `.lua` file under the plugin directory (recursively).
+/// Reads every `.lua` file under the plugin's file store (recursively).
 async fn read_sources() -> HashMap<String, String> {
     let mut out = HashMap::new();
     let mut queue = vec![String::new()];

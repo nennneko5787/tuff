@@ -8,13 +8,14 @@ tuff.log("info", "hello from lua")
 
 tuff.on("chat", function(ctx)
     tuff.log("info", util.chat_line(ctx))
-    -- ctx is a player object: use its methods.
-    ctx:tell_minimessage("<gray>" .. ctx.message .. "</gray>")
+    -- ctx.player is the player object; ctx itself only has event fields.
+    ctx.player:tell_minimessage("<gray>" .. ctx.message .. "</gray>")
 end)
 
 tuff.on("join", function(ctx)
-    ctx:tell_minimessage("<green>Welcome, " .. ctx.name .. "!")
-    ctx:show_title("Welcome", "<gray>Enjoy your stay</gray>", 10, 70, 20)
+    ctx.player:tell_minimessage("<green>Welcome, " .. ctx.name .. "!")
+    -- Titles are plain text, not MiniMessage.
+    ctx.player:show_title("Welcome", "Enjoy your stay", 10, 70, 20)
 end)
 
 tuff.on("leave", function(ctx)
@@ -37,5 +38,5 @@ tuff.after(100, function()
 end)
 
 tuff.every(1200, function()
-    tuff.broadcast("<aqua>a minute has passed")
+    tuff.broadcast("a minute has passed")
 end)
