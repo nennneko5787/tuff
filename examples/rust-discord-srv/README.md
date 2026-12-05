@@ -4,11 +4,17 @@ A DiscordSRV-style bridge for [tuff](https://github.com/nennneko5787/tuff),
 written as a WebAssembly runtime plugin.
 
 This is **not** the Bukkit DiscordSRV plugin (that is a Java/Spigot plugin).
-It is a tuff-native reimplementation of the core bridge on the plugin ABI:
+It is a tuff-native reimplementation of the core bridge on the plugin ABI, and
+its webhook embeds match Paper's DiscordSRV defaults:
 
-- **Join / leave** → a Discord embed.
-- **Death** → a Discord embed with a Japanese cause (落下, 爆発, 溶岩, ...).
-- **Chat** → relayed to the webhook as an embed.
+- **Join** → `Join` / `<name> joined the server.`
+- **Leave** → `Leave` / `<name> left the server.`
+- **Death** → `Death` / `<name> was slain by <killer>` (or the vanilla cause).
+- **Chat** → plain webhook message: `username` = player, `avatar_url` = face,
+  `content` = message (no embed).
+
+Avatars use Mineatar, which resolves both Java (version 4) and Bedrock/Floodgate
+(version 3) UUIDs, so 統合版 players show their skin too.
 
 ## Build
 
@@ -46,6 +52,7 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
 - Death messages name the killer when it is a **player** (learned from the
   `damage-filtered` event, which carries the attacker uuid). A **mob** killer
   is not in the death event, so those fall back to the cause (e.g.
-  `... が落下で死亡しました`).
+  `... hit the ground too hard`).
+- Avatars render for both Java and Bedrock (Floodgate) players via Mineatar.
 - This is a starting point, not full DiscordSRV parity (no role sync, no
   console relay, no per-channel routing). Those can be added on the same base.

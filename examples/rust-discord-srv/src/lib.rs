@@ -129,9 +129,9 @@ fn sanitize(text: &str) -> String {
 const COLOR_JOIN: u32 = 0x57F287;
 const COLOR_LEAVE: u32 = 0x747F8D;
 const COLOR_DEATH: u32 = 0xED4245;
-const COLOR_CHAT: u32 = 0x5865F2;
 
-/// A player's face avatar, used as the embed author's icon.
+/// A player's face avatar, used as the embed author's icon. Mineatar resolves
+/// both Java (version 4) and Bedrock/Floodgate (version 3) UUIDs.
 fn avatar(uuid: &Uuid) -> String {
     format!("https://api.mineatar.io/face/{uuid}")
 }
@@ -156,34 +156,46 @@ fn embed(color: u32, author: Option<(&str, &str)>, title: &str, description: &st
     )
 }
 
-/// Japanese cause for a vanilla damage type (`minecraft:...`).
+/// A plain webhook message: the player as the webhook `username`/`avatar_url`
+/// and the text as `content` (DiscordSRV's chat style, no embed).
+fn webhook_message(username: &str, avatar: &str, content: &str) -> String {
+    format!(
+        "{{\"username\":{},\"avatar_url\":{},\"content\":{},\"allowed_mentions\":{{\"parse\":[]}}}}",
+        json_string(username),
+        json_string(avatar),
+        json_string(content)
+    )
+}
+
+/// English cause for a vanilla damage type (`minecraft:...`), matching the
+/// vanilla death message wording DiscordSRV uses.
 fn cause(damage_type: &str) -> &'static str {
     match damage_type {
-        "minecraft:fall" => "落下",
-        "minecraft:falling_block" | "minecraft:falling_stalactite" => "落下したブロック",
-        "minecraft:explosion" | "minecraft:explosion.player" => "爆発",
-        "minecraft:fire" | "minecraft:in_fire" | "minecraft:hot_floor" => "火",
-        "minecraft:lava" => "溶岩",
-        "minecraft:drowning" => "溺死",
-        "minecraft:cramming" => "窒息",
-        "minecraft:starve" => "飢餓",
-        "minecraft:cactus" => "サボテン",
-        "minecraft:lightning_bolt" => "雷",
-        "minecraft:trident" => "トライデント",
-        "minecraft:mob_attack" | "minecraft:mob_attack_no_aggro" => "モブの攻撃",
-        "minecraft:player_attack" => "プレイヤーの攻撃",
-        "minecraft:arrow" | "minecraft:spectral_arrow" => "矢",
-        "minecraft:spit" => " spit",
-        "minecraft:sonic_boom" => "ソニックブーム",
-        "minecraft:dragon_breath" => "ドラゴンブレス",
-        "minecraft:fly_into_wall" => "壁への衝突",
-        "minecraft:freeze" => "凍結",
-        "minecraft:stalagmite" => "鍾乳石",
-        "minecraft:out_of_world" | "minecraft:generic_kill" => "奈落",
-        "minecraft:indirect_magic" | "minecraft:magic" => "魔法",
-        "minecraft:wither" | "minecraft:wither_skull" => "ウィザー",
-        "minecraft:bad_respawn_point" => "リスポーン地点の欠如",
-        _ => "不明",
+        "minecraft:fall" => "hit the ground too hard",
+        "minecraft:falling_block" | "minecraft:falling_stalactite" => "was crushed by a falling block",
+        "minecraft:explosion" | "minecraft:explosion.player" => "blew up",
+        "minecraft:fire" | "minecraft:in_fire" | "minecraft:hot_floor" => "went up in flames",
+        "minecraft:lava" => "tried to swim in lava",
+        "minecraft:drowning" => "drowned",
+        "minecraft:cramming" => "was squished too much",
+        "minecraft:starve" => "starved to death",
+        "minecraft:cactus" => "was pricked to death",
+        "minecraft:lightning_bolt" => "was struck by lightning",
+        "minecraft:trident" => "was impaled by a trident",
+        "minecraft:mob_attack" | "minecraft:mob_attack_no_aggro" => "was slain by a mob",
+        "minecraft:player_attack" => "was slain by a player",
+        "minecraft:arrow" | "minecraft:spectral_arrow" => "was shot by a skeleton",
+        "minecraft:spit" => "was spat at",
+        "minecraft:sonic_boom" => "was blown up by a sonic boom",
+        "minecraft:dragon_breath" => "was roasted in dragon breath",
+        "minecraft:fly_into_wall" => "experienced kinetic energy",
+        "minecraft:freeze" => "froze to death",
+        "minecraft:stalagmite" => "was killed by a stalagmite",
+        "minecraft:out_of_world" | "minecraft:generic_kill" => "fell out of the world",
+        "minecraft:indirect_magic" | "minecraft:magic" => "was killed by magic",
+        "minecraft:wither" | "minecraft:wither_skull" => "was withered",
+        "minecraft:bad_respawn_point" => "was killed by a bad respawn point",
+        _ => "died",
     }
 }
 
@@ -446,12 +458,13 @@ impl Plugin for DiscordSrv {
                     },
                 );
             });
+            let name = player.name.clone();
             let icon = avatar(&player.uuid);
             enqueue(embed(
                 COLOR_JOIN,
-                Some(("参加", icon.as_str())),
-                "参加",
-                &format!("{} がサーバーに参加しました", sanitize(&player.name)),
+                Some((&name, icon.as_str())),
+                "Join",
+                &format!("{name} joined the server."),
             ));
         })?;
 
@@ -461,12 +474,13 @@ impl Plugin for DiscordSrv {
                     p.online = false;
                 }
             });
+            let name = player.name.clone();
             let icon = avatar(&player.uuid);
             enqueue(embed(
                 COLOR_LEAVE,
-                Some(("退出", icon.as_str())),
-                "退出",
-                &format!("{} がサーバーから退出しました", sanitize(&player.name)),
+                Some((&name, icon.as_str())),
+                "Leave",
+                &format!("{name} left the server."),
             ));
         })?;
 
@@ -484,12 +498,9 @@ impl Plugin for DiscordSrv {
                         last_attacker: None,
                     });
             });
-            enqueue(embed(
-                COLOR_CHAT,
-                None,
-                &sanitize(&chat.player.name),
-                &sanitize(&chat.message),
-            ));
+            let name = chat.player.name.clone();
+            let icon = avatar(&chat.player.uuid);
+            enqueue(webhook_message(&name, &icon, &sanitize(&chat.message)));
         })?;
 
         on::<ev::DamageFiltered>(|hit| {
@@ -513,7 +524,7 @@ impl Plugin for DiscordSrv {
         })?;
 
         on::<ev::PlayerDeath>(|death| {
-            let name = sanitize(&death.player.name);
+            let name = death.player.name.clone();
             // A player killer's name is known from the tracked player; a mob
             // killer is not in the event, so fall back to the cause.
             let killer = bridge(|b| {
@@ -522,21 +533,15 @@ impl Plugin for DiscordSrv {
                     .and_then(|p| p.last_attacker)
                     .and_then(|attacker| b.players.get(&attacker).map(|p| p.player.name.clone()))
             });
-            let (reason, description) = match killer {
-                Some(killer) => (
-                    sanitize(&killer),
-                    format!("{} が {} に殺害された", name, sanitize(&killer)),
-                ),
-                None => (
-                    cause(&death.damage_type).to_owned(),
-                    format!("{} が{}で死亡しました", name, cause(&death.damage_type)),
-                ),
+            let description = match killer {
+                Some(killer) => format!("{name} was slain by {}", sanitize(&killer)),
+                None => format!("{name} {}", cause(&death.damage_type)),
             };
             let icon = avatar(&death.player.uuid);
             enqueue(embed(
                 COLOR_DEATH,
-                Some((&reason, icon.as_str())),
-                "死亡",
+                Some((&name, icon.as_str())),
+                "Death",
                 &description,
             ));
         })?;
