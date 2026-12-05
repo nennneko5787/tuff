@@ -1,0 +1,53 @@
+# Local builds only: the image embeds data generated from Mojang's server jar,
+# so never push it to a public registry.
+#
+# Building accepts the Minecraft EULA (https://www.minecraft.net/eula):
+#   POSIX:      ACCEPT_MOJANG_EULA=1 docker compose up -d --build
+#   PowerShell: $env:ACCEPT_MOJANG_EULA = "1"; docker compose up -d --build
+#
+# Optional build variables:
+#   JOBS=4  limit parallel build jobs
+#   OPT=1   build the release-opt profile (fat LTO; much slower)
+
+services:
+  tuff:
+    build:
+      context: .
+      args:
+        # Empty by default: the Dockerfile refuses to build until the EULA
+        # is accepted by setting ACCEPT_MOJANG_EULA=1 in the environment.
+        ACCEPT_MOJANG_EULA: "${ACCEPT_MOJANG_EULA:-}"
+        JOBS: "${JOBS:-}"
+        OPT: "${OPT:-}"
+    image: tuff:local
+    restart: unless-stopped
+    # tuff shuts down gracefully on SIGINT, not Docker's default SIGTERM.
+    stop_signal: SIGINT
+    stop_grace_period: 2m
+    # Keep stdin open so `docker compose attach tuff` accepts console commands.
+    stdin_open: true
+    ports:
+      - "25565:25565"
+      # Optional web panel. The panel is off by default; uncomment this mapping
+      # together with the flags under `command`. The host side is loopback-only.
+      # - "127.0.0.1:8080:8080"
+    volumes:
+      - tuff-data:/data
+    command:
+      # Let the container restart policy handle `/tuff restart`.
+      - "-Dtuff.restart.mode=exit"
+      # Optional web panel: uncomment these with the 8080 mapping above.
+      # Docker NAT makes the panel see a non-loopback client, so allowRemote
+      # and acknowledgePlaintext are required even for a localhost mapping.
+      # - "-Dtuff.http.port=8080"
+      # - "-Dtuff.web.enabled=true"
+      # - "-Dtuff.web.allowRemote=true"
+      # - "-Dtuff.web.acknowledgePlaintext=true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  tuff-data:
