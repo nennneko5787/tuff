@@ -7,9 +7,11 @@ This is **not** the Bukkit DiscordSRV plugin (that is a Java/Spigot plugin).
 It is a tuff-native reimplementation of the core bridge on the plugin ABI, and
 its webhook embeds match Paper's DiscordSRV defaults:
 
-- **Join** → `Join` / `<name> joined the server.`
-- **Leave** → `Leave` / `<name> left the server.`
-- **Death** → `Death` / `<name> was slain by <killer>` (or the vanilla cause).
+- **Join** → embed, `author.name` = `<name> joined the server.`,
+  `author.icon_url` = the player's face.
+- **Leave** → embed, `author.name` = `<name> left the server.`
+- **Death** → embed, `author.name` = `<name> was slain by <killer>`
+  (or the vanilla cause).
 - **Chat** → plain webhook message: `username` = player, `avatar_url` = face,
   `content` = message (no embed).
 

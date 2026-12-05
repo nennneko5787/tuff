@@ -136,23 +136,15 @@ fn avatar(uuid: &Uuid) -> String {
     format!("https://api.mineatar.io/face/{uuid}")
 }
 
-/// A webhook body carrying a single embed, optionally with an author
-/// (`name` and a face `icon_url`).
-fn embed(color: u32, author: Option<(&str, &str)>, title: &str, description: &str) -> String {
-    let author = match author {
-        Some((name, icon)) => format!(
-            ",\"author\":{{\"name\":{},\"icon_url\":{}}}",
-            json_string(name),
-            json_string(icon)
-        ),
-        None => String::new(),
-    };
+/// A webhook body carrying a single embed whose author is the message: the
+/// join/leave/death text in `author.name` and the player's face in
+/// `author.icon_url`.
+fn author_embed(color: u32, message: &str, icon: &str) -> String {
     format!(
-        "{{\"embeds\":[{{\"title\":{},\"description\":{},\"color\":{}{}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
-        json_string(title),
-        json_string(description),
+        "{{\"embeds\":[{{\"color\":{},\"author\":{{\"name\":{},\"icon_url\":{}}}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
         color,
-        author
+        json_string(message),
+        json_string(icon)
     )
 }
 
@@ -460,11 +452,10 @@ impl Plugin for DiscordSrv {
             });
             let name = player.name.clone();
             let icon = avatar(&player.uuid);
-            enqueue(embed(
+            enqueue(author_embed(
                 COLOR_JOIN,
-                Some((&name, icon.as_str())),
-                "Join",
                 &format!("{name} joined the server."),
+                &icon,
             ));
         })?;
 
@@ -476,11 +467,10 @@ impl Plugin for DiscordSrv {
             });
             let name = player.name.clone();
             let icon = avatar(&player.uuid);
-            enqueue(embed(
+            enqueue(author_embed(
                 COLOR_LEAVE,
-                Some((&name, icon.as_str())),
-                "Leave",
                 &format!("{name} left the server."),
+                &icon,
             ));
         })?;
 
@@ -538,12 +528,7 @@ impl Plugin for DiscordSrv {
                 None => format!("{name} {}", cause(&death.damage_type)),
             };
             let icon = avatar(&death.player.uuid);
-            enqueue(embed(
-                COLOR_DEATH,
-                Some((&name, icon.as_str())),
-                "Death",
-                &description,
-            ));
+            enqueue(author_embed(COLOR_DEATH, &description, &icon));
         })?;
 
         Ok(())
