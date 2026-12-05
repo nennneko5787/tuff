@@ -93,7 +93,11 @@ fn dir_index(dir: Facing) -> usize {
 }
 
 fn horizontal_flow(flow: i32) -> usize {
-    if (0..4).contains(&flow) { flow as usize } else { 0 }
+    if (0..4).contains(&flow) {
+        flow as usize
+    } else {
+        0
+    }
 }
 
 /// One wire update the engine has been asked to perform.
@@ -351,7 +355,12 @@ impl WireHandler {
         if let Some(w) = self.arena[wire].wire.as_mut() {
             w.removed = true;
         }
-        if self.updating && self.arena[wire].wire.as_ref().is_some_and(|w| w.should_break) {
+        if self.updating
+            && self.arena[wire]
+                .wire
+                .as_ref()
+                .is_some_and(|w| w.should_break)
+        {
             return;
         }
         self.invalidate();

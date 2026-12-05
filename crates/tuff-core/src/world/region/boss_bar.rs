@@ -121,10 +121,7 @@ impl RegionActor {
             .filter(|p| nearby.contains(&p.handle.id) && !entry.viewers.contains(&p.handle.id))
             .map(|p| p.handle.id)
             .collect();
-        for player in seen
-            .iter()
-            .filter(|p| fresh.contains(&p.handle.id))
-        {
+        for player in seen.iter().filter(|p| fresh.contains(&p.handle.id)) {
             player.handle.send(PlayerEvent::Packets(add(uuid)));
         }
         if entry.progress.to_bits() != state.progress.to_bits() {

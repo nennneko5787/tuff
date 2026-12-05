@@ -1099,6 +1099,24 @@ impl Imports for State {
         State::host_team_remove(self, name)
     }
 
+    fn host_team_of(
+        &mut self,
+        player: Uuid,
+    ) -> value::Result<Result<Option<String>, WorldError>> {
+        State::host_team_of(self, player)
+    }
+
+    fn host_team_members(
+        &mut self,
+        name: &str,
+    ) -> value::Result<Result<Vec<String>, WorldError>> {
+        State::host_team_members(self, name)
+    }
+
+    fn host_teams_list(&mut self) -> value::Result<Result<Vec<String>, WorldError>> {
+        State::host_teams_list(self)
+    }
+
     fn host_provide(
         &mut self,
         interface: &str,
@@ -1514,6 +1532,22 @@ impl Imports for State {
 
     fn files_usage(&mut self) -> value::Result<(u64, u64)> {
         State::files_usage(self)
+    }
+
+    fn files_read_sync(
+        &mut self,
+        path: &str,
+        offset: u64,
+        len: u32,
+    ) -> value::Result<Result<Vec<u8>, Denied>> {
+        State::files_read_sync(self, path, offset, len)
+    }
+
+    fn files_list_dir_sync(
+        &mut self,
+        path: &str,
+    ) -> value::Result<Result<Vec<crate::wit::bindings::capability_types::FileEntry>, Denied>> {
+        State::files_list_dir_sync(self, path)
     }
 }
 

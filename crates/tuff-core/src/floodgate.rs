@@ -219,7 +219,11 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
         if json.get("event_id").and_then(Value::as_i64) != Some(EVENT_SKIN_UPLOADED) {
             continue;
         }
-        if !json.get("success").and_then(Value::as_bool).unwrap_or(false) {
+        if !json
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             log::warn!("floodgate: skin upload failed for subscribe {subscribe_id}");
             return None;
         }
@@ -233,7 +237,11 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
 
 /// The whole handshake path: the skin for a `server_address`, if it carries
 /// Floodgate data this key can read and the upload service answers.
-pub async fn skin_from_handshake(key: &Key, server_address: &str, timeout: Duration) -> Option<Skin> {
+pub async fn skin_from_handshake(
+    key: &Key,
+    server_address: &str,
+    timeout: Duration,
+) -> Option<Skin> {
     let (part, version) = separate(server_address);
     if version != Some(VERSION) {
         return None;

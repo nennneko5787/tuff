@@ -132,9 +132,7 @@ impl RedstoneLevel for RegionActor {
         self.sim.redstone_alternate
     }
 
-    fn alternate_current_state(
-        &self,
-    ) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
+    fn alternate_current_state(&self) -> Option<std::sync::Arc<dyn std::any::Any + Send + Sync>> {
         self.sim.redstone.alternate_current.clone()
     }
 

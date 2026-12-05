@@ -416,7 +416,10 @@ pub fn payload(event: wit::Event) -> (Event, String) {
         ),
         wit::Event::BedSleep(b) => {
             let p = b.pos;
-            (Event::BedSleep, format!("{} {} {} {}", p.x, p.y, p.z, b.dimension))
+            (
+                Event::BedSleep,
+                format!("{} {} {} {}", p.x, p.y, p.z, b.dimension),
+            )
         }
         wit::Event::Payload(m) => (
             Event::Payload,

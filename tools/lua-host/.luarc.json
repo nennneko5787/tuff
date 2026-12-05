@@ -1,0 +1,14 @@
+{
+  "$schema": "https://raw.githubusercontent.com/sumneko/vscode-lua/master/setting/schema.json",
+  "runtime.version": "Lua 5.3",
+  "runtime.builtin": {
+    "basic": "default",
+    "coroutine": "default",
+    "math": "default",
+    "string": "default",
+    "table": "default"
+  },
+  "diagnostics.globals": ["tuff", "require", "print"],
+  "workspace.library": ["."],
+  "workspace.checkThirdParty": false
+}

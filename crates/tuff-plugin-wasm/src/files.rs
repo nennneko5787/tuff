@@ -220,6 +220,16 @@ impl Files {
         self.shared.entries.load(Ordering::SeqCst)
     }
 
+    /// Reads a file synchronously, for the register phase.
+    pub fn read_sync(&self, path: &[String], offset: u64, len: u32) -> Result<FileResult, Denied> {
+        self.read(path, offset, len)
+    }
+
+    /// Lists a directory synchronously, for the register phase.
+    pub fn list_sync(&self, path: &[String]) -> Result<FileResult, Denied> {
+        self.list(path)
+    }
+
     fn start(&self) -> Sender<(Handle, Op)> {
         let mut slot = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = slot.as_ref() {

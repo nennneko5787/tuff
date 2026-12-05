@@ -466,6 +466,66 @@ impl State {
             .collect())
     }
 
+    pub(in crate::sandbox) fn host_team_of(
+        &mut self,
+        player: Uuid,
+    ) -> value::Result<Result<Option<String>, WorldError>> {
+        if !self.group_granted(Kind::PlayerRead) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        let Some(env) = self.env.clone() else {
+            return Ok(Err(WorldError::Unavailable));
+        };
+        let name = self.player_snapshot(player).map(|snapshot| snapshot.name);
+        let team = name.as_deref().and_then(|name| {
+            env.shared
+                .scoreboard
+                .teams()
+                .team_of(tuff_core::world::scoreboard::Member::Player(name))
+        });
+        Ok(Ok(team.map(|team| team.name.clone())))
+    }
+
+    pub(in crate::sandbox) fn host_team_members(
+        &mut self,
+        name: &str,
+    ) -> value::Result<Result<Vec<String>, WorldError>> {
+        if !self.group_granted(Kind::PlayerRead) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        let Some(env) = self.env.clone() else {
+            return Ok(Err(WorldError::Unavailable));
+        };
+        let members = env
+            .shared
+            .scoreboard
+            .teams()
+            .teams()
+            .find(|team| team.name == name)
+            .map(|team| team.members.iter().cloned().collect())
+            .unwrap_or_default();
+        Ok(Ok(members))
+    }
+
+    pub(in crate::sandbox) fn host_teams_list(
+        &mut self,
+    ) -> value::Result<Result<Vec<String>, WorldError>> {
+        if !self.group_granted(Kind::PlayerRead) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        let Some(env) = self.env.clone() else {
+            return Ok(Err(WorldError::Unavailable));
+        };
+        let names = env
+            .shared
+            .scoreboard
+            .teams()
+            .teams()
+            .map(|team| team.name.clone())
+            .collect();
+        Ok(Ok(names))
+    }
+
     pub(in crate::sandbox) fn host_player_info(
         &mut self,
         player: Uuid,

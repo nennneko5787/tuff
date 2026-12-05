@@ -600,8 +600,8 @@ impl RegionActor {
         // not (bedrock, barriers, portals, command and structure blocks):
         // `creative_break` below handles their special drops. Survival and
         // every other mode still refuse them.
-        let unbreakable = UNBREAKABLE.contains(&state.block())
-            && !matches!(mode, BreakMode::Creative);
+        let unbreakable =
+            UNBREAKABLE.contains(&state.block()) && !matches!(mode, BreakMode::Creative);
         if !self.owns(pos) || is_air(state) || unbreakable {
             return reject(self);
         }

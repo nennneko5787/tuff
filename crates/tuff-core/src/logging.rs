@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -351,7 +351,11 @@ pub async fn flush() {
 fn enabled(level: Level, target: &str) -> bool {
     let root = target.split("::").next().unwrap_or(target);
     let quiet = QUIET_TARGETS.contains(&root);
-    let cap = if quiet { LevelFilter::Warn } else { max_level() };
+    let cap = if quiet {
+        LevelFilter::Warn
+    } else {
+        max_level()
+    };
     level <= cap
 }
 

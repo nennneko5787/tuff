@@ -820,3 +820,19 @@ pub fn minimessage_parse(text: &str) -> Result<String, String> {
 pub fn broadcast_minimessage(text: &str) -> Result<(), crate::HostError> {
     host::broadcast_minimessage(text).map_err(Into::into)
 }
+
+/// The scoreboard team a player is on, by uuid; `None` when not on one.
+pub fn team_of(uuid: &str) -> Option<String> {
+    let uuid = Uuid::parse(uuid)?;
+    host::team_of(uuid).ok()?
+}
+
+/// The player names on scoreboard team `name`; empty when it has none.
+pub fn team_members(name: &str) -> Vec<String> {
+    host::team_members(name).ok().unwrap_or_default()
+}
+
+/// Every scoreboard team name.
+pub fn teams() -> Vec<String> {
+    host::teams_list().ok().unwrap_or_default()
+}

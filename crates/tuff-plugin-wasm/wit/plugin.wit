@@ -1657,6 +1657,15 @@ interface host {
     /// `team-remove` or unload.
     team-set: func(name: string, team: team-spec) -> result<_, host-error>;
     team-remove: func(name: string) -> result<_, host-error>;
+    /// The scoreboard team a player is on, or none when not on one.
+    @since(version = 0.1.0)
+    team-of: func(player: uuid) -> result<option<string>, world-error>;
+    /// The player names on scoreboard team `name`; empty when it has none.
+    @since(version = 0.1.0)
+    team-members: func(name: string) -> result<list<string>, world-error>;
+    /// Every scoreboard team name.
+    @since(version = 0.1.0)
+    teams-list: func() -> result<list<string>, world-error>;
     /// Declares that this plugin serves `interface` with these method keys
     /// (register phase; at most 32 interfaces; several plugins may provide
     /// one interface).

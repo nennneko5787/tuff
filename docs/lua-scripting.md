@@ -7,10 +7,9 @@ chest menus. Scripts live outside the module, so you can edit them and reload
 the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
-does not expose commands, permissions, settings, storage, block reads or
-writes, or most of the rest of the ABI. Use the Rust or C++ SDK for production
-plugins. This page describes `lua-host` 0.7.0 as implemented in
-`tools/lua-host`.
+does not expose permissions, settings, block reads or writes, or most of the
+rest of the ABI. Use the Rust or C++ SDK for production plugins. This page
+describes `lua-host` 0.8.0 as implemented in `tools/lua-host`.
 
 ## Build and install
 
@@ -42,7 +41,7 @@ plugins/
 mkdir -p plugins/lua-host/files
 cp tools/lua-host/target/wasm32-unknown-unknown/release/lua_host.wasm \
     plugins/lua-host.wasm
-cp tools/lua-host/main.lua tools/lua-host/util.lua plugins/lua-host/files/
+cp tools/lua-host/*.lua tools/lua-host/.luarc.json plugins/lua-host/files/
 ```
 
 The Lua host only sees this store, not the rest of `plugins/lua-host/`.
@@ -52,12 +51,15 @@ Start the server, or load the module with `/tuff plugin load lua-host`. The
 the id in the manifest is `lua-host`.
 
 Nothing a plugin requests is allowed until it is granted. This plugin needs
-`files` to read its scripts and `player-write` to message players, change their
-inventory or open menus:
+`files` to read its scripts, `player-write` to message players, change their
+inventory or open menus, and `content` for the bundled Team Bed recipe and the
+join/leave text override:
 
 ```text
 /tuff plugin grant lua-host files all-requested
 /tuff plugin grant lua-host player-write all-requested
+/tuff plugin grant lua-host content lua-host
+/tuff plugin grant lua-host content minecraft
 ```
 
 `/tuff plugin grants lua-host` shows what was requested and granted. If you
@@ -117,16 +119,67 @@ Rules and gotchas:
 - Modules execute on first `require`. All scripts share the same globals.
 - A missing `main.lua` is not an error; the plugin simply has no handlers.
 
+## Editor hints (VSCode)
+
+The host ships two files for [LuaLS](https://luals.github.io/) (the "Lua"
+extension in VSCode):
+
+- `tuff.d.lua` — `---@meta` declarations for the whole API (the `tuff`
+  global, `Player`, `Location`, `MenuItem`, `MessageTable`, `Store`, `Menu`,
+  `EventContext`, `CommandContext`).
+- `.luarc.json` — LuaLS settings (Lua 5.3, the `tuff`/`require`/`print`
+  globals, `workspace.library`).
+
+Copy both next to the scripts (the install command above does), open
+`plugins/lua-host/files/` in VSCode with the Lua extension installed, and you
+get:
+
+- **Argument hints** — parameter names and types as you type, e.g.
+  `player:teleport(location)`, `tuff.store.get(key)`.
+- **Type checking** — `player:get_location()` is `Location|nil`,
+  `tuff.store.get(key)` is `string|nil`, `tuff.team_members(name)` is
+  `string[]`, and so on.
+- **Hover docs** — the field comments above each class.
+
+`tuff.d.lua` is declarations only: the host compiles it as a module but never
+`require`s it, so it has no runtime effect.
+
+## Types
+
+| Type | Fields |
+|---|---|
+| `Location` | `x`, `y`, `z` (number), `dimension` (string), `yaw?`, `pitch?` (number) |
+| `MessageTable` | `text` (string), `minimessage?`, `mini?` (boolean) — a MiniMessage message |
+| `MenuItem` | `item` (string), `slot?`, `count?` (integer), `name?` (string), `lore?` (string[]), `components?` (string) |
+| `Player` | `name`, `uuid` (string) + the methods in [Player objects](#player-objects) |
+| `Team` | `name` (string), `members()` / `players()` (function returning `Player[]`) |
+| `Store` | `get(key)`, `set(key, value)`, `remove(key)` |
+| `Menu` | `open(player, id, rows, title, items)`, `update(player, slot, item?)`, `close(player)` |
+| `EventContext` | the event fields (see [Events](#events)); `location` is a `Location` |
+| `CommandContext` | `name`, `args` (string), `player?` (`Player`) |
+
+A chat message argument is `string | MessageTable`: a plain string, or
+`{ text = "...", minimessage = true }` for MiniMessage.
+
 ## The `tuff` API
 
 | Call | Purpose |
 |---|---|
 | `tuff.log(level, message)` | Write to the server log. Levels: `"info"`, `"warn"`, `"error"`, `"debug"`; anything else is `info`. |
-| `tuff.broadcast(text)` | Send a plain chat message to every player. |
+| `tuff.broadcast(text)` | Send a message to every player. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
 | `tuff.player_by_name(name)` | An online player object, or `nil`. The name must match exactly. |
+| `tuff.player_by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
+| `tuff.teams()` | An array of `Team` objects (vanilla scoreboard teams). |
+| `tuff.team_members(name)` | An array of player names on the scoreboard team `name`. |
+| `tuff.block_get(location)` | The block state string at `location` (`{x,y,z,dimension}`), or `nil`. |
+| `tuff.block_set(location, state[, updates])` | Set a block; `updates` defaults to `true`. |
+| `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
 | `tuff.on(event, handler)` | Register the handler for an event. |
 | `tuff.after(ticks, fn)` | Run `fn` once after a delay. |
 | `tuff.every(ticks, fn)` | Run `fn` repeatedly until the script is reloaded or unloaded. |
+| `tuff.store.get(key)` | A persistent string, or `nil`. |
+| `tuff.store.set(key, value)` | Store a string; `nil` removes the key. Returns `true` when stored. |
+| `tuff.store.remove(key)` | Remove a key. Returns `true` when removed. |
 | `tuff.menu.open/update/close` | Chest menus; see below. |
 
 ## Events
@@ -144,15 +197,35 @@ The handler receives one context table. Player events put a player object in
 | `chat` | `name`, `message` | yes |
 | `join` | `name` | yes |
 | `leave` | `name` | yes |
-| `block_break` | `x`, `y`, `z`, `dimension`, `state` | usually, but may be `nil` |
-| `block_place` | `x`, `y`, `z`, `dimension`, `state` | usually, but may be `nil` |
-| `bed_sleep` | `x`, `y`, `z`, `dimension` | yes |
+| `block_break` | `location`, `state` | usually, but may be `nil` |
+| `block_place` | `location`, `state` | usually, but may be `nil` |
+| `bed_sleep` | `location` | yes |
+| `respawn` | `location` | yes |
+| `sneak` | `sneaking` (`"true"`/`"false"`) | yes |
+| `damage` | `damage_type`, `health_lost`, `location` | yes |
+| `death` | `damage_type`, `location` | yes |
 | `menu_click` | `menu`, `slot`, `click` | yes |
 | `menu_close` | `menu` | yes |
+| `explosion` | `blocks`, `igniter`, `radius`, `location` | no |
+| `player_attack` | `victim`, `kind`, `custom`, `cancelled` | yes |
+| `inventory_open` | `container` | yes |
+| `inventory_close` | `container` | yes |
+| `inventory_click` | `container`, `slot`, `click`, `item` | yes |
+| `inventory_pickup` | `container`, `slot`, `item` | yes |
+| `inventory_item_move` | `container`, `slot`, `click`, `item` | yes |
+| `inventory_drag` | `container`, `slot`, `item` | yes |
+| `item_drop` / `item_pickup` | `item`, `count` | yes |
+| `use_item` | `item` | yes |
+| `entity_death` | `entity`, `kind`, `location` | no |
 
 Every context field is a Lua **string**, including coordinates and menu slots.
 Compare a slot as `ctx.slot == "0"`. When an API needs a number, `ctx.slot + 0`
 turns a numeric string into one.
+
+Events that carry a position set `ctx.location` to a table
+`{ x, y, z, dimension, yaw?, pitch? }` with numeric `x`/`y`/`z` (and `yaw`/`pitch`
+when known). Use `ctx.location`; there are no flat `ctx.x`/`ctx.y`/`ctx.z`/`ctx.dimension`
+fields.
 
 `menu_click` has these `click` values: `left`, `right`, `shift-left`,
 `shift-right`, `middle`, `drop`, `drop-all`, `hotbar-swap`, `double` and
@@ -161,6 +234,10 @@ turns a numeric string into one.
 Handlers observe events; they cannot cancel or change them. Block events
 arrive after the change, menu clicks never move an item by themselves, and a
 chat handler cannot suppress the chat message.
+
+`respawn` fires **after** the player has already respawned (at their old spawn
+point), not before. A script that wants to choose a bed opens a menu here and
+teleports the player, or calls `player:set_respawn_point(...)` for next time.
 
 ```lua
 tuff.log("info", "scripts loaded")
@@ -178,8 +255,9 @@ end)
 
 tuff.on("block_break", function(ctx)
     if ctx.player then
+        local loc = ctx.location
         tuff.log("info", ctx.player.name .. " broke " .. ctx.state
-            .. " at " .. ctx.x .. " " .. ctx.y .. " " .. ctx.z)
+            .. " at " .. loc.x .. " " .. loc.y .. " " .. loc.z)
     end
 end)
 ```
@@ -191,8 +269,7 @@ end)
 
 | Method | Effect |
 |---|---|
-| `player:tell(text)` | Plain chat message. |
-| `player:tell_minimessage(text)` | Chat message parsed as MiniMessage. |
+| `player:tell(text)` | Chat message. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
 | `player:title(text)` | Title with the default timings (10, 70, 20 ticks). |
 | `player:show_title(title[, subtitle[, fade_in, stay, fade_out]])` | Title with optional subtitle; give all three timings or none. |
 | `player:clear_title()` | Remove the current title. |
@@ -202,7 +279,18 @@ end)
 | `player:clear_inventory()` | Empty the inventory. |
 | `player:heal([health[, food]])` | Set health and/or food. `heal(20, 20)` restores both. |
 | `player:set_game_mode(mode)` | `"survival"`, `"creative"`, `"adventure"` or `"spectator"`; anything else means survival. |
-| `player:teleport(dimension, x, y, z[, yaw, pitch])` | Teleport to a dimension and position. Rotation is applied only when both yaw and pitch are given. |
+| `player:teleport(location)` or `player:teleport(dimension, x, y, z[, yaw, pitch])` | Teleport. A `location` table is `{ x, y, z, dimension, yaw?, pitch? }`; rotation is applied only when both yaw and pitch are given. |
+| `player:set_respawn_point(location)` or `player:set_respawn_point(dimension, x, y, z)` | Set the player's forced respawn point (block coordinates). |
+| `player:get_location()` | The player's location as a table `{ x, y, z, dimension, yaw?, pitch? }`, or `nil`. |
+| `player.team` | The player's `Team` object, or `nil`. |
+| `player:update_inventory()` | Re-send the open chest menu (reflects mid-way item changes). |
+| `player:add_effect(effect, duration[, amplifier[, particles]])` | Add a potion effect (duration in ticks). |
+| `player:clear_effects([effect])` | Clear one effect, or all when omitted. |
+| `player:set_xp(level, points)` | Set experience level and points. |
+| `player:is_sneaking()` | `true` while the player is sneaking (tracked from `sneak` events). |
+| `player:open_menu(id, rows, title, items)` | Open a chest menu for this player (same as `tuff.menu.open`). |
+| `player:update_menu(slot[, item])` | Update one slot; `nil` clears it (same as `tuff.menu.update`). |
+| `player:close_menu()` | Close the player's menu. |
 
 Player methods return nothing and swallow errors. An unknown item id, an
 offline player or a missing grant fails silently, so validate what you can and
@@ -293,11 +381,35 @@ end)
 
 ## Text formatting
 
-Only `tell_minimessage` parses MiniMessage markup such as `<green>` and
-`<gray>`. `tell`, `broadcast`, titles, action bars, menu titles and item names
-are plain text: MiniMessage tags appear literally, while legacy `§` formatting
-codes render. There is no `tuff.minimessage_parse` and no
-`tuff.broadcast_minimessage`.
+`tell`, `broadcast`, `action_bar`, `title` and `show_title` take a plain
+string, or a table `{ text = "...", minimessage = true }` (also `mini = true`,
+or a `minimessage`/`mini` string) to parse MiniMessage markup such as `<green>`
+and `<gray>`. For titles and action bars the markup is converted to legacy
+formatting; `tell`/`broadcast` use the native MiniMessage path. Menu titles and
+item names are plain text: MiniMessage tags appear literally, while legacy `§`
+formatting codes render. There is no `tuff.minimessage_parse`.
+
+## Bundled content
+
+The host declares a little content of its own (it needs the `content` grant for
+the `lua-host` and `minecraft` namespaces):
+
+- A shaped recipe, `lua-host:team_bed`: three white wool over three planks
+  makes a white bed named **Team Bed** (a vanilla bed with an `item_name`
+  component, so it still places and sleeps normally).
+- An `assets/minecraft/lang/en_us.json` override that blanks
+  `multiplayer.player.joined` and `multiplayer.player.left`. The custom content
+  pack is always required, so every client applies it and the default
+  join/leave lines disappear; a script that handles `join`/`leave` then supplies
+  the only message. If the script registers no handler, the host broadcasts a
+  plain fallback.
+
+The sample scripts (`main.lua`, `beds.lua`, `util.lua`) use vanilla scoreboard
+teams (`/team create|join|leave|list|modify`) and `tuff.player_team` to record
+beds placed or slept in per team, a `/beds` command, and a respawn menu that
+teleports the player to a chosen team bed. The `join`/`leave` handlers
+broadcast the Japanese messages `<name>がワールドに参加しました` /
+`<name>がワールドから退出しました`.
 
 ## The Lua environment
 
@@ -326,9 +438,14 @@ the server log; use `tuff.log`.
 
 ## Current limits
 
-- No commands, permissions, settings or persistent storage.
+- No permissions or settings; slash commands are available through
+  `tuff.command` (registered when scripts load), and persistent key/value
+  storage through `tuff.store`.
+- Commands registered from Lua are added when the plugin loads; a command added
+  at runtime (after a hot reload) is live, but the client's tab-completion may
+  need a reconnect to see it.
 - No block or world reads or writes, entity queries, inventory reads, or a list
-  of online players.
+  of online players (look players up by name or uuid).
 - No event cancellation or mutation.
 - No asynchronous work; timers are the only deferral.
 - One handler per event, and player methods cannot report failure.
@@ -336,6 +453,9 @@ the server log; use `tuff.log`.
   log the result while developing.
 - Scripts have no Lua-level instruction budget. A runaway loop keeps the
   plugin busy until the sandbox's fuel limit stops it; keep handlers small.
+- The join/leave text override is a client-side resource-pack trick: it only
+  blanks the English (`en_us`) lines, and a script must handle `join`/`leave`
+  to show anything.
 
 ## Troubleshooting
 
@@ -349,6 +469,8 @@ the server log; use `tuff.log`.
 | A chat handler stopped working | A later `tuff.on("chat", ...)` replaced it. |
 | A menu will not open | Check the grants, item id, count, lore count and text length. |
 | A menu click compares wrong | `ctx.slot` is a string; compare it with `"0"`, or use `ctx.slot + 0`. |
+| The Team Bed recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
+| Default join/leave lines still show | The `content` grant (and the `minecraft` namespace) is missing, so the lang override was dropped. |
 
 ## See also
 

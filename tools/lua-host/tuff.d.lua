@@ -1,0 +1,119 @@
+---@meta
+-- Type hints for the tuff lua-host API (LuaLS / sumneko in VSCode).
+-- This file is declarations only; the host never requires it at runtime.
+
+---@class MessageTable
+--- A chat message: a plain string, or this table for MiniMessage.
+---@field text string
+---@field minimessage boolean|nil
+---@field mini boolean|nil
+
+---@class Location
+--- A position in a dimension.
+---@field x number
+---@field y number
+---@field z number
+---@field dimension string
+---@field yaw number|nil
+---@field pitch number|nil
+
+---@class MenuItem
+--- One chest-menu slot.
+---@field item string
+---@field slot integer|nil
+---@field count integer|nil
+---@field name string|nil
+---@field lore string[]|nil
+---@field components string|nil
+
+---@class Team
+---@field name string
+---@field members fun(self: Team): Player[]
+---@field players fun(self: Team): Player[]
+
+---@class Player
+---@field name string
+---@field uuid string
+---@field team Team|nil
+---@field tell fun(self: Player, text: string|MessageTable): nil
+---@field title fun(self: Player, text: string|MessageTable): nil
+---@field show_title fun(self: Player, title: string|MessageTable, subtitle?: string|MessageTable, fade_in?: integer, stay?: integer, fade_out?: integer): nil
+---@field clear_title fun(self: Player): nil
+---@field action_bar fun(self: Player, text: string|MessageTable): nil
+---@field give fun(self: Player, item: string, count?: integer): nil
+---@field take fun(self: Player, item: string, count?: integer, all_or_nothing?: boolean): nil
+---@field clear_inventory fun(self: Player): nil
+---@field heal fun(self: Player, health?: number, food?: integer): nil
+---@field set_game_mode fun(self: Player, mode: "survival"|"creative"|"adventure"|"spectator"): nil
+---@field teleport fun(self: Player, location: Location|dimension: string, x?: number, y?: number, z?: number, yaw?: number, pitch?: number): nil
+---@field set_respawn_point fun(self: Player, location: Location|dimension: string, x?: integer, y?: integer, z?: integer): nil
+---@field set_xp fun(self: Player, level: integer, points: integer): nil
+---@field add_effect fun(self: Player, effect: string, duration: integer, amplifier?: integer, particles?: boolean): nil
+---@field clear_effects fun(self: Player, effect?: string): nil
+---@field get_location fun(self: Player): Location|nil
+---@field is_sneaking fun(self: Player): boolean
+---@field open_menu fun(self: Player, id: string, rows: integer, title: string, items: MenuItem[]): boolean
+---@field update_menu fun(self: Player, slot: integer, item?: MenuItem): boolean
+---@field close_menu fun(self: Player): nil
+---@field update_inventory fun(self: Player): boolean
+
+---@class Store
+---@field get fun(key: string): string|nil
+---@field set fun(key: string, value: string|nil): boolean
+---@field remove fun(key: string): boolean
+
+---@class Menu
+---@field open fun(player: Player|uuid: string, id: string, rows: integer, title: string, items: MenuItem[]): boolean
+---@field update fun(player: Player|uuid: string, slot: integer, item?: MenuItem): boolean
+---@field close fun(player: Player|uuid: string): nil
+
+---@class EventContext
+--- The context passed to `tuff.on` handlers. Fields vary by event.
+---@field name string|nil
+---@field message string|nil
+---@field player Player|nil
+---@field state string|nil
+---@field location Location|nil
+---@field sneaking string|nil
+---@field damage_type string|nil
+---@field health_lost string|nil
+---@field menu string|nil
+---@field slot string|nil
+---@field click string|nil
+---@field victim string|nil
+---@field kind string|nil
+---@field custom string|nil
+---@field cancelled string|nil
+---@field container string|nil
+---@field item string|nil
+---@field count string|nil
+---@field entity string|nil
+---@field blocks string|nil
+---@field igniter string|nil
+---@field radius string|nil
+
+---@class CommandContext
+--- The context passed to `tuff.command` handlers.
+---@field name string
+---@field args string
+---@field player Player|nil
+
+---@class Tuff
+---@field log fun(level: "info"|"warn"|"error"|"debug", message: string): nil
+---@field broadcast fun(text: string|MessageTable): nil
+---@field on fun(event: string, handler: fun(ctx: EventContext)): nil
+---@field player_by_name fun(name: string): Player|nil
+---@field player_by_uuid fun(uuid: string): Player|nil
+---@field player_team fun(player: Player|uuid: string): string|nil
+---@field team_members fun(name: string): string[]
+---@field teams fun(): Team[]
+---@field block_get fun(location: Location): string|nil
+---@field block_set fun(location: Location, state: string, updates?: boolean): boolean
+---@field command fun(name: string, handler: fun(ctx: CommandContext)): boolean
+---@field after fun(ticks: integer, fn: fun()): nil
+---@field every fun(ticks: integer, fn: fun()): nil
+---@field store Store
+---@field menu Menu
+
+---@type Tuff
+tuff = nil

@@ -108,9 +108,7 @@ pub fn vanilla_features() -> Vec<Box<dyn tuff_core::feature::Feature>> {
     vec![
         Box::new(tuff_feature_builtin_vanilla_worldgen::WorldgenFeature),
         Box::new(tuff_feature_builtin_vanilla_redstone::RedstoneFeature),
-        Box::new(
-            tuff_feature_builtin_alternate_current_redstone::AlternateCurrentRedstoneFeature,
-        ),
+        Box::new(tuff_feature_builtin_alternate_current_redstone::AlternateCurrentRedstoneFeature),
         Box::new(tuff_feature_builtin_vanilla_items::ItemsFeature),
         Box::new(tuff_feature_builtin_vanilla_maps::MapsFeature),
         Box::new(tuff_feature_builtin_vanilla_recipes::RecipesFeature),

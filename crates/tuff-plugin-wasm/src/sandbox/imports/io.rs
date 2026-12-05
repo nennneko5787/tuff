@@ -224,4 +224,44 @@ impl State {
     pub(in crate::sandbox) fn files_usage(&mut self) -> value::Result<(u64, u64)> {
         Ok(self.files.as_ref().map_or((0, 0), |files| files.usage()))
     }
+
+    pub(in crate::sandbox) fn files_read_sync(
+        &mut self,
+        path: &str,
+        offset: u64,
+        len: u32,
+    ) -> value::Result<Result<Vec<u8>, Denied>> {
+        use crate::wit::bindings::capability_types::FileResult;
+        let segments = match validate(path, false) {
+            Ok(segments) => segments,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let Some(files) = self.files.as_ref() else {
+            return Ok(Err(Denied::NotGranted("files".into())));
+        };
+        match files.read_sync(&segments, offset, len) {
+            Ok(FileResult::Data(data)) => Ok(Ok(data)),
+            Ok(_) => Ok(Err(Denied::Malformed("not a file".into()))),
+            Err(denied) => Ok(Err(denied)),
+        }
+    }
+
+    pub(in crate::sandbox) fn files_list_dir_sync(
+        &mut self,
+        path: &str,
+    ) -> value::Result<Result<Vec<crate::wit::bindings::capability_types::FileEntry>, Denied>> {
+        use crate::wit::bindings::capability_types::FileResult;
+        let segments = match validate(path, true) {
+            Ok(segments) => segments,
+            Err(denied) => return Ok(Err(denied)),
+        };
+        let Some(files) = self.files.as_ref() else {
+            return Ok(Err(Denied::NotGranted("files".into())));
+        };
+        match files.list_sync(&segments) {
+            Ok(FileResult::Entries(entries)) => Ok(Ok(entries)),
+            Ok(_) => Ok(Err(Denied::Malformed("not a directory".into()))),
+            Err(denied) => Ok(Err(denied)),
+        }
+    }
 }

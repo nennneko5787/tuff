@@ -893,7 +893,14 @@ async fn handle_connection(
             Intent::Status if !context.world.network().enable_status => Ok(None),
             Intent::Status => handle_status(context, conn).await.map(|_| None),
             Intent::Login => {
-                handle_login(context, conn, intention.protocol_version, address, intention.server_address).await
+                handle_login(
+                    context,
+                    conn,
+                    intention.protocol_version,
+                    address,
+                    intention.server_address,
+                )
+                .await
             }
             Intent::Transfer if !context.world.network().accepts_transfers => disconnect(
                 conn,
@@ -902,7 +909,14 @@ async fn handle_connection(
             .await
             .map(|_| None),
             Intent::Transfer => {
-                handle_login(context, conn, intention.protocol_version, address, intention.server_address).await
+                handle_login(
+                    context,
+                    conn,
+                    intention.protocol_version,
+                    address,
+                    intention.server_address,
+                )
+                .await
             }
         }
     })
@@ -1015,11 +1029,16 @@ async fn handle_login(
     // login briefly (bounded by `SKIN_TIMEOUT`) so the skin is present from the
     // first player-info update rather than needing a later profile change.
     if let Some(key) = &context.floodgate
-        && let Some(skin) =
-            crate::floodgate::skin_from_handshake(key, &server_address, crate::floodgate::SKIN_TIMEOUT)
-                .await
+        && let Some(skin) = crate::floodgate::skin_from_handshake(
+            key,
+            &server_address,
+            crate::floodgate::SKIN_TIMEOUT,
+        )
+        .await
     {
-        profile.properties.retain(|property| property.name != "textures");
+        profile
+            .properties
+            .retain(|property| property.name != "textures");
         profile.properties.push(crate::auth::ProfileProperty {
             name: "textures".to_owned(),
             value: skin.value,

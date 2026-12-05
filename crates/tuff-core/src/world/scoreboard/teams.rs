@@ -55,6 +55,11 @@ impl Teams {
         self.index(member).map(|index| &self.teams[index])
     }
 
+    /// Every team, in no particular order.
+    pub fn teams(&self) -> impl Iterator<Item = &Team> {
+        self.teams.iter()
+    }
+
     /// Both are on the same team.
     pub fn allied(&self, a: Member, b: Member) -> bool {
         self.index(a)

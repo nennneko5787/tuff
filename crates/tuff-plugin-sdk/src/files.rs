@@ -79,6 +79,17 @@ pub async fn list_dir(path: &str) -> Result<Vec<Entry>, Error> {
     }
 }
 
+/// The whole file, synchronously. Only usable in the register phase, before
+/// the executor runs (the host answers file calls without an event loop).
+pub fn read_sync(path: &str) -> Result<Vec<u8>, Error> {
+    host::read_sync(path, 0, u32::MAX)
+}
+
+/// Lists a directory synchronously (register phase).
+pub fn list_dir_sync(path: &str) -> Result<Vec<Entry>, Error> {
+    host::list_dir_sync(path)
+}
+
 pub async fn stat(path: &str) -> Result<Entry, Error> {
     match finish(host::stat(path)).await? {
         cap::FileResult::Entry(entry) => Ok(entry),

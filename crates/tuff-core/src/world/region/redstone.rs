@@ -221,8 +221,7 @@ pub(super) struct RedstoneState {
     pub(super) incoming: Option<Orientation>,
     /// The alternate-current wire engine's state, kept across nested
     /// updates; `None` until the engine first runs.
-    pub(super) alternate_current:
-        Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+    pub(super) alternate_current: Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
     /// Neighbour updates that arrived before the 3x3 around them loaded,
     /// replayed once it has.
     deferred: Vec<(BlockPos, Block)>,

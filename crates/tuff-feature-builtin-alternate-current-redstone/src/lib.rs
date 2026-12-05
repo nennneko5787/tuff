@@ -35,9 +35,7 @@ impl Feature for AlternateCurrentRedstoneFeature {
             let id = cx.feature_id();
             let inner = cx.registries().block_behaviors.get().cloned();
             let Some(inner) = inner else {
-                return Err(cx.error(
-                    "alternate-current-redstone must load after vanilla-redstone",
-                ));
+                return Err(cx.error("alternate-current-redstone must load after vanilla-redstone"));
             };
             cx.registries()
                 .block_behaviors

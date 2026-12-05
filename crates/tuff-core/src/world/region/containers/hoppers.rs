@@ -3,8 +3,7 @@ use super::*;
 /// A stable phase per hopper, so a slower tick rate spreads the work over
 /// the ticks of its period instead of running every hopper at once.
 fn hopper_phase(pos: BlockPos) -> u64 {
-    (pos.x as u32 as u64)
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    (pos.x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (pos.y as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
         ^ (pos.z as u32 as u64)
 }

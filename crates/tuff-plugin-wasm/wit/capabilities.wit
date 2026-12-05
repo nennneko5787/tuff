@@ -294,7 +294,7 @@ interface net {
 /// relative, `/`-separated, with no `.` or `..` segments.
 @since(version = 0.1.0)
 interface files {
-    use capability-types.{handle, denied, write-mode};
+    use capability-types.{handle, denied, write-mode, file-entry};
 
     read: func(path: string, offset: u64, len: u32) -> result<handle, denied>;
     write: func(path: string, mode: write-mode, data: list<u8>) -> result<handle, denied>;
@@ -303,6 +303,10 @@ interface files {
     remove: func(path: string) -> result<handle, denied>;
     rename: func(src: string, dst: string) -> result<handle, denied>;
     create-dir: func(path: string) -> result<handle, denied>;
+    /// Reads a file synchronously (register phase, before the executor runs).
+    read-sync: func(path: string, offset: u64, len: u32) -> result<list<u8>, denied>;
+    /// Lists a directory synchronously (register phase).
+    list-dir-sync: func(path: string) -> result<list<file-entry>, denied>;
     /// Bytes used and the quota, from the host's running count.
     usage: func() -> tuple<u64, u64>;
 }
