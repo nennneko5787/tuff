@@ -147,6 +147,34 @@ fn write_read_stat_list_remove_roundtrip() {
 
 #[tuff_core::watchdog]
 #[test]
+fn sync_reads_and_lists_work_and_follow_access() {
+    let f = fixture(1024, 16);
+    f.run(Op::CreateDir(path("dir"))).unwrap();
+    f.write("dir/a.txt", b"hello world").unwrap();
+
+    let FileResult::Data(data) = f.files.read_sync(&path("dir/a.txt"), 0, 100).unwrap() else {
+        panic!()
+    };
+    assert_eq!(data, b"hell");
+    let FileResult::Entries(entries) = f.files.list_sync(&path("dir")).unwrap() else {
+        panic!()
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "a.txt");
+
+    f.files.set_access(Access::NotGranted);
+    assert!(matches!(
+        f.files.read_sync(&path("dir/a.txt"), 0, 1),
+        Err(Denied::NotGranted(_))
+    ));
+    assert!(matches!(
+        f.files.list_sync(&path("dir")),
+        Err(Denied::NotGranted(_))
+    ));
+}
+
+#[tuff_core::watchdog]
+#[test]
 fn append_and_write_at() {
     let f = fixture(1024, 16);
     f.write("a", b"abc").unwrap();

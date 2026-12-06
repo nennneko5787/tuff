@@ -222,12 +222,27 @@ impl Files {
 
     /// Reads a file synchronously, for the register phase.
     pub fn read_sync(&self, path: &[String], offset: u64, len: u32) -> Result<FileResult, Denied> {
-        self.read(path, offset, len)
+        if let Some(denied) = self.access().denied() {
+            return Err(denied);
+        }
+        self.worker().read(path, offset, len)
     }
 
     /// Lists a directory synchronously, for the register phase.
     pub fn list_sync(&self, path: &[String]) -> Result<FileResult, Denied> {
-        self.list(path)
+        if let Some(denied) = self.access().denied() {
+            return Err(denied);
+        }
+        self.worker().list(path)
+    }
+
+    fn worker(&self) -> Worker {
+        Worker {
+            root: self.root.clone(),
+            bounds: self.bounds,
+            shared: self.shared.clone(),
+            notify: self.notify.clone(),
+        }
     }
 
     fn start(&self) -> Sender<(Handle, Op)> {
@@ -236,12 +251,7 @@ impl Files {
             return tx.clone();
         }
         let (tx, rx) = channel();
-        let worker = Worker {
-            root: self.root.clone(),
-            bounds: self.bounds,
-            shared: self.shared.clone(),
-            notify: self.notify.clone(),
-        };
+        let worker = self.worker();
         let spawned = std::thread::Builder::new()
             .name("plugin-files".into())
             .spawn(move || worker.run(rx));

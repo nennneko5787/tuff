@@ -478,12 +478,12 @@ impl State {
         };
         let name = self.player_snapshot(player).map(|snapshot| snapshot.name);
         let team = name.as_deref().and_then(|name| {
-            env.shared
-                .scoreboard
-                .teams()
+            let teams = env.shared.scoreboard.teams();
+            teams
                 .team_of(tuff_core::world::scoreboard::Member::Player(name))
+                .map(|team| team.name.clone())
         });
-        Ok(Ok(team.map(|team| team.name.clone())))
+        Ok(Ok(team))
     }
 
     pub(in crate::sandbox) fn host_team_members(
