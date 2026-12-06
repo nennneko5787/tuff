@@ -171,6 +171,10 @@ impl RegionEntity for SmallFireball {
         &mut self.base
     }
 
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        false
+    }
+
     fn save(&self, out: &mut Compound) {
         self.owner.save(out);
         out.insert("acceleration_power", self.acceleration);
@@ -379,6 +383,10 @@ impl RegionEntity for LargeFireball {
 
     fn base_mut(&mut self) -> &mut EntityBase {
         &mut self.base
+    }
+
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        false
     }
 
     fn redirect_owner(&mut self, owner: u128) {

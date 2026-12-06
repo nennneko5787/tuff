@@ -251,3 +251,32 @@ async fn things_burning_in_lava_sizzle() {
     );
     world.shutdown().await;
 }
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arrow_in_lava_catches_fire_without_sizzling_every_tick() {
+    let (_dir, world, region, mut events) = burning_world().await;
+    let mut blocks = pen(2, 13);
+    blocks.push((BlockPos::new(6, SKY + 1, 6), Block::Lava.default_state()));
+    place_blocks(&world, &region, blocks).await;
+    summon(
+        &region,
+        EntityType::Arrow,
+        Compound::new(),
+        [6.5, SKY as f64 + 1.0, 6.5],
+    )
+    .await;
+    world.ticks(10).await;
+    let arrows = mobs(&region, EntityType::Arrow).await;
+    assert_eq!(arrows.len(), 1, "lava does not destroy it");
+    assert!(
+        fire_of(&entity_nbt(&region, arrows[0].id).await) > 0,
+        "it catches fire"
+    );
+    assert_eq!(
+        heard(&mut events, SoundEvent::EntityGenericBurn),
+        0,
+        "an arrow takes no lava damage, so it does not sizzle"
+    );
+    world.shutdown().await;
+}

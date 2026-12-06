@@ -128,6 +128,10 @@ impl RegionEntity for EyeOfEnder {
         &mut self.base
     }
 
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        false
+    }
+
     fn save(&self, out: &mut Compound) {
         out.insert("Item", self.item.to_storage());
     }

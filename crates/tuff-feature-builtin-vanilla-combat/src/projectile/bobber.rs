@@ -419,6 +419,10 @@ impl RegionEntity for Bobber {
         &mut self.base
     }
 
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        false
+    }
+
     fn save(&self, _out: &mut Compound) {}
 
     fn facts(&self) -> EntityFacts {

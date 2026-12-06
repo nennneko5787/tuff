@@ -544,6 +544,15 @@ pub trait RegionEntity: Any + Send + Debug {
         false
     }
 
+    /// Whether lava's hit this tick plays the generic burn sound, as
+    /// vanilla's `shouldPlayLavaHurtSound`; `destroyed` is true when the
+    /// hit destroyed it. Most projectiles only catch fire and override
+    /// this to stay quiet; items sizzle every ten ticks and on the hit
+    /// that destroys them.
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        true
+    }
+
     /// [`hurt`](Self::hurt) when something is to blame (a blast's source).
     fn hurt_blamed(
         &mut self,
@@ -1172,7 +1181,7 @@ fn saved_passengers(base: &EntityBase) -> Vec<Compound> {
 pub struct BaseTick {
     /// Fire destroyed it.
     pub destroyed: bool,
-    /// Lava hurt a thing that is not alive, with the burn sound (living
+    /// Lava hurt a thing that is not alive and it should sizzle (living
     /// things play it themselves when the hurt lands).
     pub burned: bool,
     /// Rain or water put out its fire, with the extinguish sound.
@@ -1228,8 +1237,11 @@ pub fn base_tick(
         base.fire = base.fire.max(LAVA_FIRE_TICKS);
         if !base.invulnerable {
             let lava = &tuff_vanilla_data::damage_type::LAVA;
-            outcome.burned |= entity.living().is_none() && !entity.resists(lava);
-            outcome.destroyed |= entity.hurt(LAVA_DAMAGE, lava);
+            let destroyed = entity.hurt(LAVA_DAMAGE, lava);
+            outcome.burned |= entity.living().is_none()
+                && !entity.resists(lava)
+                && entity.should_play_lava_hurt_sound(destroyed);
+            outcome.destroyed |= destroyed;
         }
     }
     if in_lava && !fire_immune {
@@ -1237,8 +1249,11 @@ pub fn base_tick(
         base.fire = base.fire.max(LAVA_FIRE_TICKS);
         if !base.invulnerable {
             let lava = &tuff_vanilla_data::damage_type::LAVA;
-            outcome.burned = entity.living().is_none() && !entity.resists(lava);
-            outcome.destroyed |= entity.hurt(LAVA_DAMAGE, lava);
+            let destroyed = entity.hurt(LAVA_DAMAGE, lava);
+            outcome.burned = entity.living().is_none()
+                && !entity.resists(lava)
+                && entity.should_play_lava_hurt_sound(destroyed);
+            outcome.destroyed |= destroyed;
         }
     }
     if !fire_immune

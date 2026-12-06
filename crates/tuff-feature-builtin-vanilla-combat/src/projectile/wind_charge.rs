@@ -154,6 +154,10 @@ impl RegionEntity for WindCharge {
         &mut self.base
     }
 
+    fn should_play_lava_hurt_sound(&self, _destroyed: bool) -> bool {
+        false
+    }
+
     fn bounds(&self) -> [f64; 6] {
         let mut bounds = self.base.bounds();
         bounds[1] -= BOX_DROP;

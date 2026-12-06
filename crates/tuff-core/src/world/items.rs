@@ -444,6 +444,12 @@ impl RegionEntity for ItemEntity {
         self.health <= 0
     }
 
+    fn should_play_lava_hurt_sound(&self, destroyed: bool) -> bool {
+        // `base_tick` runs before the item's own tick, so `ticks` is one
+        // behind vanilla's `tickCount` when the lava hits.
+        destroyed || (self.ticks + 1).is_multiple_of(10)
+    }
+
     fn tick(&mut self, context: &mut TickContext) -> Tick {
         let bounds = self.bounds();
         let eye = self.base.eye_position();
@@ -808,9 +814,11 @@ mod tests {
 
         let lava = cauldron(tuff_vanilla_data::Block::LavaCauldron);
         let mut item = item([0.5, 64.5, 0.5], [0.0; 3]);
-        let tick = crate::world::entity::base_tick(&mut item, &mut changed, false, &lava);
-        assert!(tick.burned);
+        let first = crate::world::entity::base_tick(&mut item, &mut changed, false, &lava);
+        assert!(!first.burned, "the first tick is silent");
         assert_eq!(item.base.fire, 300);
+        let second = crate::world::entity::base_tick(&mut item, &mut changed, false, &lava);
+        assert!(second.destroyed && second.burned, "the destroying hit sizzles");
     }
 
     #[tuff_core::watchdog]
@@ -820,10 +828,11 @@ mod tests {
         let mut changed = false;
         let mut dirt = item([0.5, 64.2, 0.5], [0.0; 3]);
         let first = crate::world::entity::base_tick(&mut dirt, &mut changed, false, &lava);
-        assert!(!first.destroyed && first.burned);
+        assert!(!first.destroyed && !first.burned, "the first tick is silent");
         assert!(changed, "the fire flag is sent");
         assert_eq!(dirt.base.fire, 300);
-        assert!(crate::world::entity::base_tick(&mut dirt, &mut changed, false, &lava).destroyed);
+        let second = crate::world::entity::base_tick(&mut dirt, &mut changed, false, &lava);
+        assert!(second.destroyed && second.burned, "the destroying hit sizzles");
 
         let mut ingot = ItemEntity::new(
             2,
@@ -849,6 +858,24 @@ mod tests {
         let rained = crate::world::entity::base_tick(&mut dry, &mut changed, true, &air);
         assert!(rained.extinguished);
         assert_eq!(dry.base.fire, 0);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn items_sizzle_every_ten_ticks_in_lava() {
+        let lava = |_: BlockPos| Some(tuff_vanilla_data::Block::Lava.default_state());
+        let mut changed = false;
+        let mut item = item([0.5, 64.2, 0.5], [0.0; 3]);
+        item.health = 100;
+        for tick in 1u32..=11 {
+            let outcome = crate::world::entity::base_tick(&mut item, &mut changed, false, &lava);
+            assert_eq!(
+                outcome.burned,
+                tick.is_multiple_of(10),
+                "the item sizzles on its {tick}th tick like vanilla's tickCount"
+            );
+            item.ticks += 1;
+        }
     }
 
     #[tuff_core::watchdog]
