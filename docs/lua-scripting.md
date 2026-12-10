@@ -194,11 +194,14 @@ The handler receives one context table. Player events put a player object in
 
 | Event | Context fields | `ctx.player` |
 |---|---|---|
-| `chat` | `name`, `message` | yes |
+| `chat` | `name`, `message`; call `ctx:cancel()` to drop the message | yes |
+| `command` | `name`, `command` (without its slash), `message` (the same line); call `ctx:cancel()` to refuse it | yes |
 | `join` | `name` | yes |
 | `leave` | `name` | yes |
 | `block_break` | `location`, `state` | usually, but may be `nil` |
 | `block_place` | `location`, `state` | usually, but may be `nil` |
+| `block_break_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the break | yes |
+| `block_place_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the use/placement | yes |
 | `bed_sleep` | `location` | yes |
 | `respawn` | `location` | yes |
 | `sneak` | `sneaking` (`"true"`/`"false"`) | yes |
@@ -231,9 +234,11 @@ fields.
 `shift-right`, `middle`, `drop`, `drop-all`, `hotbar-swap`, `double` and
 `drag`.
 
-Handlers observe events; they cannot cancel or change them. Block events
-arrive after the change, menu clicks never move an item by themselves, and a
-chat handler cannot suppress the chat message.
+Handlers observe events and cannot change them, except `chat`, `command`,
+`block_break_pre` and `block_place_pre`, which run before the server acts and
+may call `ctx:cancel()`. Any one handler can cancel the action. Block
+break/place events arrive after the change, and menu clicks never move an item
+by themselves.
 
 `respawn` fires **after** the player has already respawned (at their old spawn
 point), not before. A script that wants to choose a bed opens a menu here and
@@ -250,6 +255,7 @@ end)
 tuff.on("chat", function(ctx)
     if ctx.message == "!ping" then
         ctx.player:tell("pong")
+        ctx:cancel()
     end
 end)
 
@@ -258,6 +264,20 @@ tuff.on("block_break", function(ctx)
         local loc = ctx.location
         tuff.log("info", ctx.player.name .. " broke " .. ctx.state
             .. " at " .. loc.x .. " " .. loc.y .. " " .. loc.z)
+    end
+end)
+
+tuff.on("block_break_pre", function(ctx)
+    if ctx.state == "minecraft:diamond_ore" and ctx.player.name ~= "Admin" then
+        ctx:cancel()
+        ctx.player:tell("That ore is protected")
+    end
+end)
+
+tuff.on("command", function(ctx)
+    if ctx.command == "home" and ctx.player.name ~= "Admin" then
+        ctx:cancel()
+        ctx.player:tell("No home for you")
     end
 end)
 ```
@@ -446,7 +466,8 @@ the server log; use `tuff.log`.
   need a reconnect to see it.
 - No block or world reads or writes, entity queries, inventory reads, or a list
   of online players (look players up by name or uuid).
-- No event cancellation or mutation.
+- Only `chat`, `command`, `block_break_pre` and `block_place_pre` can cancel;
+  every other event observes, and no event can change its action.
 - No asynchronous work; timers are the only deferral.
 - One handler per event, and player methods cannot report failure.
 - Runtime errors in handlers are not reported. Wrap risky work in `pcall` and

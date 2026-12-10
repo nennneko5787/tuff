@@ -345,6 +345,7 @@ impl ProtoStorage {
                 entities: EntityWrite::Keep,
                 pois: EntityWrite::Keep,
                 ticket: None,
+                encoded_ok: true,
             })
             .collect();
         self.io.submit(&self.dimension, ops)

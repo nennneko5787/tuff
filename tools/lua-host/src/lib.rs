@@ -11,11 +11,15 @@
 //!   tuff.broadcast(text)            -- message every player; a string is plain,
 //!                                   --   a table `{ text = "...", minimessage = true }`
 //!                                   --   is parsed as MiniMessage
-//!   tuff.on(event, handler)         -- register a handler for "chat", "join",
-//!                                   --   "leave", "block_break", "block_place",
+//!   tuff.on(event, handler)         -- register a handler for "chat",
+//!                                   --   "command", "join", "leave",
+//!                                   --   "block_break", "block_place",
+//!                                   --   "block_break_pre", "block_place_pre",
 //!                                   --   "bed_sleep", "respawn", "sneak",
 //!                                   --   "damage", "death", "menu_click",
 //!                                   --   "menu_close"
+//!                                   --   chat, command and the two pre-events
+//!                                   --   may call `ctx:cancel()`
 //!   tuff.player_by_name(name)       -- a player object, or nil
 //!   tuff.player_by_uuid(uuid)       -- a player object, or nil
 //!   tuff.player_team(player)        -- the vanilla scoreboard team name, or nil
@@ -1090,6 +1094,11 @@ fn call_handler(
         for (key, value) in fields {
             table.set(ctx, (*key).to_owned(), value.clone()).ok();
         }
+        let cancel_cb = Callback::from_fn(&ctx, |_ctx, _exec, _stack| {
+            let _ = tuff_plugin_sdk::events::cancel_event();
+            Ok(CallbackReturn::Return)
+        });
+        table.set(ctx, "cancel", Value::from(cancel_cb)).ok();
         if let Some((dimension, x, y, z)) = location {
             let location = Table::new(&ctx);
             location.set(ctx, "x", x).ok();
@@ -1350,6 +1359,22 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
+        on::<ev::Command>(|command| {
+            let name = command.player.name.clone();
+            let uuid = command.player.uuid.to_string();
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "command",
+                    &[
+                        ("command", command.message.clone()),
+                        ("message", command.message.clone()),
+                    ],
+                    Some((&name, &uuid)),
+                    None,
+                );
+            });
+        })?;
         on::<ev::Join>(|player| {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
@@ -1594,6 +1619,50 @@ impl Plugin for LuaHost {
                     &fields,
                     who.as_ref()
                         .map(|(name, uuid)| (name.as_str(), uuid.as_str())),
+                    location,
+                );
+            });
+        })?;
+        on::<ev::LeftClick>(|click| {
+            let fields = vec![
+                ("state", click.state.clone()),
+                ("face", format!("{:?}", click.face)),
+            ];
+            let who = player_fields(&click.player);
+            let location = Some((
+                click.dimension.as_str(),
+                click.pos.x as f64,
+                click.pos.y as f64,
+                click.pos.z as f64,
+            ));
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "block_break_pre",
+                    &fields,
+                    Some((&who.0, &who.1)),
+                    location,
+                );
+            });
+        })?;
+        on::<ev::RightClick>(|click| {
+            let fields = vec![
+                ("state", click.state.clone()),
+                ("face", format!("{:?}", click.face)),
+            ];
+            let who = player_fields(&click.player);
+            let location = Some((
+                click.dimension.as_str(),
+                click.pos.x as f64,
+                click.pos.y as f64,
+                click.pos.z as f64,
+            ));
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "block_place_pre",
+                    &fields,
+                    Some((&who.0, &who.1)),
                     location,
                 );
             });

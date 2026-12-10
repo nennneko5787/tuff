@@ -206,6 +206,14 @@ impl State {
         Ok(Ok(()))
     }
 
+    pub(in crate::sandbox) fn host_cancel_event(&mut self) -> value::Result<Result<(), HostError>> {
+        if !self.deciding_event {
+            return Ok(Err(HostError::WrongContext));
+        }
+        self.effects.event_cancelled = true;
+        Ok(Ok(()))
+    }
+
     pub(in crate::sandbox) fn host_reply(
         &mut self,
         message: &str,

@@ -550,6 +550,8 @@ pub const STORAGE_SQLITE_ENTITY_INDEX: &str = "tuff.storage.sqlite.entityIndex";
 pub const OFFLINE_OPS: &str = "tuff.offlineOps";
 pub const ALLOW_PUBLIC_OFFLINE: &str = "tuff.allowPublicOffline";
 pub const REFUSE_DUPLICATE_LOGIN: &str = "tuff.refuseDuplicateLogin";
+pub const KEEP_CLIENT_REGISTRIES: &str = "tuff.compat.keepClientRegistries";
+pub const FORCE_KEEP_CLIENT_REGISTRIES: &str = "tuff.compat.forceKeepClientRegistries";
 pub const FLOODGATE_ENABLED: &str = "tuff.floodgate.enabled";
 pub const FLOODGATE_KEY_FILE: &str = "tuff.floodgate.keyFile";
 pub const ITEMS_CONSERVATION_CHECKS: &str = "tuff.items.conservationChecks";
@@ -637,6 +639,16 @@ fn core_keys() -> Vec<Key> {
             REFUSE_DUPLICATE_LOGIN,
             Value::Bool(false),
             "Refuse a login whose player is already online instead of kicking the online player",
+        ),
+        Key::new(
+            KEEP_CLIENT_REGISTRIES,
+            Value::Bool(true),
+            "When a client's KnownPacks response lacks this server's core pack (for example an older client through ViaBackwards), send no registry or tag data so the client keeps its own built-in registries; custom registry entries and tags are not sent to such a client",
+        ),
+        Key::new(
+            FORCE_KEEP_CLIENT_REGISTRIES,
+            Value::Bool(false),
+            "Send no registry or tag data to every client, even one that reports this server's core pack; for testing the older-client fallback, at the cost of custom registry entries and tags",
         ),
         Key::new(
             FLOODGATE_ENABLED,

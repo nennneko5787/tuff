@@ -1164,17 +1164,51 @@ async fn synchronize(
     };
     conn.send(&KnownPacks(std::slice::from_ref(&core))).await?;
 
+    let mut known_packs = Vec::new();
     loop {
         match next_configuration_packet(conn).await? {
-            configuration::Serverbound::KnownPacks(_packs) => {
-                // The known-packs exchange is only an optimization: a client
-                // that does not have the core pack (an older client through a
-                // proxy such as Via, for example) is simply sent the full
-                // registry data below, so there is no reason to disconnect.
+            configuration::Serverbound::KnownPacks(packs) => {
+                known_packs = packs;
                 break;
             }
             other => client.absorb(other),
         }
+    }
+    let has_core = client_has_core_pack(&known_packs, &core);
+    let (keep_own, force) = {
+        let config = context.world.config();
+        (
+            config
+                .get_bool(crate::config::KEEP_CLIENT_REGISTRIES)
+                .unwrap_or(true),
+            config
+                .get_bool(crate::config::FORCE_KEEP_CLIENT_REGISTRIES)
+                .unwrap_or(false),
+        )
+    };
+    if force || (keep_own && !has_core) {
+        if force {
+            log::warn!(
+                "keeping every client's own registries and tags: {} is on",
+                crate::config::FORCE_KEEP_CLIENT_REGISTRIES
+            );
+        } else {
+            log::warn!(
+                "client does not carry the {} core pack (it reported: {}); \
+                 keeping its own registries and tags",
+                core.version,
+                known_packs_summary(&known_packs)
+            );
+        }
+        return send_server_links(context, conn).await;
+    }
+    if !has_core {
+        log::warn!(
+            "client does not carry the {} core pack (it reported: {}); \
+             registry entries sent by reference may not load",
+            core.version,
+            known_packs_summary(&known_packs)
+        );
     }
 
     let custom = context.world.custom_dimensions();
@@ -1201,6 +1235,23 @@ async fn synchronize(
     }
     conn.send(&UpdateTags(context.world.tags_packet())).await?;
     send_server_links(context, conn).await
+}
+
+/// Whether the client's known-packs answer includes this server's core pack.
+fn client_has_core_pack(packs: &[KnownPack], core: &KnownPack) -> bool {
+    packs.iter().any(|pack| pack == core)
+}
+
+/// A compact list of the packs a client says it has, for the log.
+fn known_packs_summary(packs: &[KnownPack]) -> String {
+    if packs.is_empty() {
+        return "none".to_owned();
+    }
+    packs
+        .iter()
+        .map(|pack| format!("{}:{} {}", pack.namespace, pack.id, pack.version))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 async fn finish_configuration(conn: &mut Connection, client: &mut ClientDetails) -> Result<()> {
@@ -1561,5 +1612,29 @@ mod offline_name_tests {
         assert!(!valid_offline_name("abcdefghijklmnopq"));
         assert!(!valid_offline_name(""));
         assert!(!valid_offline_name("a b"));
+    }
+}
+
+#[cfg(test)]
+mod known_pack_tests {
+    use super::client_has_core_pack;
+    use crate::protocol::configuration::KnownPack;
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_client_core_pack_must_match_namespace_id_and_version() {
+        let core = KnownPack {
+            namespace: "minecraft".into(),
+            id: "core".into(),
+            version: "26.3".into(),
+        };
+        assert!(client_has_core_pack(std::slice::from_ref(&core), &core));
+
+        let older = KnownPack {
+            version: "1.21.11".into(),
+            ..core.clone()
+        };
+        assert!(!client_has_core_pack(std::slice::from_ref(&older), &core));
+        assert!(!client_has_core_pack(&[], &core));
     }
 }

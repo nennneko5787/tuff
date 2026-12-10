@@ -12,6 +12,7 @@
 //! both until the hold is released.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,8 @@ pub enum IoOp {
         pois: EntityWrite,
         /// The world save the write belongs to.
         ticket: Option<tuff_storage::journal::EpochTicket>,
+        /// False when any part of the chunk could not be encoded.
+        encoded_ok: bool,
     },
     /// Deletes the chunk with its entity and point of interest records.
     Remove(ChunkPos),
@@ -79,12 +82,30 @@ pub enum IoResult {
         entities: Result<Option<Blob>, String>,
         pois: Result<Option<Blob>, String>,
     },
-    Written(ChunkPos),
+    Written {
+        pos: ChunkPos,
+        ok: bool,
+    },
     /// The delete of a chunk is done; `ok` is false when storage failed.
     Removed {
         pos: ChunkPos,
         ok: bool,
     },
+}
+
+/// Reads are tried more than once: a transient I/O error must not make a
+/// chunk look unreadable and be regenerated in its place.
+fn read_retrying<T>(
+    mut read: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    let mut last = None;
+    for _ in 0..3 {
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| io::Error::other("chunk read failed")))
 }
 
 /// Where a hold on saving is.
@@ -1046,7 +1067,7 @@ fn voided(op: IoOp) -> IoResult {
             if let Some(ticket) = ticket {
                 ticket.landed();
             }
-            IoResult::Written(pos)
+            IoResult::Written { pos, ok: true }
         }
         IoOp::Remove(pos) => IoResult::Removed { pos, ok: true },
     }
@@ -1089,7 +1110,7 @@ fn run_io(
                             },
                             IoOp::Write { pos, .. } => {
                                 log::error!("failed to save chunk {pos:?}: {message}");
-                                IoResult::Written(pos)
+                                IoResult::Written { pos, ok: false }
                             }
                             IoOp::Remove(pos) => {
                                 log::error!("failed to delete chunk {pos:?}: {message}");
@@ -1111,6 +1132,7 @@ fn run_io(
                 entities,
                 pois,
                 ticket,
+                ..
             } => Some(tuff_storage::backend::PreparedWrite {
                 pos: *pos,
                 epoch: ticket.as_ref().map(|ticket| ticket.epoch()),
@@ -1130,9 +1152,10 @@ fn run_io(
         let result = match op {
             IoOp::Read(pos) => {
                 let _span = tuff_timings::span!("chunk_io.read");
-                let blocks = store.read_chunk(pos).map_err(|e| e.to_string());
-                let entities = store.read_entities(pos).map_err(|e| e.to_string());
-                let pois = store.read_pois(pos).map_err(|e| e.to_string());
+                let blocks = read_retrying(|| store.read_chunk(pos)).map_err(|e| e.to_string());
+                let entities =
+                    read_retrying(|| store.read_entities(pos)).map_err(|e| e.to_string());
+                let pois = read_retrying(|| store.read_pois(pos)).map_err(|e| e.to_string());
                 counts.reads += 1;
                 counts.failures += u64::from(blocks.is_err() || entities.is_err() || pois.is_err());
                 for blob in [&blocks, &entities, &pois].into_iter().flatten().flatten() {
@@ -1147,7 +1170,7 @@ fn run_io(
             }
             IoOp::ReadBlocks(pos) => {
                 let _span = tuff_timings::span!("chunk_io.read");
-                let blocks = store.read_chunk(pos).map_err(|e| e.to_string());
+                let blocks = read_retrying(|| store.read_chunk(pos)).map_err(|e| e.to_string());
                 counts.reads += 1;
                 counts.failures += u64::from(blocks.is_err());
                 if let Ok(Some(blob)) = &blocks {
@@ -1166,6 +1189,7 @@ fn run_io(
                 entities,
                 pois,
                 ticket,
+                encoded_ok,
             } => {
                 let _span = tuff_timings::span!("chunk_io.write");
                 let scope = |write: &mut dyn FnMut()| match &ticket {
@@ -1182,6 +1206,7 @@ fn run_io(
                 let mut chunk_result = Ok(());
                 let mut entity_result = Ok(());
                 let mut poi_result = Ok(());
+                let mut ok = encoded_ok;
                 scope(&mut || {
                     if let Some(blob) = &blocks {
                         chunk_result = store.write_chunk(pos, blob);
@@ -1201,21 +1226,27 @@ fn run_io(
                     wrote = true;
                     if let Err(err) = chunk_result {
                         counts.failures += 1;
+                        ok = false;
                         log::error!("failed to save chunk {pos:?}: {err}");
                     }
                 }
                 wrote |= !matches!(entities, EntityWrite::Keep);
                 if let Err(err) = entity_result {
                     counts.failures += 1;
+                    ok = false;
                     log::error!("failed to save entities {pos:?}: {err}");
                 }
                 wrote |= !matches!(pois, EntityWrite::Keep);
                 if let Err(err) = poi_result {
                     counts.failures += 1;
+                    ok = false;
                     log::error!("failed to save points of interest {pos:?}: {err}");
                 }
+                if !ok && let Some(ticket) = &ticket {
+                    ticket.fail();
+                }
                 landing.extend(ticket);
-                IoResult::Written(pos)
+                IoResult::Written { pos, ok }
             }
             IoOp::Remove(pos) => {
                 let _span = tuff_timings::span!("chunk_io.write");

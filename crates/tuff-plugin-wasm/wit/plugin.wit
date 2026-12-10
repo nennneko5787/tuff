@@ -398,6 +398,8 @@ interface types {
     flags event-kinds {
         join,
         leave,
+        /// A chat message, before it is sent. A listener may cancel it with
+        /// `cancel-event`.
         chat,
         block-break,
         block-place,
@@ -454,6 +456,9 @@ interface types {
         fake-hurt,
         /// A player fell asleep in a bed.
         bed-sleep,
+        /// A command before it runs. A listener may cancel it with
+        /// `cancel-event`.
+        command,
     }
 
     enum direction {
@@ -486,8 +491,11 @@ interface types {
         dimension: string,
     }
 
-    /// A click a filter matched and the server cancelled; `state` is the
-    /// block as the client sees it, empty if it was not loaded.
+    /// A click a player is making: starting to break a block, or using the
+    /// held item on one. `state` is the block as the client sees it, empty
+    /// if it was not loaded. A listener may cancel the action with
+    /// `cancel-event`; a matching `click-filter` cancels it without guest
+    /// code.
     record click {
         player: player,
         pos: block-pos,
@@ -547,8 +555,10 @@ interface types {
         dimension: string,
     }
 
-    /// Something that happened, after the fact: no event can cancel what
-    /// it reports.
+    /// An event. Most are reports after the fact and cannot be cancelled;
+    /// `left-click`, `right-click`, `chat` and `command` happen before the
+    /// server acts, and a listener may call `cancel-event` while handling
+    /// one.
     variant event {
         join(player),
         leave(player),
@@ -600,6 +610,10 @@ interface types {
         fake-hurt(fake-damage),
         /// A player fell asleep in a bed.
         bed-sleep(bed-sleep),
+        /// A command line (without its slash) a player ran, before it
+        /// runs. `message` is the whole line, arguments included. A
+        /// listener may cancel it with `cancel-event`.
+        command(chat-message),
     }
 
     variant register-error {
@@ -1618,6 +1632,12 @@ interface host {
     /// Refuses the login a `login` event reports, with `reason` shown to
     /// the player. Only valid while handling that event.
     refuse-login: func(reason: string) -> result<_, host-error>;
+
+    /// Cancels the action a cancelable event reports: a block break or use
+    /// of the held item (`left-click`/`right-click`), or a chat message or
+    /// command (`chat`/`command`). Only valid while handling that event. An
+    /// action is cancelled when any listener asks.
+    cancel-event: func() -> result<_, host-error>;
 
     /// Messages the player the current call acts for.
     @since(version = 0.1.0)

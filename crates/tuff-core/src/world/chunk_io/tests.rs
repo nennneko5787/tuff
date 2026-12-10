@@ -10,6 +10,7 @@ fn write(pos: ChunkPos, blob: &[u8]) -> IoOp {
         entities: EntityWrite::Keep,
         pois: EntityWrite::Keep,
         ticket: None,
+        encoded_ok: true,
     }
 }
 
@@ -114,6 +115,7 @@ async fn blocks_only_read_skips_entities_and_pois() {
         entities: EntityWrite::Write(b"e".to_vec()),
         pois: EntityWrite::Write(b"p".to_vec()),
         ticket: None,
+        encoded_ok: true,
     };
     io.submit(DIMENSION, vec![op]).await.unwrap();
     let full = io.submit(DIMENSION, vec![IoOp::Read(pos)]).await.unwrap();
@@ -265,6 +267,7 @@ async fn a_remove_deletes_the_chunk_and_its_records_and_waits_out_a_hold() {
         entities: EntityWrite::Write(b"pig".to_vec()),
         pois: EntityWrite::Write(b"bed".to_vec()),
         ticket: None,
+        encoded_ok: true,
     };
     io.submit(DIMENSION, vec![full]).await.unwrap();
     let id = io

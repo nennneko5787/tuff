@@ -71,8 +71,11 @@
 --- The context passed to `tuff.on` handlers. Fields vary by event.
 ---@field name string|nil
 ---@field message string|nil
+---@field command string|nil
 ---@field player Player|nil
 ---@field state string|nil
+---@field face string|nil
+---@field cancel fun(self: EventContext)|nil
 ---@field location Location|nil
 ---@field sneaking string|nil
 ---@field damage_type string|nil

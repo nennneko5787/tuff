@@ -42,6 +42,12 @@ impl NbtBlobCodec {
         NamedTag::new("", root)
             .write(&mut bytes)
             .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_CHUNK_NBT_BYTES {
+            return Err(format!(
+                "chunk NBT is {} bytes, over the {MAX_CHUNK_NBT_BYTES} byte read limit",
+                bytes.len()
+            ));
+        }
         let raw = match self.compression {
             Some(ChunkCompression::Zlib) => RawChunk::compress(bytes).map_err(|e| e.to_string())?,
             Some(ChunkCompression::Gzip) => RawChunk {
@@ -59,6 +65,13 @@ impl NbtBlobCodec {
                 data: bytes,
             },
         };
+        if raw.data.len() as u64 > crate::region_file::MAX_EXTERNAL_BYTES {
+            return Err(format!(
+                "compressed chunk is {} bytes, over the {} byte external read limit",
+                raw.data.len(),
+                crate::region_file::MAX_EXTERNAL_BYTES
+            ));
+        }
         Ok(raw.into_blob())
     }
 }

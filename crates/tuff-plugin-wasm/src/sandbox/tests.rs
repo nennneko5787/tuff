@@ -1166,6 +1166,57 @@ fn a_login_listener_refuses_only_while_deciding_a_login() {
 
 #[tuff_core::watchdog]
 #[test]
+fn listeners_cancel_only_while_deciding_a_cancelable_event() {
+    let mut data = Data::new();
+    let kinds = EventKinds::LEFT_CLICK | EventKinds::CHAT | EventKinds::COMMAND | EventKinds::JOIN;
+    let subscribe = data.call("subscribe", &[kinds.to_value()]);
+    let cancel = data.call("cancel-event", &[]);
+    let body = format!(
+        "(func {register} {subscribe} {ok}) (func {event} {cancel}) {data}",
+        register = export("register"),
+        ok = ok_unit(),
+        event = export("on-event"),
+        data = data.wat(),
+    );
+    let mut sandbox = sandbox(&body);
+    assert_eq!(sandbox.register().unwrap().events, kinds);
+    let click = Event::LeftClick(wit::Click {
+        player: steve().to_wit(),
+        pos: wit::BlockPos { x: 1, y: 64, z: 2 },
+        dimension: "minecraft:overworld".into(),
+        face: wit::Direction::Up,
+        state: "minecraft:stone".into(),
+    });
+    assert!(
+        sandbox
+            .event(&click, Some(steve()))
+            .unwrap()
+            .event_cancelled
+    );
+    let chat = Event::Chat(wit::ChatMessage {
+        player: steve().to_wit(),
+        message: "hello".into(),
+    });
+    assert!(sandbox.event(&chat, Some(steve())).unwrap().event_cancelled);
+    let command = Event::Command(wit::ChatMessage {
+        player: steve().to_wit(),
+        message: "time set day".into(),
+    });
+    assert!(
+        sandbox
+            .event(&command, Some(steve()))
+            .unwrap()
+            .event_cancelled
+    );
+    let join = Event::Join(steve().to_wit());
+    assert!(
+        !sandbox.event(&join, Some(steve())).unwrap().event_cancelled,
+        "a non-cancelable event must not accept the cancel request"
+    );
+}
+
+#[tuff_core::watchdog]
+#[test]
 fn advancement_ops_stay_in_granted_content_namespaces() {
     use crate::caps::{Grants, Policy, Request};
     let policy = |grants: &str| {

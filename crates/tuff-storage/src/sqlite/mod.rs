@@ -543,6 +543,12 @@ impl Documents for SqliteBackend {
         let data = NamedTag::new("", root)
             .to_bytes(Compression::None)
             .map_err(io::Error::other)?;
+        if data.len() > MAX_FILE_NBT_BYTES {
+            return Err(io::Error::other(format!(
+                "{document:?} is {} bytes, over the {MAX_FILE_NBT_BYTES} byte read limit",
+                data.len()
+            )));
+        }
         self.db.run(move |conn| {
             conn.prepare_cached(
                 "INSERT INTO documents(kind, key, data) VALUES (?1, ?2, ?3) \

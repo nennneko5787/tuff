@@ -24,7 +24,7 @@ const MAX_INLINE_SECTORS: usize = 255;
 const EXTERNAL_FLAG: u8 = 0x80;
 /// Largest external `.mcc` file read back. Vanilla has no limit; this keeps
 /// a hostile file from exhausting memory.
-const MAX_EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_EXTERNAL_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RegionError {
@@ -144,8 +144,65 @@ fn now_seconds() -> u32 {
         .map_or(0, |d| d.as_secs() as u32)
 }
 
+const HEADER_BYTES: usize = SECTOR_BYTES * HEADER_SECTORS;
+const HEADER_INTENT_MAGIC: &[u8; 8] = b"TUFFHDR1";
+const HEADER_INTENT_PREFIX: usize = 24;
+
+fn header_intent_path(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".hdr.tmp");
+    path.with_file_name(name)
+}
+
+fn header_checksum(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash
+}
+
+/// The last header a write was about to install, if it is complete. A file
+/// left behind means the main header write did not finish.
+fn read_header_intent(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if data.len() != HEADER_INTENT_PREFIX + HEADER_BYTES
+        || &data[..HEADER_INTENT_MAGIC.len()] != HEADER_INTENT_MAGIC
+    {
+        return Ok(None);
+    }
+    let checksum = u64::from_be_bytes(data[8..16].try_into().unwrap());
+    let length = u64::from_be_bytes(data[16..24].try_into().unwrap());
+    if length != HEADER_BYTES as u64 {
+        return Ok(None);
+    }
+    let header = &data[HEADER_INTENT_PREFIX..];
+    if header_checksum(header) != checksum {
+        return Ok(None);
+    }
+    Ok(Some(header.to_vec()))
+}
+
+fn write_header_intent(path: &Path, header: &[u8]) -> io::Result<()> {
+    let mut data = Vec::with_capacity(HEADER_INTENT_PREFIX + header.len());
+    data.extend_from_slice(HEADER_INTENT_MAGIC);
+    data.extend_from_slice(&header_checksum(header).to_be_bytes());
+    data.extend_from_slice(&(header.len() as u64).to_be_bytes());
+    data.extend_from_slice(header);
+    fs::write(path, data)
+}
+
 pub struct RegionFile {
     dir: PathBuf,
+    path: PathBuf,
     file: File,
     offsets: Box<[u32; ENTRIES]>,
     timestamps: Box<[u32; ENTRIES]>,
@@ -171,10 +228,10 @@ impl RegionFile {
             Err(err) if err.kind() == io::ErrorKind::NotFound && !create => return Ok(None),
             Err(err) => return Err(err),
         };
-        Self::from_file(dir.to_path_buf(), file).map(Some)
+        Self::from_file(dir.to_path_buf(), path, file).map(Some)
     }
 
-    fn from_file(dir: PathBuf, mut file: File) -> io::Result<Self> {
+    fn from_file(dir: PathBuf, path: PathBuf, mut file: File) -> io::Result<Self> {
         let size = file.metadata()?.len();
         let mut header = vec![0u8; SECTOR_BYTES * HEADER_SECTORS];
         let mut read = 0;
@@ -184,8 +241,25 @@ impl RegionFile {
                 n => read += n,
             }
         }
+        let intent_path = header_intent_path(&path);
+        match read_header_intent(&intent_path)? {
+            Some(intent) => {
+                // A header write did not finish. The intent holds the header
+                // it was about to install; make it the main header first.
+                file.seek(SeekFrom::Start(0))?;
+                file.write_all(&intent)?;
+                file.sync_data()?;
+                header = intent;
+                let _ = fs::remove_file(&intent_path);
+            }
+            None => {
+                // A partial intent is useless; the old main header is intact.
+                let _ = fs::remove_file(&intent_path);
+            }
+        }
         let mut region = Self {
             dir,
+            path,
             file,
             offsets: Box::new([0; ENTRIES]),
             timestamps: Box::new([0; ENTRIES]),
@@ -370,8 +444,14 @@ impl RegionFile {
         for word in self.offsets.iter().chain(self.timestamps.iter()) {
             header.extend_from_slice(&word.to_be_bytes());
         }
+        let intent = header_intent_path(&self.path);
+        write_header_intent(&intent, &header)?;
         self.file.seek(SeekFrom::Start(0))?;
-        self.file.write_all(&header)
+        self.file.write_all(&header)?;
+        // The main header is complete; the intent is no longer needed. If
+        // removing it fails, the next open applies the same header again.
+        let _ = fs::remove_file(intent);
+        Ok(())
     }
 
     pub fn sync(&mut self) -> io::Result<()> {
@@ -533,5 +613,40 @@ mod tests {
             ..bomb
         };
         assert!(truncated.decompress(1 << 21).is_err());
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn an_unfinished_header_write_is_recovered_from_the_intent() {
+        use std::io::{Seek, Write};
+
+        let dir = TestDir::new();
+        let pos = ChunkPos::new(0, 0);
+        let chunk = RawChunk {
+            compression: ChunkCompression::None,
+            data: b"chunk".to_vec(),
+        };
+        let mut region = RegionFile::open(dir.path(), 0, 0, true).unwrap().unwrap();
+        region.write(pos, &chunk).unwrap();
+        let path = dir.path().join("r.0.0.mca");
+        let mut header = Vec::new();
+        for word in region.offsets.iter().chain(region.timestamps.iter()) {
+            header.extend_from_slice(&word.to_be_bytes());
+        }
+        write_header_intent(&header_intent_path(&path), &header).unwrap();
+        drop(region);
+
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.write_all(&[0u8; SECTOR_BYTES]).unwrap();
+        file.flush().unwrap();
+        drop(file);
+
+        let mut region = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap(), chunk);
+        assert!(!header_intent_path(&path).exists());
     }
 }

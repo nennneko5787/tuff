@@ -169,6 +169,8 @@ enum JobResult {
         entities: EntityWrite,
         pois: EntityWrite,
         ticket: Option<tuff_storage::journal::EpochTicket>,
+        /// False when any part of the chunk could not be encoded.
+        encoded_ok: bool,
     },
 }
 

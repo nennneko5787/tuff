@@ -188,6 +188,11 @@ enum Request {
         address: String,
         reply: std::sync::mpsc::SyncSender<Option<String>>,
     },
+    Decide {
+        event: Event,
+        player: Option<Player>,
+        reply: oneshot::Sender<bool>,
+    },
     Sync {
         reply: oneshot::Sender<()>,
     },
@@ -467,6 +472,35 @@ impl WasmHost {
             return unanswered;
         }
         answer.recv_timeout(timeout).unwrap_or(unanswered)
+    }
+
+    /// Asks plugins listening for a cancelable action whether to cancel it,
+    /// waiting at most `timeout`. `None` means no plugin decided (allow).
+    pub async fn decide_event(
+        &self,
+        event: Event,
+        player: Option<Player>,
+        timeout: std::time::Duration,
+    ) -> Option<bool> {
+        if !self.listens(sandbox::kind_of(&event)) {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .try_send(Request::Decide {
+                event,
+                player,
+                reply,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        tokio::time::timeout(timeout, answer)
+            .await
+            .ok()
+            .and_then(Result::ok)
     }
 
     /// Player `player` left: plugins listening hear it, and every plugin
@@ -848,6 +882,14 @@ impl Actor {
             } => {
                 let refusal = self.login(player, address).await;
                 let _ = reply.send(refusal);
+            }
+            Request::Decide {
+                event,
+                player,
+                reply,
+            } => {
+                let cancelled = self.decide_event(event, player).await;
+                let _ = reply.send(cancelled);
             }
             Request::Sync { reply } => {
                 self.fire_due().await;

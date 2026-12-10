@@ -113,6 +113,9 @@ pub mod ev {
 
     /// `bed-sleep` events, carrying a [`crate::types::BedSleep`].
     pub struct BedSleep;
+
+    /// `command` events, carrying a [`crate::types::ChatMessage`].
+    pub struct Command;
 }
 
 impl Case for ev::Join {
@@ -535,6 +538,18 @@ impl Case for ev::BedSleep {
     }
 }
 
+impl Case for ev::Command {
+    const KIND: EventKinds = EventKinds::COMMAND;
+    type Payload = types::ChatMessage;
+
+    fn get(event: &Event) -> Option<&types::ChatMessage> {
+        match event {
+            Event::Command(payload) => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 /// The kind flag of `event`.
 pub fn kind(event: &Event) -> EventKinds {
     match event {
@@ -573,6 +588,7 @@ pub fn kind(event: &Event) -> EventKinds {
         Event::Payload(_) => EventKinds::PAYLOAD,
         Event::FakeHurt(_) => EventKinds::FAKE_HURT,
         Event::BedSleep(_) => EventKinds::BED_SLEEP,
+        Event::Command(_) => EventKinds::COMMAND,
     }
 }
 

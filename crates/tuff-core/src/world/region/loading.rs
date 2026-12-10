@@ -307,9 +307,17 @@ impl RegionActor {
                             entities,
                             pois,
                         } => self.prepare(pos, blocks, entities, pois),
-                        IoResult::Written(pos) => {
+                        IoResult::Written { pos, ok } => {
                             if let Some(column) = self.columns.get_mut(&pos) {
                                 column.saving -= 1;
+                                if !ok {
+                                    // A failed write is not a saved chunk: keep it
+                                    // dirty so the next save tries again, and let the
+                                    // failed journal epoch stop later commits.
+                                    column.blocks_dirty = true;
+                                    column.entities_dirty = true;
+                                    column.pois_dirty = true;
+                                }
                             }
                         }
                         IoResult::Removed { pos, ok } => self.pregen_removed(pos, ok),
@@ -337,12 +345,14 @@ impl RegionActor {
                 entities,
                 pois,
                 ticket,
+                encoded_ok,
             } => self.chunk_io.io_queue.push(IoOp::Write {
                 pos,
                 blocks,
                 entities,
                 pois,
                 ticket,
+                encoded_ok,
             }),
         }
     }
@@ -476,6 +486,7 @@ impl RegionActor {
                             entities: blob.map_or(EntityWrite::Clear, EntityWrite::Write),
                             pois: EntityWrite::Keep,
                             ticket,
+                            encoded_ok: true,
                         });
                         None
                     }
@@ -1069,7 +1080,9 @@ impl RegionActor {
         let codec = self.shared.backend.chunk_codec();
         let biomes = self.shared.dimensions.biomes().clone();
         self.spawn_job(Stage::Save, pos, move || {
+            let encoded_ok = std::sync::atomic::AtomicBool::new(true);
             let lost = |what: &str, err: &dyn std::fmt::Display| {
+                encoded_ok.store(false, std::sync::atomic::Ordering::Relaxed);
                 log::error!("failed to serialize {what} {pos:?}: {err}");
                 if let Some(ticket) = &ticket {
                     ticket.fail();
@@ -1109,6 +1122,7 @@ impl RegionActor {
                 entities,
                 pois,
                 ticket,
+                encoded_ok: encoded_ok.load(std::sync::atomic::Ordering::Relaxed),
             }
         });
     }

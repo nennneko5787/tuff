@@ -3,7 +3,7 @@
 use crate::config::{ConfigStore, Key, Value};
 use tuff_nbt::Compound;
 
-const DEFAULTS: [(&str, &str, i64); 4] = [
+const DEFAULTS: [(&str, &str, i64); 5] = [
     ("minecraft:item", "tuff.world.entityCaps.item", 1024),
     (
         "minecraft:experience_orb",
@@ -12,6 +12,11 @@ const DEFAULTS: [(&str, &str, i64); 4] = [
     ),
     ("minecraft:arrow", "tuff.world.entityCaps.arrow", 256),
     ("minecraft:snowball", "tuff.world.entityCaps.snowball", 128),
+    (
+        "minecraft:ender_dragon",
+        "tuff.world.entityCaps.ender_dragon",
+        32,
+    ),
 ];
 
 pub fn config_keys() -> Vec<Key> {
@@ -135,10 +140,11 @@ mod entity_caps_tests {
     #[test]
     fn entity_caps_keys_are_declared_with_defaults() {
         let keys = config_keys();
-        assert_eq!(keys.len(), 4);
+        assert_eq!(keys.len(), 5);
         let caps = EntityCaps::from_config(&ConfigStore::new());
         assert_eq!(caps.limit("minecraft:item"), Some(1024));
         assert_eq!(caps.limit("minecraft:snowball"), Some(128));
+        assert_eq!(caps.limit("minecraft:ender_dragon"), Some(32));
         assert_eq!(caps.limit("minecraft:pig"), None);
     }
 }

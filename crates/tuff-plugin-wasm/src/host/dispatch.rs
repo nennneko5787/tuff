@@ -106,6 +106,37 @@ impl Actor {
         refusal
     }
 
+    /// Asks every plugin listening for this event whether to cancel the
+    /// action it reports. Any plugin may cancel; a fault unloads it.
+    pub(super) async fn decide_event(&mut self, event: Event, player: Option<Player>) -> bool {
+        let kind = sandbox::kind_of(&event);
+        let listeners: Vec<String> = self
+            .plugins
+            .values()
+            .filter(|plugin| plugin.registration.events.intersects(kind))
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect();
+        let event = Arc::new(event);
+        for id in listeners {
+            let (who, event) = (player.clone(), event.clone());
+            match self
+                .call(&id, move |sandbox| sandbox.event(&event, who))
+                .await
+            {
+                Some(Ok(effects)) => {
+                    let cancelled = effects.event_cancelled;
+                    self.apply(&id, effects).await;
+                    if cancelled {
+                        return true;
+                    }
+                }
+                Some(Err(fault)) => self.fail(&id, "a cancelable event", &fault).await,
+                None => {}
+            }
+        }
+        false
+    }
+
     pub(super) fn detailed_event(
         &mut self,
         event: Event,

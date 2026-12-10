@@ -264,6 +264,14 @@ pub fn refuse_login(reason: &str) -> Result<(), crate::HostError> {
     host::refuse_login(reason).map_err(Into::into)
 }
 
+/// Cancels the action a cancelable event reports: a block break or use of
+/// the held item ([`Event::LeftClick`] / [`Event::RightClick`]), a chat
+/// message ([`Event::Chat`]), or a command ([`Event::Command`]). Only while
+/// handling that event; any listener may cancel.
+pub fn cancel_event() -> Result<(), crate::HostError> {
+    host::cancel_event().map_err(Into::into)
+}
+
 impl Uuid {
     pub const fn from_u128(id: u128) -> Self {
         Self {

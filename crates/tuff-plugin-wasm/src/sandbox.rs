@@ -241,6 +241,8 @@ pub struct Effects {
     pub particles: Vec<crate::particles::ParticleSpawn>,
     /// The reason a plugin refused the login being decided.
     pub login_refusal: Option<String>,
+    /// A plugin cancelled the cancelable event being handled.
+    pub event_cancelled: bool,
     pub menus: Vec<crate::menus::MenuOp>,
     /// Block rule and team changes, in order.
     pub guard: Vec<crate::guard::Op>,
@@ -426,6 +428,7 @@ pub(crate) struct State {
     effects: Effects,
     caller: Option<Player>,
     deciding_login: bool,
+    deciding_event: bool,
     players: HashMap<u128, HashMap<String, Vec<u8>>>,
     env: Option<Env>,
     storage: Storage,
@@ -465,6 +468,7 @@ impl State {
             effects: Effects::default(),
             caller: None,
             deciding_login: false,
+            deciding_event: false,
             players: HashMap::new(),
             env: None,
             storage: Storage::default(),
@@ -1033,6 +1037,10 @@ impl Imports for State {
 
     fn host_refuse_login(&mut self, reason: &str) -> value::Result<Result<(), HostError>> {
         State::host_refuse_login(self, reason)
+    }
+
+    fn host_cancel_event(&mut self) -> value::Result<Result<(), HostError>> {
+        State::host_cancel_event(self)
     }
 
     fn host_reply(&mut self, message: &str) -> value::Result<Result<(), HostError>> {

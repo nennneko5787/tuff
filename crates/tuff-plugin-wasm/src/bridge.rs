@@ -51,6 +51,18 @@ pub(crate) fn player(session: &PlayerSession) -> Player {
     }
 }
 
+/// How long a plugin gets to answer whether to cancel an action.
+fn event_timeout(session: &PlayerSession) -> std::time::Duration {
+    std::time::Duration::from_millis(
+        session
+            .shared
+            .config
+            .get_int(crate::EVENT_TIMEOUT_KEY)
+            .unwrap_or(EVENT_TIMEOUT_MS)
+            .clamp(1, 10_000) as u64,
+    )
+}
+
 /// Clamps and caps a stack's enchantments for the plugin ABI.
 pub fn wit_enchantments(
     entries: &[(String, i32)],
@@ -100,7 +112,8 @@ fn items(session: &PlayerSession) -> Items {
     }
 }
 
-/// Runs commands plugins own and hands chat to plugins that listen.
+/// Runs commands plugins own and lets plugins decide about chat and
+/// commands before the server acts.
 pub struct Commands;
 
 impl PacketInterceptor for Commands {
@@ -131,6 +144,21 @@ impl PacketInterceptor for Commands {
                         Outcome::Replace(with) => rewritten = Some(with),
                     }
                     let line = rewritten.as_ref().unwrap_or(line);
+                    if host.listens(EventKinds::COMMAND) {
+                        let who = player(session);
+                        let command = ChatMessage {
+                            player: who.to_wit(),
+                            message: line.clone(),
+                        };
+                        let timeout = event_timeout(session);
+                        if host
+                            .decide_event(Event::Command(command), Some(who), timeout)
+                            .await
+                            == Some(true)
+                        {
+                            return Verdict::Cancel;
+                        }
+                    }
                     if !host.claims(line) {
                         return match rewritten {
                             Some(with) => {
@@ -168,7 +196,14 @@ impl PacketInterceptor for Commands {
                             player: who.to_wit(),
                             message: rewritten.clone().unwrap_or_else(|| message.clone()),
                         };
-                        host.event(Event::Chat(chat), Some(who));
+                        let timeout = event_timeout(session);
+                        if host
+                            .decide_event(Event::Chat(chat), Some(who), timeout)
+                            .await
+                            == Some(true)
+                        {
+                            return Verdict::Cancel;
+                        }
                     }
                     match rewritten {
                         Some(with) => Verdict::Correct(Box::new(Serverbound::Chat(with))),
@@ -460,6 +495,46 @@ impl PacketInterceptor for Clicks {
                 [Inventory::hotbar_slot(session.inventory.selected())]
             .as_ref()
             .map(tuff_item::item::ItemSnapshot::of);
+            let dimension_id = session.dimension;
+            let state = crate::world::read(shared.clone(), dimension_id, vec![position])
+                .await
+                .pop()
+                .flatten();
+            let who = player(session);
+            let dimension = session.shared.dimensions.get(session.dimension).key.clone();
+            let state_text = state.as_ref().map(ToString::to_string).unwrap_or_default();
+            let make_click = || Click {
+                player: who.to_wit(),
+                pos: BlockPos {
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                },
+                dimension: dimension.clone(),
+                face: direction(face),
+                state: state_text.clone(),
+            };
+            let timeout = event_timeout(session);
+            let decided = host
+                .decide_event(
+                    match kind {
+                        ClickKind::Left => Event::LeftClick(make_click()),
+                        ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
+                    },
+                    Some(who.clone()),
+                    timeout,
+                )
+                .await;
+            if decided == Some(true) {
+                if let Some(state) = state.as_ref() {
+                    session.send(&play::BlockUpdate {
+                        position,
+                        state: state.id(),
+                    });
+                }
+                session.send(&play::BlockChangedAck(sequence));
+                return Verdict::Cancel;
+            }
             let Some(held) = held else {
                 return Verdict::Allow;
             };
@@ -478,37 +553,25 @@ impl PacketInterceptor for Clicks {
             if blocks.is_empty() {
                 return Verdict::Allow;
             }
-            let dimension_id = session.dimension;
-            let state = crate::world::read(shared.clone(), dimension_id, vec![position])
-                .await
-                .pop()
-                .flatten();
             let matched = blocks.iter().any(|wanted| match wanted {
                 None => true,
                 Some(wanted) => state
+                    .as_ref()
                     .is_some_and(|state| crate::portal::same_block(state.block().name(), wanted)),
             });
             if !matched {
                 return Verdict::Allow;
             }
-            let who = player(session);
-            let click = Click {
-                player: who.to_wit(),
-                pos: BlockPos {
-                    x: position.x,
-                    y: position.y,
-                    z: position.z,
-                },
-                dimension: session.shared.dimensions.get(session.dimension).key.clone(),
-                face: direction(face),
-                state: state.map(|state| state.to_string()).unwrap_or_default(),
-            };
-            let event = match kind {
-                ClickKind::Left => Event::LeftClick(click),
-                ClickKind::Right | ClickKind::Air => Event::RightClick(click),
-            };
-            host.event(event, Some(who));
-            if let Some(state) = state {
+            if decided.is_none() {
+                host.event(
+                    match kind {
+                        ClickKind::Left => Event::LeftClick(make_click()),
+                        ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
+                    },
+                    Some(who.clone()),
+                );
+            }
+            if let Some(state) = state.as_ref() {
                 session.send(&play::BlockUpdate {
                     position,
                     state: state.id(),
@@ -521,6 +584,7 @@ impl PacketInterceptor for Clicks {
 }
 
 pub const LOGIN_TIMEOUT_MS: i64 = 2000;
+pub const EVENT_TIMEOUT_MS: i64 = 50;
 
 const UNANSWERED: &str = "Login could not be verified, try again later";
 

@@ -207,7 +207,8 @@ backend that emits a core module can target it.
 - Commands: up to 32 per plugin, each 1 to 32 of `a-z 0-9 - _`. The
   plugin receives the whole command line without the slash, can reply to
   the player who ran it, and returns the command's result.
-- Events: player join and leave and chat.
+- Events: player join and leave, chat before it is sent, and commands
+  before they run. A listener can cancel the cancelable ones.
 - Broadcasting a message to every player.
 - Timers: a callback with a plugin-chosen token after a delay of up to a
   day of server ticks (1,728,000), with at most 1024 pending per plugin.
@@ -234,6 +235,15 @@ backend that emits a core module can target it.
   65,536 changes.
 - Block events: a player broke or placed a block (payload: `x y z
   dimension state`). They arrive after the change and cannot cancel it.
+  Before the action, a `left-click` or `right-click` event reports the
+  clicked block; a listener may call `cancel-event` (or register a click
+  filter) to leave the block untouched.
+- Chat and commands: before a chat message is broadcast or a command runs,
+  a `chat` or `command` event reports it, and a listener may call
+  `cancel-event` to drop it. `command` carries the line without its slash.
+  Only player-issued chat and commands pass through this hook; console
+  commands do not. A listener gets `tuff.plugins.wasm.eventTimeoutMillis`
+  (default 50 ms) to decide; a timeout allows the action.
 - Items: a plugin holds items only in host-owned stashes (`stash-new`,
   `stash-mint`, `stash-split`, `stash-merge`, `stash-burn`) and moves them
   with `give-stash` and `take-into-stash`, so it can make, move and use up
@@ -266,5 +276,6 @@ whenever a plugin loads, unloads or reloads, so their names tab-complete.
 Any player can run them; a plugin gates its commands by checking its own
 permission nodes.
 
-Per-player state is dropped when the player leaves, plugins cannot cancel
-block events, and HTTP routes are not finished.
+Per-player state is dropped when the player leaves, post-change block events
+cannot be cancelled (use the cancelable `left-click`/`right-click`, `chat` and
+`command` events for that), and HTTP routes are not finished.

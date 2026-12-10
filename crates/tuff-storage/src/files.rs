@@ -57,8 +57,18 @@ pub fn read_nbt_file(path: &Path) -> io::Result<Option<Compound>> {
 /// Writes `root` as a gzip-compressed, unnamed-root NBT file via
 /// [`safe_replace`].
 pub fn write_nbt_file(path: &Path, root: Compound) -> io::Result<()> {
-    let bytes = NamedTag::new("", root)
-        .to_bytes(Compression::Gzip)
+    let raw = NamedTag::new("", root)
+        .to_bytes(Compression::None)
+        .map_err(io::Error::other)?;
+    if raw.len() > MAX_FILE_NBT_BYTES {
+        return Err(io::Error::other(format!(
+            "{} is {} bytes, over the {MAX_FILE_NBT_BYTES} byte read limit",
+            path.display(),
+            raw.len()
+        )));
+    }
+    let bytes = Compression::Gzip
+        .compress(raw)
         .map_err(io::Error::other)?;
     safe_replace(path, &bytes)
 }

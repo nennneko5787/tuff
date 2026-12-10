@@ -244,6 +244,8 @@ pub enum Event {
     FakeHurt,
     /// A player fell asleep in a bed; the payload is `"x y z dimension"`.
     BedSleep,
+    /// A player ran a command; the payload is the line without its slash.
+    Command,
 }
 
 fn uuid_hex(uuid: wit::Uuid) -> String {
@@ -421,6 +423,7 @@ pub fn payload(event: wit::Event) -> (Event, String) {
                 format!("{} {} {} {}", p.x, p.y, p.z, b.dimension),
             )
         }
+        wit::Event::Command(c) => (Event::Command, c.message),
         wit::Event::Payload(m) => (
             Event::Payload,
             format!(

@@ -913,6 +913,8 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_JOIN (1 << 0)
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_LEAVE (1 << 1)
+// A chat message, before it is sent. A listener may cancel it with
+// `cancel-event`.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_CHAT (1 << 2)
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_BLOCK_BREAK (1 << 3)
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_BLOCK_PLACE (1 << 4)
@@ -969,6 +971,9 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_FAKE_HURT (1ULL << 33)
 // A player fell asleep in a bed.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_BED_SLEEP (1ULL << 34)
+// A command before it runs. A listener may cancel it with
+// `cancel-event`.
+#define TUFF_PLUGIN_TYPES_EVENT_KINDS_COMMAND (1ULL << 35)
 
 typedef uint8_t tuff_plugin_types_direction_t;
 
@@ -1000,8 +1005,11 @@ typedef struct tuff_plugin_types_bed_sleep_t {
   plugin_string_t   dimension;
 } tuff_plugin_types_bed_sleep_t;
 
-// A click a filter matched and the server cancelled; `state` is the
-// block as the client sees it, empty if it was not loaded.
+// A click a player is making: starting to break a block, or using the
+// held item on one. `state` is the block as the client sees it, empty
+// if it was not loaded. A listener may cancel the action with
+// `cancel-event`; a matching `click-filter` cancels it without guest
+// code.
 typedef struct tuff_plugin_types_click_t {
   tuff_plugin_types_player_t   player;
   tuff_plugin_types_block_pos_t   pos;
@@ -2116,8 +2124,10 @@ typedef struct tuff_plugin_types_explosion_t {
   double   radius;
 } tuff_plugin_types_explosion_t;
 
-// Something that happened, after the fact: no event can cancel what
-// it reports.
+// An event. Most are reports after the fact and cannot be cancelled;
+// `left-click`, `right-click`, `chat` and `command` happen before the
+// server acts, and a listener may call `cancel-event` while handling
+// one.
 typedef struct tuff_plugin_types_event_t {
   uint8_t tag;
   union {
@@ -2156,6 +2166,7 @@ typedef struct tuff_plugin_types_event_t {
     tuff_plugin_types_payload_message_t     payload;
     tuff_plugin_types_fake_damage_t     fake_hurt;
     tuff_plugin_types_bed_sleep_t     bed_sleep;
+    tuff_plugin_types_chat_message_t     command;
   } val;
 } tuff_plugin_types_event_t;
 
@@ -2209,6 +2220,10 @@ typedef struct tuff_plugin_types_event_t {
 #define TUFF_PLUGIN_TYPES_EVENT_FAKE_HURT 33
 // A player fell asleep in a bed.
 #define TUFF_PLUGIN_TYPES_EVENT_BED_SLEEP 34
+// A command line (without its slash) a player ran, before it
+// runs. `message` is the whole line, arguments included. A
+// listener may cancel it with `cancel-event`.
+#define TUFF_PLUGIN_TYPES_EVENT_COMMAND 35
 
 // A box in which the server stops changes that no player makes.
 // Each flag says whether that kind of change is allowed.
@@ -2407,6 +2422,22 @@ typedef struct {
 } tuff_plugin_host_result_string_string_t;
 
 typedef struct {
+  bool is_err;
+  union {
+    plugin_option_string_t ok;
+    tuff_plugin_host_world_error_t err;
+  } val;
+} tuff_plugin_host_result_option_string_world_error_t;
+
+typedef struct {
+  bool is_err;
+  union {
+    plugin_list_string_t ok;
+    tuff_plugin_host_world_error_t err;
+  } val;
+} tuff_plugin_host_result_list_string_world_error_t;
+
+typedef struct {
   uint64_t *ptr;
   size_t len;
 } plugin_list_u64_t;
@@ -2536,14 +2567,6 @@ typedef struct {
     tuff_plugin_host_world_error_t err;
   } val;
 } tuff_plugin_host_result_uuid_world_error_t;
-
-typedef struct {
-  bool is_err;
-  union {
-    plugin_option_string_t ok;
-    tuff_plugin_host_world_error_t err;
-  } val;
-} tuff_plugin_host_result_option_string_world_error_t;
 
 typedef struct {
   tuff_plugin_host_entity_glide_t *ptr;
@@ -2743,6 +2766,8 @@ typedef tuff_plugin_capability_types_denied_t tuff_plugin_files_denied_t;
 
 typedef tuff_plugin_capability_types_write_mode_t tuff_plugin_files_write_mode_t;
 
+typedef tuff_plugin_capability_types_file_entry_t tuff_plugin_files_file_entry_t;
+
 typedef struct {
   bool is_err;
   union {
@@ -2750,6 +2775,27 @@ typedef struct {
     tuff_plugin_files_denied_t err;
   } val;
 } tuff_plugin_files_result_handle_denied_t;
+
+typedef struct {
+  bool is_err;
+  union {
+    plugin_list_u8_t ok;
+    tuff_plugin_files_denied_t err;
+  } val;
+} tuff_plugin_files_result_list_u8_denied_t;
+
+typedef struct {
+  tuff_plugin_files_file_entry_t *ptr;
+  size_t len;
+} tuff_plugin_files_list_file_entry_t;
+
+typedef struct {
+  bool is_err;
+  union {
+    tuff_plugin_files_list_file_entry_t ok;
+    tuff_plugin_files_denied_t err;
+  } val;
+} tuff_plugin_files_result_list_file_entry_denied_t;
 
 typedef struct {
   uint64_t f0;
@@ -2875,6 +2921,11 @@ extern bool tuff_plugin_host_panel_card_set(plugin_string_t *series, int64_t val
 // Refuses the login a `login` event reports, with `reason` shown to
 // the player. Only valid while handling that event.
 extern bool tuff_plugin_host_refuse_login(plugin_string_t *reason, tuff_plugin_host_host_error_t *err);
+// Cancels the action a cancelable event reports: a block break or use
+// of the held item (`left-click`/`right-click`), or a chat message or
+// command (`chat`/`command`). Only valid while handling that event. An
+// action is cancelled when any listener asks.
+extern bool tuff_plugin_host_cancel_event(tuff_plugin_host_host_error_t *err);
 // Messages the player the current call acts for.
 extern bool tuff_plugin_host_reply(plugin_string_t *message, tuff_plugin_host_host_error_t *err);
 extern bool tuff_plugin_host_broadcast(plugin_string_t *message, tuff_plugin_host_host_error_t *err);
@@ -2912,6 +2963,12 @@ extern bool tuff_plugin_host_sidebar_clear(tuff_plugin_host_host_error_t *err);
 // `team-remove` or unload.
 extern bool tuff_plugin_host_team_set(plugin_string_t *name, tuff_plugin_host_team_spec_t *team, tuff_plugin_host_host_error_t *err);
 extern bool tuff_plugin_host_team_remove(plugin_string_t *name, tuff_plugin_host_host_error_t *err);
+// The scoreboard team a player is on, or none when not on one.
+extern bool tuff_plugin_host_team_of(tuff_plugin_host_uuid_t *player, plugin_option_string_t *ret, tuff_plugin_host_world_error_t *err);
+// The player names on scoreboard team `name`; empty when it has none.
+extern bool tuff_plugin_host_team_members(plugin_string_t *name, plugin_list_string_t *ret, tuff_plugin_host_world_error_t *err);
+// Every scoreboard team name.
+extern bool tuff_plugin_host_teams_list(plugin_list_string_t *ret, tuff_plugin_host_world_error_t *err);
 // Declares that this plugin serves `interface` with these method keys
 // (register phase; at most 32 interfaces; several plugins may provide
 // one interface).
@@ -3275,6 +3332,10 @@ extern bool tuff_plugin_files_stat(plugin_string_t *path, tuff_plugin_files_hand
 extern bool tuff_plugin_files_remove(plugin_string_t *path, tuff_plugin_files_handle_t *ret, tuff_plugin_files_denied_t *err);
 extern bool tuff_plugin_files_rename(plugin_string_t *src, plugin_string_t *dst, tuff_plugin_files_handle_t *ret, tuff_plugin_files_denied_t *err);
 extern bool tuff_plugin_files_create_dir(plugin_string_t *path, tuff_plugin_files_handle_t *ret, tuff_plugin_files_denied_t *err);
+// Reads a file synchronously (register phase, before the executor runs).
+extern bool tuff_plugin_files_read_sync(plugin_string_t *path, uint64_t offset, uint32_t len, plugin_list_u8_t *ret, tuff_plugin_files_denied_t *err);
+// Lists a directory synchronously (register phase).
+extern bool tuff_plugin_files_list_dir_sync(plugin_string_t *path, tuff_plugin_files_list_file_entry_t *ret, tuff_plugin_files_denied_t *err);
 // Bytes used and the quota, from the host's running count.
 extern void tuff_plugin_files_usage(plugin_tuple2_u64_u64_t *ret);
 
@@ -3760,6 +3821,10 @@ void tuff_plugin_host_list_rich_span_free(tuff_plugin_host_list_rich_span_t *ptr
 
 void tuff_plugin_host_result_string_string_free(tuff_plugin_host_result_string_string_t *ptr);
 
+void tuff_plugin_host_result_option_string_world_error_free(tuff_plugin_host_result_option_string_world_error_t *ptr);
+
+void tuff_plugin_host_result_list_string_world_error_free(tuff_plugin_host_result_list_string_world_error_t *ptr);
+
 void plugin_list_u64_free(plugin_list_u64_t *ptr);
 
 void tuff_plugin_host_result_handle_call_error_free(tuff_plugin_host_result_handle_call_error_t *ptr);
@@ -3801,8 +3866,6 @@ void tuff_plugin_host_list_entity_free(tuff_plugin_host_list_entity_t *ptr);
 void tuff_plugin_host_result_list_entity_world_error_free(tuff_plugin_host_result_list_entity_world_error_t *ptr);
 
 void tuff_plugin_host_result_uuid_world_error_free(tuff_plugin_host_result_uuid_world_error_t *ptr);
-
-void tuff_plugin_host_result_option_string_world_error_free(tuff_plugin_host_result_option_string_world_error_t *ptr);
 
 void tuff_plugin_host_list_entity_glide_free(tuff_plugin_host_list_entity_glide_t *ptr);
 
@@ -3880,7 +3943,15 @@ void tuff_plugin_files_denied_free(tuff_plugin_files_denied_t *ptr);
 
 void tuff_plugin_files_write_mode_free(tuff_plugin_files_write_mode_t *ptr);
 
+void tuff_plugin_files_file_entry_free(tuff_plugin_files_file_entry_t *ptr);
+
 void tuff_plugin_files_result_handle_denied_free(tuff_plugin_files_result_handle_denied_t *ptr);
+
+void tuff_plugin_files_result_list_u8_denied_free(tuff_plugin_files_result_list_u8_denied_t *ptr);
+
+void tuff_plugin_files_list_file_entry_free(tuff_plugin_files_list_file_entry_t *ptr);
+
+void tuff_plugin_files_result_list_file_entry_denied_free(tuff_plugin_files_result_list_file_entry_denied_t *ptr);
 
 void tuff_plugin_background_denied_free(tuff_plugin_background_denied_t *ptr);
 

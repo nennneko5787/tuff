@@ -256,6 +256,13 @@ struct BedSleep {
         return ev->tag == TUFF_PLUGIN_TYPES_EVENT_BED_SLEEP ? &ev->val.bed_sleep : nullptr;
     }
 };
+struct Command {
+    using payload = raw::tuff_plugin_types_chat_message_t;
+    static constexpr raw::tuff_event_kinds_t kind = TUFF_PLUGIN_TYPES_EVENT_KINDS_COMMAND;
+    static const payload *get(const raw::tuff_event_t *ev) {
+        return ev->tag == TUFF_PLUGIN_TYPES_EVENT_COMMAND ? &ev->val.command : nullptr;
+    }
+};
 } // namespace ev
 
 // Payload fields that event filters read.

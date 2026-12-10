@@ -234,9 +234,14 @@ impl Sandbox {
         self.require(bindings::GUEST_ON_EVENT)?;
         self.begin(player);
         self.state().deciding_login = matches!(event, Event::Login(_));
+        self.state().deciding_event = matches!(
+            event,
+            Event::LeftClick(_) | Event::RightClick(_) | Event::Chat(_) | Event::Command(_)
+        );
         self.state().guard.detail = detail.cloned();
         let result = bindings::guest_on_event(&mut self.runtime, event);
         self.state().deciding_login = false;
+        self.state().deciding_event = false;
         self.state().guard.detail = None;
         let effects = self.finish();
         result?;

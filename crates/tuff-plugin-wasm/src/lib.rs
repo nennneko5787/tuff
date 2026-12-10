@@ -81,8 +81,9 @@ pub const ENABLED_KEY: &str = "tuff.plugins.wasm.enabled";
 pub const DIRECTORY_KEY: &str = "tuff.plugins.wasm.directory";
 pub const LOGIN_TIMEOUT_KEY: &str = "tuff.plugins.wasm.loginTimeoutMillis";
 pub const LOGIN_FAIL_CLOSED_KEY: &str = "tuff.plugins.wasm.loginFailClosed";
+pub const EVENT_TIMEOUT_KEY: &str = "tuff.plugins.wasm.eventTimeoutMillis";
 
-fn config_keys() -> [Key; 4] {
+fn config_keys() -> [Key; 5] {
     [
         Key::new(
             ENABLED_KEY,
@@ -108,6 +109,15 @@ fn config_keys() -> [Key; 4] {
             Value::Bool(false),
             "Whether a login that plugins did not decide in time is refused instead of admitted",
         ),
+        Key::new(
+            EVENT_TIMEOUT_KEY,
+            Value::Int(bridge::EVENT_TIMEOUT_MS),
+            "Milliseconds the server waits for plugins to decide a cancelable action (block break, use, chat or command) before allowing it",
+        )
+        .validated(|value| match value {
+            Value::Int(ms) if (1..=10_000).contains(ms) => Ok(()),
+            _ => Err("must be between 1 and 10000".to_owned()),
+        }),
     ]
 }
 
