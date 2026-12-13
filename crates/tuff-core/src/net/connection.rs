@@ -7,7 +7,7 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::metrics::{Metrics, NetMeter, StateGauge};
-use crate::net::crypto::{Decryptor, Encryptor, ProtocolCipher, SHARED_SECRET_LEN};
+use crate::net::crypto::{Decryptor, Encryptor, ProtocolCipher, SessionKeys};
 use crate::protocol::{Encode, Packet, encode_packet};
 use std::sync::Arc;
 use tuff_trace::{ConnState, ConnTrace, Tracer};
@@ -123,8 +123,28 @@ impl Connection {
     }
 
     /// Enables AES/CFB8 for all subsequent reads and writes.
-    pub fn enable_encryption(&mut self, shared_secret: &[u8; SHARED_SECRET_LEN]) {
-        let (encryptor, decryptor) = ProtocolCipher::new(shared_secret).split();
+    pub fn enable_encryption(&mut self, keys: &SessionKeys) {
+        let (encryptor, decryptor) = ProtocolCipher::new(
+            &keys.server_to_client_key,
+            &keys.server_to_client_iv,
+            &keys.client_to_server_key,
+            &keys.client_to_server_iv,
+        )
+        .split();
+        self.reader.decryptor = Some(decryptor);
+        self.writer.encryptor = Some(encryptor);
+    }
+
+    /// Enables AES/CFB8 for all subsequent reads and writes, from the
+    /// client side of the same session keys.
+    pub fn enable_encryption_client(&mut self, keys: &SessionKeys) {
+        let (encryptor, decryptor) = ProtocolCipher::new(
+            &keys.client_to_server_key,
+            &keys.client_to_server_iv,
+            &keys.server_to_client_key,
+            &keys.server_to_client_iv,
+        )
+        .split();
         self.reader.decryptor = Some(decryptor);
         self.writer.encryptor = Some(encryptor);
     }
@@ -462,9 +482,16 @@ mod tests {
     async fn batches_arrive_whole_and_in_order(encrypted: bool) {
         let (mut server, mut client) = pair().await;
         if encrypted {
-            let secret = [7; SHARED_SECRET_LEN];
-            server.enable_encryption(&secret);
-            client.enable_encryption(&secret);
+            let keys = SessionKeys {
+                server_to_client_key: [7; 16],
+                client_to_server_key: [7; 16],
+                server_to_client_iv: [7; 16],
+                client_to_server_iv: [7; 16],
+                authentication_digest: String::new(),
+                integrity_digest: [0; 32],
+            };
+            server.enable_encryption(&keys);
+            client.enable_encryption(&keys);
         }
         let sent = frames();
         let (_, mut writer) = server.split();

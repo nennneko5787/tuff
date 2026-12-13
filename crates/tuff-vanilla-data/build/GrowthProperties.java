@@ -97,6 +97,7 @@ public class GrowthProperties {
         new Kind("snow_layer", SnowLayerBlock.class),
         new Kind("turtle_egg", TurtleEggBlock.class),
         new Kind("pointed_dripstone", PointedDripstoneBlock.class),
+        new Kind("icicle", IcicleBlock.class),
         new Kind("speleothem", SpeleothemBlock.class),
         new Kind("redstone_ore", RedStoneOreBlock.class),
         new Kind("eyeblossom", EyeblossomBlock.class),
@@ -296,6 +297,13 @@ public class GrowthProperties {
 
             Map<Class<?>, String> tickKinds = kindMap(TICK_KINDS);
             Map<Class<?>, String> bonemealKinds = kindMap(BONEMEAL_KINDS);
+            Map<TreeGrower, String> growers = new HashMap<>();
+            for (Field growerField : TreeGrower.class.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(growerField.getModifiers())
+                    && growerField.getType() == TreeGrower.class) {
+                    growers.put((TreeGrower) growerField.get(null), growerField.getName().toLowerCase());
+                }
+            }
             Set<Class<?>> tickUnmodeled = new HashSet<>(Arrays.asList(TICK_UNMODELED));
             Set<Class<?>> bonemealUnmodeled = new HashSet<>(Arrays.asList(BONEMEAL_UNMODELED));
             Set<String> missing = new TreeSet<>();
@@ -315,7 +323,11 @@ public class GrowthProperties {
                 }
                 if (block instanceof SaplingBlock) {
                     TreeGrower grower = (TreeGrower) field(SaplingBlock.class, "treeGrower", block);
-                    out.println("sapling " + name + " " + field(TreeGrower.class, "name", grower));
+                    String growerName = growers.get(grower);
+                    if (growerName == null) {
+                        throw new IllegalStateException("sapling " + name + " uses an unnamed tree grower");
+                    }
+                    out.println("sapling " + name + " " + growerName);
                 }
                 if (block instanceof MushroomBlock) {
                     out.println("feature " + name + " "
@@ -376,11 +388,9 @@ public class GrowthProperties {
                     + missing);
             }
 
-            Field growersField = TreeGrower.class.getDeclaredField("GROWERS");
-            growersField.setAccessible(true);
-            Map<String, TreeGrower> all = (Map<String, TreeGrower>) growersField.get(null);
-            for (TreeGrower grower : all.values()) {
-                String growerName = (String) field(TreeGrower.class, "name", grower);
+            for (Map.Entry<TreeGrower, String> entry : growers.entrySet()) {
+                TreeGrower grower = entry.getKey();
+                String growerName = entry.getValue();
                 ResourceKey<?> shortest = (ResourceKey<?>) field(TreeGrower.class, "shortestTreeType", grower);
                 out.println("grower " + growerName + " " + (shortest == null ? "-" : key(shortest)));
                 trees(out, growerName, "trees", (WeightedList<ResourceKey<?>>) field(TreeGrower.class, "trees", grower));

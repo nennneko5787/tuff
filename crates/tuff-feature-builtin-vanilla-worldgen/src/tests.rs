@@ -440,5 +440,5 @@ fn jigsaw_assemblies_are_pinned() {
         "jigsaw assembly: {pieces} pieces in {:?}",
         started.elapsed()
     );
-    assert_eq!(hash, 13_127_203_242_175_456_260);
+    assert_eq!(hash, 14_103_874_108_202_086_668);
 }

@@ -3404,6 +3404,7 @@ dependencies = [
  "cfb8",
  "flate2",
  "futures-util",
+ "hkdf",
  "hmac 0.12.1",
  "http-body-util",
  "hyper",
@@ -3445,6 +3446,7 @@ dependencies = [
  "tuff-world-model",
  "tuff-zip",
  "webpki-roots 1.0.9",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -5053,6 +5055,7 @@ checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
 dependencies = [
  "curve25519-dalek",
  "rand_core 0.6.4",
+ "serde",
  "zeroize",
 ]
 

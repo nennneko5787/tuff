@@ -37,6 +37,8 @@ mod messaging;
 mod routes;
 mod settings;
 
+pub(crate) use dispatch::ClickQuery;
+
 /// Requests queued before the host stops taking more. Bounded so a flood
 /// of commands or admin requests backs up into their senders.
 const QUEUE: usize = 256;
@@ -191,6 +193,12 @@ enum Request {
     Decide {
         event: Event,
         player: Option<Player>,
+        reply: oneshot::Sender<bool>,
+    },
+    DecideClick {
+        event: Event,
+        player: Option<Player>,
+        query: dispatch::ClickQuery,
         reply: oneshot::Sender<bool>,
     },
     Sync {
@@ -491,6 +499,38 @@ impl WasmHost {
             .try_send(Request::Decide {
                 event,
                 player,
+                reply,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        tokio::time::timeout(timeout, answer)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    /// Like [`Self::decide_event`], but only the plugins whose click filter
+    /// matches `query` hear a click; plugins with no filter of that kind
+    /// hear every click.
+    pub(crate) async fn decide_click(
+        &self,
+        event: Event,
+        player: Option<Player>,
+        query: ClickQuery,
+        timeout: std::time::Duration,
+    ) -> Option<bool> {
+        if !self.listens(sandbox::kind_of(&event)) {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .try_send(Request::DecideClick {
+                event,
+                player,
+                query,
                 reply,
             })
             .is_err()
@@ -889,6 +929,15 @@ impl Actor {
                 reply,
             } => {
                 let cancelled = self.decide_event(event, player).await;
+                let _ = reply.send(cancelled);
+            }
+            Request::DecideClick {
+                event,
+                player,
+                query,
+                reply,
+            } => {
+                let cancelled = self.decide_click(event, player, query).await;
                 let _ = reply.send(cancelled);
             }
             Request::Sync { reply } => {

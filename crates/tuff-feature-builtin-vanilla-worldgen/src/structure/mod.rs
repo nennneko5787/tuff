@@ -201,7 +201,6 @@ impl StructureStart {
 
     pub fn to_nbt(&self) -> Compound {
         Compound::new()
-            .with("id", self.structure.name)
             .with("ChunkX", self.chunk.x)
             .with("ChunkZ", self.chunk.z)
             .with("references", self.references)

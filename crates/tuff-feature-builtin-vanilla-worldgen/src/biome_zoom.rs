@@ -58,6 +58,42 @@ pub fn zoom(seed: i64, x: i32, y: i32, z: i32) -> [i32; 3] {
     zoom_cached(seed, &mut ZoomCell::empty(), x, y, z)
 }
 
+/// 26.4's per-block biome: copy a uniform 2x2x2 quart neighborhood, else
+/// follow the block zoom. `raw` maps an absolute quart position to its
+/// noise biome.
+pub fn upscaled(
+    seed: i64,
+    x: i32,
+    y: i32,
+    z: i32,
+    mut raw: impl FnMut(i32, i32, i32) -> u16,
+) -> u16 {
+    let cell = |coord: i32| ((coord + 2) >> 2).min(4);
+    let (cx, cy, cz) = (cell(x & 15), cell(y & 15), cell(z & 15));
+    let (qx, qy, qz) = (
+        ((x >> 4) << 2) + cx - 1,
+        ((y >> 4) << 2) + cy - 1,
+        ((z >> 4) << 2) + cz - 1,
+    );
+    let biome = raw(qx, qy, qz);
+    let mut uniform = true;
+    'check: for dy in 0..=1 {
+        for dz in 0..=1 {
+            for dx in 0..=1 {
+                if raw(qx + dx, qy + dy, qz + dz) != biome {
+                    uniform = false;
+                    break 'check;
+                }
+            }
+        }
+    }
+    if uniform {
+        return biome;
+    }
+    let [zx, zy, zz] = zoom(seed, x, y, z);
+    raw(zx, zy, zz)
+}
+
 /// `zoom` reusing the corner fiddles while consecutive calls stay in one cell.
 pub fn zoom_cached(seed: i64, cache: &mut ZoomCell, x: i32, y: i32, z: i32) -> [i32; 3] {
     let (ax, ay, az) = (x - 2, y - 2, z - 2);
@@ -119,14 +155,15 @@ pub struct SampledBiomes<'g> {
 
 impl BiomeLookup for SampledBiomes<'_> {
     fn biome(&mut self, x: i32, y: i32, z: i32) -> u16 {
-        let quart = zoom_cached(self.generator.zoom_seed, &mut self.cell, x, y, z);
-        let mut ctx = Context::uncached();
-        self.generator.biome_source.biome_at(
-            &self.generator.state.router,
-            &mut ctx,
-            &mut self.last,
-            quart,
-        )
+        let seed = self.generator.zoom_seed;
+        let generator = self.generator;
+        let last = &mut self.last;
+        crate::biome_zoom::upscaled(seed, x, y, z, |qx, qy, qz| {
+            let mut ctx = Context::uncached();
+            generator
+                .biome_source
+                .biome_at(&generator.state.router, &mut ctx, last, [qx, qy, qz])
+        })
     }
 }
 
@@ -137,7 +174,6 @@ pub struct StoredBiomes<'g> {
     generator: &'g NoiseGenerator,
     shape: ChunkShape,
     zoom_seed: i64,
-    zoom_cell: ZoomCell,
     center: ChunkPos,
     around: [Option<Arc<[u16]>>; 9],
 }
@@ -155,7 +191,6 @@ impl<'g> StoredBiomes<'g> {
             generator,
             shape,
             zoom_seed: generator.zoom_seed,
-            zoom_cell: ZoomCell::empty(),
             center,
             around,
         }
@@ -184,8 +219,8 @@ impl<'g> StoredBiomes<'g> {
 
 impl BiomeLookup for StoredBiomes<'_> {
     fn biome(&mut self, x: i32, y: i32, z: i32) -> u16 {
-        let [qx, qy, qz] = zoom_cached(self.zoom_seed, &mut self.zoom_cell, x, y, z);
-        self.noise_biome(qx, qy, qz)
+        let seed = self.zoom_seed;
+        crate::biome_zoom::upscaled(seed, x, y, z, |qx, qy, qz| self.noise_biome(qx, qy, qz))
     }
 }
 

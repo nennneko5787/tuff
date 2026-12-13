@@ -8,6 +8,7 @@ use tuff_vanilla_data::{Block, BlockState, Support};
 
 use crate::feature::level::Region;
 use crate::json::{self, Result, obj};
+use crate::proto::HeightmapKind;
 use crate::tags::{BiomeSet, BlockSet};
 use tuff_item::random::RandomSource;
 use tuff_world_model::BlockPos;
@@ -93,10 +94,62 @@ pub fn step(pos: BlockPos, direction: Facing) -> BlockPos {
     BlockPos::new(pos.x + x, pos.y + y, pos.z + z)
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FluidStateFilter {
+    source: Option<bool>,
+    falling: Option<bool>,
+    level: Option<i32>,
+}
+
+impl FluidStateFilter {
+    fn parse(value: Option<&Value>) -> Result<Self> {
+        let Some(value) = value else {
+            return Ok(Self::default());
+        };
+        let object = value
+            .as_object()
+            .ok_or("a fluid state predicate is an object")?;
+        let boolean = |key: &str| -> Result<Option<bool>> {
+            match object.get(key) {
+                None => Ok(None),
+                Some(Value::Bool(value)) => Ok(Some(*value)),
+                Some(Value::String(value)) => match value.as_str() {
+                    "true" => Ok(Some(true)),
+                    "false" => Ok(Some(false)),
+                    other => Err(format!("fluid state {key} is not a boolean: {other}")),
+                },
+                Some(_) => Err(format!("fluid state {key} is a boolean")),
+            }
+        };
+        let level = match object.get("level") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+                    .ok_or("fluid state level is an integer")? as i32,
+            ),
+        };
+        Ok(Self {
+            source: boolean("source")?,
+            falling: boolean("falling")?,
+            level,
+        })
+    }
+
+    fn matches(self, state: tuff_vanilla_data::fluid::FluidState) -> bool {
+        self.source.is_none_or(|source| state.is_source() == source)
+            && self
+                .falling
+                .is_none_or(|falling| state.is_falling() == falling)
+            && self.level.is_none_or(|level| state.amount() == level)
+    }
+}
+
 pub enum BlockPredicate {
     MatchingBlocks([i32; 3], BlockSet),
     MatchingBlockTag([i32; 3], BlockSet),
-    MatchingFluids([i32; 3], Vec<Fluid>),
+    MatchingFluids([i32; 3], Vec<Fluid>, FluidStateFilter),
     MatchingBiomes(BiomeSet),
     HasSturdyFace([i32; 3], Facing),
     Solid([i32; 3]),
@@ -112,6 +165,7 @@ pub enum BlockPredicate {
         tuff_vanilla_data::worldgen::VerticalAnchor,
         tuff_vanilla_data::worldgen::VerticalAnchor,
     ),
+    BelowHeightmap(HeightmapKind),
     VolumeMatch([i32; 3], [i32; 3], Box<BlockPredicate>),
 }
 
@@ -136,7 +190,7 @@ impl BlockPredicate {
                 Self::MatchingBlockTag(offset_field(&o)?, json::tag_blocks(o.str("tag")?)?)
             }
             "minecraft:matching_fluids" => {
-                let o = obj(value, &["offset", "fluids"], what)?;
+                let o = obj(value, &["offset", "fluids", "state"], what)?;
                 let fluids = match o.req("fluids")? {
                     Value::String(name) => vec![parse_fluid(name)?],
                     Value::Array(list) => list
@@ -145,7 +199,11 @@ impl BlockPredicate {
                         .collect::<Result<_>>()?,
                     other => return Err(format!("bad fluid list {other}")),
                 };
-                Self::MatchingFluids(offset_field(&o)?, fluids)
+                Self::MatchingFluids(
+                    offset_field(&o)?,
+                    fluids,
+                    FluidStateFilter::parse(o.get("state"))?,
+                )
             }
             "minecraft:matching_biomes" => {
                 let o = obj(value, &["biomes"], what)?;
@@ -214,6 +272,13 @@ impl BlockPredicate {
                     json::anchor(o.req("max_inclusive")?)?,
                 )
             }
+            "minecraft:below_heightmap" => {
+                let name = obj(value, &["heightmap"], what)?.str("heightmap")?;
+                Self::BelowHeightmap(
+                    HeightmapKind::from_name(name)
+                        .ok_or_else(|| format!("unknown heightmap {name}"))?,
+                )
+            }
             "minecraft:volume_match" => {
                 let o = obj(value, &["min", "max", "match"], what)?;
                 Self::VolumeMatch(
@@ -231,8 +296,10 @@ impl BlockPredicate {
             Self::MatchingBlocks(o, set) | Self::MatchingBlockTag(o, set) => {
                 set.contains_state(level.block(offset(pos, *o)))
             }
-            Self::MatchingFluids(o, fluids) => {
-                fluids.contains(&fluid(level.block(offset(pos, *o))))
+            Self::MatchingFluids(o, fluids, filter) => {
+                let pos = offset(pos, *o);
+                fluids.contains(&fluid(level.block(pos)))
+                    && filter.matches(level.block(pos).fluid_state())
             }
             Self::MatchingBiomes(biomes) => biomes.contains(level.biome(pos)),
             Self::HasSturdyFace(o, direction) => level
@@ -253,6 +320,7 @@ impl BlockPredicate {
                 let (min, max) = (level.resolve(*min), level.resolve(*max));
                 pos.y >= min && pos.y <= max
             }
+            Self::BelowHeightmap(kind) => pos.y < level.height(*kind, pos.x, pos.z),
             Self::VolumeMatch(min, max, inner) => {
                 for ox in min[0]..=max[0] {
                     for oz in min[2]..=max[2] {

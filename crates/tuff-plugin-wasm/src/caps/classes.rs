@@ -103,6 +103,7 @@ pub const HOST_CALL_GROUPS: &[(&str, Option<Kind>)] = &[
     ("intercept-attack", None),
     ("intercept-damage", None),
     ("intercept-state", None),
+    ("cancel-event", None),
     ("advancement-grant", Some(Kind::PlayerWrite)),
     ("advancement-revoke", Some(Kind::PlayerWrite)),
     ("online-players", Some(Kind::PlayerRead)),

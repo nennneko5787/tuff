@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::input::Input;
 use crate::names::{pascal, snake, str_literal, strip_namespace};
 
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "items",
     "attribute_modifiers",
     "buoyant",
@@ -19,6 +19,7 @@ const FIELDS: [&str; 7] = [
     "contact_damage",
     "knockback_modifiers",
     "sound_settings",
+    "location_based_effects",
 ];
 
 pub fn generate(input: &Input) -> Result<String> {

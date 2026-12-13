@@ -172,5 +172,9 @@ async fn the_shipped_server_accepts_and_never_saves_its_features() {
     );
     let saved = std::fs::read_to_string(instance.path().join("tuff.properties")).unwrap();
     assert!(saved.contains("tuff.http.port=8123"), "{saved}");
-    assert!(!saved.contains(&enabled_key), "{saved}");
+    assert!(
+        !saved.contains(&format!("{enabled_key}=true")),
+        "the runtime override must not be saved: {saved}"
+    );
+    assert!(saved.contains(&format!("{enabled_key}=false")), "{saved}");
 }

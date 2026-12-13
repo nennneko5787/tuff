@@ -88,8 +88,11 @@ pub struct CommandNode {
     #[serde(default)]
     pub children: BTreeMap<String, CommandNode>,
     pub redirect: Option<Vec<String>>,
-    pub parser: Option<String>,
-    pub properties: Option<Value>,
+    pub argument: Option<Value>,
+    /// The suggestion provider the report names; tuff asks its own commands,
+    /// which all use the default server-side suggestions.
+    #[allow(dead_code)]
+    pub custom_suggestion: Option<Value>,
     pub permissions: Option<Value>,
 }
 
@@ -332,6 +335,7 @@ fn wants_contents(path: &str) -> bool {
         "context_float_provider/",
         "enchantment/",
         "block_transformer/",
+        "block_sound_set/",
         "cow_variant/",
         "pig_variant/",
         "chicken_variant/",

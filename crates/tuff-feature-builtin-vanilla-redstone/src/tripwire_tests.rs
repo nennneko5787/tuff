@@ -181,7 +181,7 @@ fn hook_spans_trace_matches_the_pinned_fingerprint() {
     assert_eq!(digest, PINNED);
 }
 
-const PINNED: u64 = 604_660_622_737_787_486;
+const PINNED: u64 = 3_494_287_748_134_864_029;
 
 #[tuff_core::watchdog]
 #[test]

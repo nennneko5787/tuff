@@ -208,6 +208,8 @@ serde_json = { version = "1.0.151", features = [
 sha1 = { version = "0.10", features = ["oid"] }
 sha2 = { version = "0.10", features = ["oid"] }
 hmac = "0.12"
+hkdf = "0.12"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 md-5 = "0.10"
 mimalloc = { version = "0.1.52", default-features = false }
 socket2 = "0.6"

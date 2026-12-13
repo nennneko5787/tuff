@@ -707,10 +707,9 @@ pub struct Explode<'a> {
     pub center: [f64; 3],
     pub radius: f32,
     pub block_count: i32,
-    pub knockback: Option<[f64; 3]>,
     /// A particle type without data.
-    pub particle: u32,
-    pub sound: u32,
+    pub particle: Option<u32>,
+    pub sound: Option<u32>,
     /// `(particle, scaling, speed, weight)`, particles without data.
     pub block_particles: &'a [(u32, f32, f32, u32)],
 }
@@ -724,14 +723,14 @@ impl Encode for Explode<'_> {
         }
         w.write_float(self.radius);
         w.write_int(self.block_count);
-        w.write_bool(self.knockback.is_some());
-        if let Some(knockback) = self.knockback {
-            for c in knockback {
-                w.write_double(c);
-            }
+        w.write_bool(self.particle.is_some());
+        if let Some(particle) = self.particle {
+            w.write_var_int(particle as i32);
         }
-        w.write_var_int(self.particle as i32);
-        w.write_var_int(self.sound as i32 + 1);
+        w.write_bool(self.sound.is_some());
+        if let Some(sound) = self.sound {
+            w.write_var_int(sound as i32);
+        }
         w.write_var_int(self.block_particles.len() as i32);
         for (particle, scaling, speed, weight) in self.block_particles {
             w.write_var_int(*particle as i32);
@@ -739,7 +738,6 @@ impl Encode for Explode<'_> {
             w.write_float(*speed);
             w.write_var_int(*weight as i32);
         }
-        w.write_bool(true);
     }
 }
 

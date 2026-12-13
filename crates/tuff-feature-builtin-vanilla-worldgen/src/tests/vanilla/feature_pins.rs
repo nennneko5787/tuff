@@ -87,12 +87,12 @@ fn rewritten_features_place_pinned_blocks() {
     .map(|(name, tries)| (name, placed_hash(name, tries)))
     .collect();
     let expected: [(&str, u64); 6] = [
-        ("minecraft:amethyst_geode", 6706393717198707634),
-        ("minecraft:monster_room", 17321468568908193023),
-        ("minecraft:ore_diamond_large", 11731807351934148794),
-        ("minecraft:ore_diamond_buried", 13247057743065645000),
-        ("minecraft:ore_gravel", 9394004129658481266),
-        ("minecraft:large_dripstone", 1248854682027205229),
+        ("minecraft:amethyst_geode", 5291054439585021944),
+        ("minecraft:monster_room", 3473142329169846670),
+        ("minecraft:ore_diamond_large", 12575551113095520475),
+        ("minecraft:ore_diamond_buried", 13745993744394160245),
+        ("minecraft:ore_gravel", 297947149152243787),
+        ("minecraft:large_dripstone", 10763873010297655344),
     ];
     assert_eq!(got, expected);
 }
@@ -177,7 +177,7 @@ fn mineshaft_hash(rounds: i64) -> (u64, std::time::Duration) {
 #[tuff_core::watchdog]
 #[test]
 fn mineshaft_pieces_place_pinned_blocks() {
-    assert_eq!(mineshaft_hash(6).0, 17183243967145645627);
+    assert_eq!(mineshaft_hash(6).0, 10209413259337708250);
 }
 
 #[tuff_core::watchdog]

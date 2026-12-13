@@ -879,7 +879,7 @@ mod tests {
         s.register(key.clone()).unwrap();
         s.reset("features.late.speed").unwrap();
         let last = seen.lock().unwrap().last().cloned().unwrap();
-        assert!(!last.iter().any(|(k, _)| k == "features.late.speed"));
+        assert!(last.contains(&("features.late.speed".into(), "1".into())));
         assert!(s.unregister("features.late.speed"));
         s.register(key).unwrap();
         assert_eq!(s.get_int("features.late.speed"), Some(1));
@@ -916,7 +916,7 @@ mod tests {
                     .map(|(_, v)| v.as_str())
             })
             .collect();
-        assert_eq!(ports, vec![Some("5"), Some("5"), None]);
+        assert_eq!(ports, vec![Some("5"), Some("5"), Some("0")]);
         s.set_text_for_run(HTTP_PORT, "7").unwrap();
         assert_eq!(
             s.saved_text(),

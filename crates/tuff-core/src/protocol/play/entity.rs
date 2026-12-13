@@ -805,6 +805,15 @@ impl Encode for MoveVehicle {
 }
 
 #[derive(Packet)]
+#[packet(id = Id::AddEntityMotion, encode_only)]
+pub struct AddEntityMotion {
+    #[packet(var_int)]
+    pub entity_id: i32,
+    #[packet(lp_vec3)]
+    pub impulse: [f64; 3],
+}
+
+#[derive(Packet)]
 #[packet(id = Id::SetEntityMotion, encode_only)]
 pub struct SetEntityMotion {
     #[packet(var_int)]

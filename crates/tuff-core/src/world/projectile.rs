@@ -411,8 +411,8 @@ pub fn landed(
 
 /// Whether it is thundering where the projectile flies.
 pub fn thundering(cx: &TickContext) -> bool {
-    let kind = cx.shared.dimension(cx.dimension).kind;
-    kind.has_skylight && !kind.has_ceiling && cx.shared.weather.borrow().is_thundering()
+    cx.shared.dimension(cx.dimension).can_have_weather()
+        && cx.shared.weather.borrow().is_thundering()
 }
 
 /// Whether the sky shows at `pos`.

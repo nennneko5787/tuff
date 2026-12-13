@@ -1,12 +1,14 @@
 import java.io.PrintWriter;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.Collectors;
 
 import com.mojang.brigadier.arguments.ArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
 
 import net.minecraft.SharedConstants;
+import net.minecraft.advancements.predicates.MinMaxBounds;
+import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.flag.FeatureFlags;
@@ -40,9 +42,22 @@ public class GameRuleProperties {
                 ArgumentType<?> argument = rule.argument();
                 if (defaultValue instanceof Boolean value) {
                     out.println("rule " + id + " bool " + value + " " + features);
-                } else if (defaultValue instanceof Integer value && argument instanceof IntegerArgumentType range) {
-                    out.println("rule " + id + " int " + value + " " + range.getMinimum() + " "
-                        + range.getMaximum() + " " + features);
+                } else if (defaultValue instanceof Integer value) {
+                    int min = Integer.MIN_VALUE;
+                    int max = Integer.MAX_VALUE;
+                    Field argumentField = GameRule.class.getDeclaredField("argument");
+                    argumentField.setAccessible(true);
+                    if (argumentField.get(rule) instanceof IntegerArgument integer) {
+                        Field boundsField = IntegerArgument.class.getDeclaredField("bounds");
+                        boundsField.setAccessible(true);
+                        @SuppressWarnings("unchecked")
+                        MinMaxBounds.Bounds<Integer> bounds =
+                            (MinMaxBounds.Bounds<Integer>) boundsField.get(integer);
+                        min = bounds.min().orElse(Integer.MIN_VALUE);
+                        max = bounds.max().orElse(Integer.MAX_VALUE);
+                    }
+                    out.println("rule " + id + " int " + value + " " + min + " "
+                        + max + " " + features);
                 } else {
                     throw new IllegalStateException("game rule " + id + " has an unsupported type");
                 }

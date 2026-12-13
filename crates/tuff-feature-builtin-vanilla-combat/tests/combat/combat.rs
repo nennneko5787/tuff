@@ -3157,22 +3157,26 @@ async fn a_neighbouring_regions_blast_adds_its_push_instead_of_replacing_the_vel
         })
         .await;
     let explode = tuff_vanilla_data::packet::play::Clientbound::Explode.id();
-    let motion = tuff_vanilla_data::packet::play::Clientbound::SetEntityMotion.id();
+    let motion = tuff_vanilla_data::packet::play::Clientbound::AddEntityMotion.id();
+    let replacement = tuff_vanilla_data::packet::play::Clientbound::SetEntityMotion.id();
     let mut pushes = Vec::new();
+    let mut explosions = 0;
     for frame in drain(&mut outbound) {
         let mut r = framed_payload(&frame);
         let id = r.read_var_int().unwrap();
-        assert_ne!(id, motion, "no velocity replacement");
+        assert_ne!(id, replacement, "no velocity replacement");
         if id == explode {
-            let center = [0; 3].map(|_| r.read_double().unwrap());
-            assert_eq!(center, [3.0, 70.0, 3.0]);
-            r.read_float().unwrap();
-            assert_eq!(r.read_int().unwrap(), 0, "no blocks to break again");
-            assert!(r.read_bool().unwrap());
-            pushes.push([0; 3].map(|_| r.read_double().unwrap()));
+            explosions += 1;
+        } else if id == motion {
+            r.read_var_int().unwrap();
+            pushes.push(r.read_lp_vec3().unwrap());
         }
     }
-    assert_eq!(pushes, vec![push]);
+    assert_eq!(explosions, 1);
+    assert_eq!(
+        pushes,
+        vec![tuff_core::protocol::codec::lp_vec3_received(push)]
+    );
     world.shutdown().await;
 }
 

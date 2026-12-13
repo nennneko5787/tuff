@@ -206,7 +206,7 @@ fn save_preserves_vanilla_fields() {
         .unwrap();
     assert_eq!(disabled.len(), 3);
     assert_eq!(data.get_list("ServerBrands").unwrap().len(), 2);
-    assert_eq!(data.get_list("version_history").unwrap().len(), 1);
+    assert_eq!(data.get_list("version_history").unwrap().len(), 2);
     assert!(paths.level_dat().with_file_name("level.dat_old").exists());
     let reloaded = LevelData::load(&backend, || 0, |_| BlockPos::default()).unwrap();
     assert_eq!((reloaded.game_time, reloaded.seed), (5000, 1));

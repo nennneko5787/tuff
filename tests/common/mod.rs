@@ -8,17 +8,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use bytes::Bytes;
-use rsa::pkcs8::DecodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tuff::net::connection::Connection;
-use tuff::net::crypto::minecraft_hex_digest;
+use tuff::net::crypto::SessionKeys;
 use tuff::protocol::PROTOCOL_VERSION;
 use tuff::protocol::handshake::{Intent, Intention};
-use tuff::protocol::login::{EncryptionRequest, EncryptionResponse, LoginDisconnect, LoginStart};
+use tuff::protocol::login::{
+    ApplyOptions, Key, KeyResponse, LoginDisconnect, LoginStart, OptionsApplied,
+};
 use tuff::protocol::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use tuff::status::Favicon;
 use tuff::{Server, ServerHandle};
@@ -330,7 +329,26 @@ pub async fn login(
     username: &str,
     session: Option<&MockSessionServer>,
 ) -> serde_json::Value {
-    let mut conn = encrypted_login(addr, username, session).await;
+    let mut conn = connect(addr, PROTOCOL_VERSION, Intent::Login).await;
+    conn.send(&LoginStart {
+        name: username.to_string(),
+        uuid: 0,
+    })
+    .await
+    .unwrap();
+    let request: Key = conn.expect().await.unwrap();
+    assert!(request.should_authenticate);
+    let (client_key, keys) =
+        SessionKeys::client(rand::random(), &request.public_key, request.salt, username).unwrap();
+    if let Some(session) = session {
+        session.join(username, &keys.authentication_digest);
+    }
+    conn.send(&KeyResponse {
+        public_key: client_key,
+        signature: keys.integrity_digest,
+    })
+    .await
+    .unwrap();
     read_disconnect(&mut conn).await
 }
 
@@ -349,33 +367,23 @@ pub async fn encrypted_login(
     .await
     .unwrap();
 
-    let request: EncryptionRequest = conn.expect().await.unwrap();
+    let request: Key = conn.expect().await.unwrap();
     assert!(request.should_authenticate);
-    let public_key = RsaPublicKey::from_public_key_der(&request.public_key).unwrap();
-    let shared_secret: [u8; 16] = rand::random();
+    let (client_key, keys) =
+        SessionKeys::client(rand::random(), &request.public_key, request.salt, username).unwrap();
     if let Some(session) = session {
-        session.join(
-            username,
-            &minecraft_hex_digest(&request.server_id, &shared_secret, &request.public_key),
-        );
+        session.join(username, &keys.authentication_digest);
     }
-
-    let mut rng = rand::rngs::OsRng;
-    conn.send(&EncryptionResponse {
-        shared_secret: Bytes::from(
-            public_key
-                .encrypt(&mut rng, Pkcs1v15Encrypt, &shared_secret)
-                .unwrap(),
-        ),
-        verify_token: Bytes::from(
-            public_key
-                .encrypt(&mut rng, Pkcs1v15Encrypt, &request.verify_token)
-                .unwrap(),
-        ),
+    conn.send(&KeyResponse {
+        public_key: client_key,
+        signature: keys.integrity_digest,
     })
     .await
     .unwrap();
-    conn.enable_encryption(&shared_secret);
+    let apply: ApplyOptions = conn.expect().await.unwrap();
+    assert_eq!(apply.options & 1, 1);
+    conn.send(&OptionsApplied).await.unwrap();
+    conn.enable_encryption_client(&keys);
     conn
 }
 

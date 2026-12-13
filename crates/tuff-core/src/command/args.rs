@@ -39,6 +39,16 @@ pub const SUPPORTED_PARSERS: &[&str] = &[
     "brigadier:integer",
     "brigadier:long",
     "brigadier:string",
+    "minecraft:bool",
+    "minecraft:double",
+    "minecraft:float",
+    "minecraft:integer",
+    "minecraft:long",
+    "minecraft:word",
+    "minecraft:quoted_string",
+    "minecraft:greedy_string",
+    "minecraft:item_slot",
+    "minecraft:item_slots",
     "minecraft:angle",
     "minecraft:block_pos",
     "minecraft:block_predicate",
@@ -520,8 +530,9 @@ fn parse_resource(
         });
     }
     let id = read_identifier(reader)?;
-    let known = registry_entries(registry)
-        .is_some_and(|entries| entries.binary_search(&id.as_str()).is_ok())
+    let known = registry == "minecraft:worldgen/structure"
+        || registry_entries(registry)
+            .is_some_and(|entries| entries.binary_search(&id.as_str()).is_ok())
         || resources.contains(registry, &id);
     if !known {
         reader.set_cursor(start);
@@ -699,7 +710,30 @@ pub fn parse_argument_with(
     context: ParseContext,
     resources: &Resources,
 ) -> Result<Value, CommandError> {
-    let props = properties(properties_json);
+    let mut props = properties(properties_json);
+    let parser = match parser {
+        "minecraft:bool" => "brigadier:bool",
+        "minecraft:double" => "brigadier:double",
+        "minecraft:float" => "brigadier:float",
+        "minecraft:integer" => "brigadier:integer",
+        "minecraft:long" => "brigadier:long",
+        "minecraft:word" => {
+            props["type"] = "word".into();
+            "brigadier:string"
+        }
+        "minecraft:quoted_string" => {
+            props["type"] = "phrase".into();
+            "brigadier:string"
+        }
+        "minecraft:greedy_string" => {
+            props["type"] = "greedy".into();
+            "brigadier:string"
+        }
+        "minecraft:resource" => "minecraft:resource_key",
+        "minecraft:item_slot" => "minecraft:slot",
+        "minecraft:item_slots" => "minecraft:slots",
+        other => other,
+    };
     let start = reader.cursor();
     Ok(match parser {
         "brigadier:bool" => Value::Bool(reader.read_bool()?),
@@ -763,8 +797,12 @@ pub fn parse_argument_with(
         }),
         "minecraft:entity" => {
             let selector = Selector::parse_with(reader, context.allow_selectors, resources)?;
-            let single = props["amount"] == "single";
-            let players = props["type"] == "players";
+            let single = props["single_result"]
+                .as_bool()
+                .unwrap_or(props["amount"] == "single");
+            let players = props["players_only"]
+                .as_bool()
+                .unwrap_or(props["type"] == "players");
             if single && selector.max_results > 1 {
                 reader.set_cursor(start);
                 let key = if players {
@@ -1045,7 +1083,10 @@ pub fn parse_argument_with(
         "minecraft:score_holder" => {
             if reader.peek_is(selector::SELECTOR_START) {
                 let selector = Selector::parse_with(reader, context.allow_selectors, resources)?;
-                if props["amount"] != "multiple" && selector.max_results > 1 {
+                let multiple = props["multiple"]
+                    .as_bool()
+                    .unwrap_or(props["amount"] == "multiple");
+                if !multiple && selector.max_results > 1 {
                     reader.set_cursor(start);
                     return Err(CommandError::simple("argument.entity.toomany").at(reader));
                 }
@@ -1300,7 +1341,30 @@ pub fn suggest_argument(
     partial: &str,
     context: &SuggestContext,
 ) -> Vec<String> {
-    let props = properties(properties_json);
+    let mut props = properties(properties_json);
+    let parser = match parser {
+        "minecraft:bool" => "brigadier:bool",
+        "minecraft:double" => "brigadier:double",
+        "minecraft:float" => "brigadier:float",
+        "minecraft:integer" => "brigadier:integer",
+        "minecraft:long" => "brigadier:long",
+        "minecraft:word" => {
+            props["type"] = "word".into();
+            "brigadier:string"
+        }
+        "minecraft:quoted_string" => {
+            props["type"] = "phrase".into();
+            "brigadier:string"
+        }
+        "minecraft:greedy_string" => {
+            props["type"] = "greedy".into();
+            "brigadier:string"
+        }
+        "minecraft:resource" => "minecraft:resource_key",
+        "minecraft:item_slot" => "minecraft:slot",
+        "minecraft:item_slots" => "minecraft:slots",
+        other => other,
+    };
     let names = |names: &[&str]| suggest_words(partial, names.iter().copied());
     match parser {
         "brigadier:bool" => names(&["true", "false"]),
@@ -1308,7 +1372,10 @@ pub fn suggest_argument(
             let mut out: Vec<String> =
                 suggest_words(partial, context.player_names.iter().map(String::as_str));
             if context.allow_selectors && (partial.is_empty() || partial.starts_with('@')) {
-                let entities = parser == "minecraft:entity" && props["type"] != "players";
+                let players_only = props["players_only"]
+                    .as_bool()
+                    .unwrap_or(props["type"] == "players");
+                let entities = parser == "minecraft:entity" && !players_only;
                 let mut selectors = vec!["@p", "@a", "@r", "@s"];
                 if entities {
                     selectors.extend(["@e", "@n"]);

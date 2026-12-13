@@ -493,10 +493,13 @@ impl PlayerSession {
                 center: blast.center,
                 radius: blast.radius,
                 block_count: 0,
-                knockback: Some(push),
-                particle: tuff_vanilla_data::registry::ParticleType::Smoke.id(),
-                sound: SoundEvent::IntentionallyEmpty.id(),
+                particle: Some(tuff_vanilla_data::registry::ParticleType::Smoke.id()),
+                sound: None,
                 block_particles: &[],
+            });
+            self.send(&play::AddEntityMotion {
+                entity_id: self.id,
+                impulse: push,
             });
         }
     }

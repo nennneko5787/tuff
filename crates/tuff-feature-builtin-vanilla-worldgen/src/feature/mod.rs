@@ -9,6 +9,7 @@
 
 pub mod bonus_chest;
 pub mod coral;
+pub mod crevasse;
 pub mod dripstone;
 pub mod end;
 pub mod geode;
@@ -153,6 +154,7 @@ impl Registry {
         geode::register(&mut registry);
         ice::register(&mut registry);
         dripstone::register(&mut registry);
+        crevasse::register(&mut registry);
         coral::register(&mut registry);
         sculk::register(&mut registry);
         nether::register(&mut registry);

@@ -30,21 +30,24 @@ fn node(out: &mut String, name: &str, cmd_node: &CommandNode) -> Result<()> {
     let kind = match cmd_node.kind.as_str() {
         "root" => "CommandNodeKind::Root".to_owned(),
         "literal" => "CommandNodeKind::Literal".to_owned(),
-        "argument" => format!(
-            "CommandNodeKind::Argument {{ parser: {}, properties: {} }}",
-            str_literal(
+        "argument" => {
+            let (parser, properties) = json::kind_and_rest(
                 cmd_node
-                    .parser
-                    .as_deref()
-                    .context("argument node has no parser")?
-            ),
-            json::opt_literal(cmd_node.properties.as_ref()),
-        ),
+                    .argument
+                    .as_ref()
+                    .context("argument node has no argument")?,
+            )?;
+            format!(
+                "CommandNodeKind::Argument {{ parser: {}, properties: {} }}",
+                str_literal(&parser),
+                json::opt_literal(properties.as_ref()),
+            )
+        }
         other => anyhow::bail!("unknown command node type {other}"),
     };
     anyhow::ensure!(
-        cmd_node.kind == "argument" || cmd_node.parser.is_none() && cmd_node.properties.is_none(),
-        "{name}: only argument nodes have a parser"
+        cmd_node.kind == "argument" || cmd_node.argument.is_none(),
+        "{name}: only argument nodes have an argument"
     );
     let redirect = match &cmd_node.redirect {
         Some(path) => format!(

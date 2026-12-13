@@ -21,7 +21,7 @@ use tuff_core::world::Shared;
 use tuff_core::world::commands::registry::{LineClaim, LineFuture, LineOutcome, SuggestFuture};
 use tuff_core::world::commands::{Source, SourceKind};
 
-use crate::host::WasmHost;
+use crate::host::{ClickQuery, WasmHost};
 use crate::line_filters::Outcome;
 use crate::sandbox::{Items, Player, Position, STANDING_EYE_HEIGHT, uuid};
 use crate::wit::bindings::types::{
@@ -503,6 +503,26 @@ impl PacketInterceptor for Clicks {
             let who = player(session);
             let dimension = session.shared.dimensions.get(session.dimension).key.clone();
             let state_text = state.as_ref().map(ToString::to_string).unwrap_or_default();
+            let tags: Vec<String> = held
+                .as_ref()
+                .and_then(|held| {
+                    held.components
+                        .other
+                        .get("minecraft:custom_data")
+                        .and_then(|data| data.as_compound())
+                })
+                .map(|data| data.keys().map(str::to_owned).collect())
+                .unwrap_or_default();
+            let query = ClickQuery {
+                kind,
+                item: held.as_ref().map(|held| held.item().name().to_owned()),
+                tags,
+                block: state.as_ref().map(|state| state.block().name().to_owned()),
+                uuid: session.profile.id,
+                level: session.mode.permission,
+                dimension: dimension.clone(),
+                position: session.pose.position,
+            };
             let make_click = || Click {
                 player: who.to_wit(),
                 pos: BlockPos {
@@ -516,12 +536,13 @@ impl PacketInterceptor for Clicks {
             };
             let timeout = event_timeout(session);
             let decided = host
-                .decide_event(
+                .decide_click(
                     match kind {
                         ClickKind::Left => Event::LeftClick(make_click()),
                         ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
                     },
                     Some(who.clone()),
+                    query,
                     timeout,
                 )
                 .await;

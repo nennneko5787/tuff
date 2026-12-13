@@ -77,7 +77,7 @@ async fn a_function_runs_its_commands_in_order() {
     assert_eq!(score(&world, "x", "obj").await, Some(3));
     assert_eq!(
         console(&world, "function a:missing").await,
-        ["Unknown function a:missing"]
+        ["Unknown function 'a:missing'"]
     );
     assert_eq!(
         console(&world, "function #a:missing").await,
@@ -204,7 +204,7 @@ async fn macros_fill_in_arguments_from_nbt_and_storage() {
     );
     assert_eq!(
         console(&world, "function a:set with storage t:s args.who").await,
-        ["Invalid argument type: STRING. Expected Compound"]
+        ["Invalid argument type 'STRING'. Expected Compound"]
     );
     world.shutdown().await;
 }

@@ -1107,17 +1107,11 @@ impl Imports for State {
         State::host_team_remove(self, name)
     }
 
-    fn host_team_of(
-        &mut self,
-        player: Uuid,
-    ) -> value::Result<Result<Option<String>, WorldError>> {
+    fn host_team_of(&mut self, player: Uuid) -> value::Result<Result<Option<String>, WorldError>> {
         State::host_team_of(self, player)
     }
 
-    fn host_team_members(
-        &mut self,
-        name: &str,
-    ) -> value::Result<Result<Vec<String>, WorldError>> {
+    fn host_team_members(&mut self, name: &str) -> value::Result<Result<Vec<String>, WorldError>> {
         State::host_team_members(self, name)
     }
 

@@ -56,10 +56,18 @@ public class WorldgenDatapack {
                         json.add("carvers", new JsonArray());
                     }
                 } else {
-                    JsonObject empty = new JsonObject();
-                    empty.addProperty("type", "minecraft:sequence");
-                    empty.add("sequence", new JsonArray());
-                    json.add("material_rule", empty);
+                    // 26.4 evaluates the material rule while building
+                    // terrain, so an empty rule leaves no blocks at all.
+                    // The noise reference keeps just the plain filler.
+                    String filler = name.endsWith("/nether.json")
+                        ? "minecraft:netherrack"
+                        : name.endsWith("/end.json")
+                            ? "minecraft:end_stone"
+                            : "minecraft:stone";
+                    JsonObject block = new JsonObject();
+                    block.addProperty("type", "minecraft:block");
+                    block.addProperty("result_state", filler);
+                    json.add("material_rule", block);
                 }
                 Path target = out.resolve(name);
                 Files.createDirectories(target.getParent());

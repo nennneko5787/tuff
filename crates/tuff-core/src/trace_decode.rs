@@ -12,7 +12,7 @@ use tuff_vanilla_data::registry as reg;
 
 use crate::protocol::Packet;
 use crate::protocol::codec::ReadExt;
-use crate::protocol::login::{EncryptionRequest, LoginDisconnect, SetCompression};
+use crate::protocol::login::{ApplyOptions, Key, LoginDisconnect, SetCompression};
 use crate::protocol::status::{PongResponse, StatusResponse};
 use tuff_item::item::Components;
 use tuff_item::text::TextComponent;
@@ -870,10 +870,11 @@ fn fixed(state: ConnState, id: i32, r: &mut PacketReader) -> Option<Option<Strin
         ConnState::Login if id == l::Clientbound::LoginDisconnect.id() => {
             packet::<LoginDisconnect>(r)
         }
-        ConnState::Login if id == l::Clientbound::Hello.id() => packet::<EncryptionRequest>(r),
-        ConnState::Login if id == l::Clientbound::LoginCompression.id() => {
+        ConnState::Login if id == l::Clientbound::Key.id() => packet::<Key>(r),
+        ConnState::Login if id == l::Clientbound::SetupCompression.id() => {
             packet::<SetCompression>(r)
         }
+        ConnState::Login if id == l::Clientbound::ApplyOptions.id() => packet::<ApplyOptions>(r),
         _ => return None,
     })
 }

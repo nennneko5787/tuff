@@ -206,7 +206,10 @@ fn overworld_hashes(settings: &'static NoiseSettings, options: Options) -> Vec<u
 fn a_pack_noise_settings_change_terrain_deterministically() {
     let mut json = overworld_json();
     json["sea_level"] = json!(100);
-    json["default_block"] = json!({"Name": "minecraft:deepslate"});
+    json["material_rule"] = json!({
+        "type": "minecraft:block",
+        "result_state": "minecraft:deepslate"
+    });
     let builtin = overworld_hashes(
         NoiseSettings::get("minecraft:overworld").unwrap(),
         Options::default(),

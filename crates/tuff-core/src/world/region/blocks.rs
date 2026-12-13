@@ -1306,24 +1306,29 @@ impl RegionActor {
             self.put_block(pos, companion);
         }
         self.redstone_placed(at, state);
-        let (mut sound, volume, pitch) = state.place_sound();
-        let solid_bucket = match context.item.bucket() {
-            Some(tuff_vanilla_data::item::Bucket::Solid { place_sound, .. }) => {
-                sound = place_sound;
-                true
-            }
-            _ => false,
+        let bucket_sound = match context.item.bucket() {
+            Some(tuff_vanilla_data::item::Bucket::Solid { place_sound, .. }) => Some(place_sound),
+            _ => None,
         };
-        let seed = self.rng.r#gen();
-        let sound = packets([framed(&play::Sound {
-            sound_event: sound.id(),
-            category: play::sound_category::BLOCKS,
-            position: center,
-            volume: (volume + 1.0) / 2.0,
-            pitch: pitch * 0.8,
-            seed,
-        })]);
-        self.send_sound_near(center, (volume + 1.0) / 2.0, Some(place.player.id), sound);
+        let solid_bucket = bucket_sound.is_some();
+        let place_sound = match (state.place_sound(), bucket_sound) {
+            (Some((_, volume, pitch)), Some(sound)) => Some((sound, volume, pitch)),
+            (Some((sound, volume, pitch)), None) => Some((sound, volume, pitch)),
+            (None, Some(sound)) => Some((sound, 1.0, 1.0)),
+            (None, None) => None,
+        };
+        if let Some((sound, volume, pitch)) = place_sound {
+            let seed = self.rng.r#gen();
+            let sound = packets([framed(&play::Sound {
+                sound_event: sound.id(),
+                category: play::sound_category::BLOCKS,
+                position: center,
+                volume: (volume + 1.0) / 2.0,
+                pitch: pitch * 0.8,
+                seed,
+            })]);
+            self.send_sound_near(center, (volume + 1.0) / 2.0, Some(place.player.id), sound);
+        }
         let outcome = if solid_bucket {
             ActionOutcome::Used {
                 off_hand: place.off_hand,

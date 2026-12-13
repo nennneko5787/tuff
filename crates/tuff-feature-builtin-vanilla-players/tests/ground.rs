@@ -564,7 +564,7 @@ fn trajectory_digest() -> u64 {
 #[tuff_core::watchdog]
 #[test]
 fn ground_water_lava_and_edge_trajectories_are_pinned() {
-    assert_eq!(trajectory_digest(), 7_983_973_558_371_645_011);
+    assert_eq!(trajectory_digest(), 13_262_283_244_264_259_210);
 }
 
 #[tuff_core::watchdog]

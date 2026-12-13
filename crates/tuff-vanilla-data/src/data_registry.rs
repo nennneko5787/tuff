@@ -81,10 +81,10 @@ mod tests {
                 "minecraft:frog_variant",
                 "minecraft:cat_variant",
                 "minecraft:cat_sound_variant",
-                "minecraft:cow_sound_variant",
                 "minecraft:cow_variant",
-                "minecraft:chicken_sound_variant",
+                "minecraft:cow_sound_variant",
                 "minecraft:chicken_variant",
+                "minecraft:chicken_sound_variant",
                 "minecraft:zombie_nautilus_variant",
                 "minecraft:painting_variant",
                 "minecraft:sulfur_cube_archetype",
@@ -102,6 +102,8 @@ mod tests {
                 "minecraft:decorated_pot_pattern",
                 "minecraft:block_transformer",
                 "minecraft:worldgen/block_state_provider",
+                "minecraft:block_sound_set",
+                "minecraft:dispense_behavior",
             ]
         );
         let flagged: Vec<&str> = ALL

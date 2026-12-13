@@ -14,9 +14,10 @@ import java.util.TreeSet;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.dispenser.DefaultDispenseItemBehavior;
-import net.minecraft.core.dispenser.DispenseItemBehavior;
-import net.minecraft.core.dispenser.ProjectileDispenseBehavior;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.dispenser.DispenseBehavior;
+import net.minecraft.core.dispenser.ShootProjectileDispenseBehavior;
 import net.minecraft.world.item.Item;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -191,6 +192,8 @@ public class RedstoneProperties {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(net.minecraft.data.registries.VanillaRegistries.createWorldLookup())
+            .forEach(net.minecraft.core.component.DataComponentInitializers.PendingComponents::apply);
 
         Map<Class<?>, String> components = new HashMap<>();
         for (Component component : COMPONENTS) {
@@ -302,17 +305,20 @@ public class RedstoneProperties {
                 }
             }
 
-            for (Map.Entry<Item, DispenseItemBehavior> entry : DispenserBlock.DISPENSER_REGISTRY.entrySet()) {
-                DispenseItemBehavior behavior = entry.getValue();
-                String kind;
-                if (behavior.getClass() == DefaultDispenseItemBehavior.class) {
-                    kind = "default";
-                } else if (behavior instanceof ProjectileDispenseBehavior) {
-                    kind = "projectile";
-                } else {
-                    kind = "special";
+            for (Item item : BuiltInRegistries.ITEM) {
+                Holder<List<DispenseBehavior>> holder =
+                    item.components().get(DataComponents.DISPENSE_BEHAVIOR);
+                if (holder == null) {
+                    continue;
                 }
-                out.println("dispense " + BuiltInRegistries.ITEM.getKey(entry.getKey()) + " " + kind);
+                String key = holder.unwrapKey().orElseThrow().identifier().getPath();
+                if (key.equals("default") || key.equals("equipment") || key.equals("spawn_egg")) {
+                    continue;
+                }
+                boolean projectile = holder.value().stream()
+                    .anyMatch(behavior -> behavior instanceof ShootProjectileDispenseBehavior);
+                out.println("dispense " + BuiltInRegistries.ITEM.getKey(item) + " "
+                    + (projectile ? "projectile" : "special"));
             }
         }
         if (!missing.isEmpty()) {

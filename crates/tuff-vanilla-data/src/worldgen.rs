@@ -283,6 +283,20 @@ pub enum MaterialRule {
     },
 }
 
+impl MaterialRule {
+    /// The block state the rule falls back to when no earlier rule matches.
+    /// 26.4 removed the noise settings' `default_block`; the data now spells
+    /// it as the unconditional tail of the rule.
+    pub fn fallback_block(&self) -> Option<BlockState> {
+        match self {
+            Self::Block(state) => Some(*state),
+            Self::Reference(named) => named.rule.fallback_block(),
+            Self::Sequence(rules) => rules.last().and_then(MaterialRule::fallback_block),
+            Self::Condition { .. } | Self::Bandlands | Self::OreVein { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum MaterialCondition {
     Reference(&'static NamedMaterialCondition),

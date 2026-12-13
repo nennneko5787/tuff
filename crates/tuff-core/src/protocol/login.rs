@@ -1,13 +1,15 @@
 use bytes::Bytes;
 use tuff_vanilla_data::packet::login::{Clientbound, Serverbound};
 
+use crate::net::crypto::SIGNATURE_LEN;
 use crate::protocol::Packet;
 use crate::protocol::custom::MAX_QUERY_PAYLOAD;
 use tuff_item::text::TextComponent;
 use tuff_wire::{PacketReader, PacketWriter};
 
 const MAX_USERNAME_BYTES: usize = 16 * 4;
-const MAX_KEY_BYTES: usize = 1024;
+/// `ByteBufCodecs.X509_XDH_PUBLIC_KEY` caps the DER at 256 + 128 bytes.
+const MAX_KEY_BYTES: usize = 256 + 128;
 
 /// Serverbound.
 #[derive(Debug, Clone, PartialEq, Eq, Packet)]
@@ -33,43 +35,72 @@ impl LoginDisconnect {
     }
 }
 
-/// Clientbound.
+/// Clientbound. The salt and the server's X25519 public key.
 #[derive(Debug, Clone, PartialEq, Eq, Packet)]
-#[packet(id = Clientbound::Hello)]
-pub struct EncryptionRequest {
+#[packet(id = Clientbound::Key)]
+pub struct Key {
+    #[packet(long)]
+    pub salt: i64,
     #[packet(max = 20 * 4)]
     pub server_id: String,
     #[packet(max = MAX_KEY_BYTES)]
     pub public_key: Bytes,
-    #[packet(max = MAX_KEY_BYTES)]
-    pub verify_token: Bytes,
     pub should_authenticate: bool,
 }
 
-/// Serverbound. Both fields are encrypted with the server's RSA public key.
-#[derive(Clone, PartialEq, Eq, Packet)]
-#[packet(id = Serverbound::Key)]
-pub struct EncryptionResponse {
-    #[packet(max = MAX_KEY_BYTES)]
-    pub shared_secret: Bytes,
-    #[packet(max = MAX_KEY_BYTES)]
-    pub verify_token: Bytes,
+/// Serverbound. The client's X25519 public key and its HMAC signature.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyResponse {
+    pub public_key: Bytes,
+    pub signature: [u8; SIGNATURE_LEN],
 }
 
-impl std::fmt::Debug for EncryptionResponse {
+impl std::fmt::Debug for KeyResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EncryptionResponse")
+        f.debug_struct("KeyResponse")
             .field(
-                "shared_secret",
-                &format_args!("<{} bytes redacted>", self.shared_secret.len()),
+                "public_key",
+                &format_args!("<{} bytes redacted>", self.public_key.len()),
             )
             .field(
-                "verify_token",
-                &format_args!("<{} bytes redacted>", self.verify_token.len()),
+                "signature",
+                &format_args!("<{} bytes>", self.signature.len()),
             )
             .finish()
     }
 }
+
+impl Packet for KeyResponse {
+    const ID: i32 = Serverbound::Key.id();
+
+    fn encode(&self, w: &mut PacketWriter) {
+        w.write_prefixed_bytes(&self.public_key);
+        w.write_bytes(&self.signature);
+    }
+
+    fn decode(r: &mut PacketReader) -> tuff_wire::Result<Self> {
+        let public_key = r.read_prefixed_bytes(MAX_KEY_BYTES)?;
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature.copy_from_slice(&r.read_bytes(SIGNATURE_LEN)?);
+        Ok(Self {
+            public_key,
+            signature,
+        })
+    }
+}
+
+/// Clientbound. Asks the client to acknowledge and then enable the listed
+/// connection options (`1` = encryption, `2` = compression).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Packet)]
+#[packet(id = Clientbound::ApplyOptions)]
+pub struct ApplyOptions {
+    pub options: u8,
+}
+
+/// Serverbound. Acknowledges [`ApplyOptions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Packet)]
+#[packet(id = Serverbound::OptionsApplied)]
+pub struct OptionsApplied;
 
 /// Serverbound. Acknowledges Login Success and moves to configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Packet)]
@@ -78,7 +109,7 @@ pub struct LoginAcknowledged;
 
 /// Clientbound.
 #[derive(Debug, Clone, PartialEq, Eq, Packet)]
-#[packet(id = Clientbound::LoginCompression)]
+#[packet(id = Clientbound::SetupCompression)]
 pub struct SetCompression {
     #[packet(var_int)]
     pub threshold: i32,
@@ -174,16 +205,18 @@ mod tests {
             name: "Notch".into(),
             uuid: 0x069a79f444e94726a5befca90e38aaf5,
         });
-        roundtrip(EncryptionRequest {
-            server_id: String::new(),
+        roundtrip(Key {
+            salt: 1234,
+            server_id: "server".into(),
             public_key: Bytes::from_static(&[1, 2, 3]),
-            verify_token: Bytes::from_static(&[4, 5, 6, 7]),
             should_authenticate: true,
         });
-        roundtrip(EncryptionResponse {
-            shared_secret: Bytes::from_static(&[9; 128]),
-            verify_token: Bytes::from_static(&[8; 128]),
+        roundtrip(KeyResponse {
+            public_key: Bytes::from_static(&[9; 44]),
+            signature: [8; 32],
         });
+        roundtrip(ApplyOptions { options: 1 });
+        roundtrip(OptionsApplied);
         roundtrip(LoginDisconnect::new(&TextComponent::new("bye")));
         roundtrip(LoginAcknowledged);
         roundtrip(SetCompression { threshold: 256 });

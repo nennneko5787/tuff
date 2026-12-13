@@ -359,10 +359,10 @@ pub fn static_path_type(pos: BlockPos, block: BlockLookup, min_y: i32) -> PathTy
         PathType::Open | PathType::Water | PathType::Lava | PathType::Walkable => PathType::Open,
         PathType::Fire => PathType::Fire,
         PathType::Damaging => PathType::Damaging,
-        PathType::StickyHoney => PathType::StickyHoney,
+        PathType::Sticky => PathType::Sticky,
         PathType::PowderSnow => PathType::OnTopOfPowderSnow,
         PathType::DamageCautious => PathType::DamageCautious,
-        PathType::Trapdoor => PathType::OnTopOfTrapdoor,
+        PathType::DropDown => PathType::OnTopOfDropDown,
         _ => neighbour_path_type(pos, block, PathType::Walkable),
     }
 }
@@ -558,7 +558,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             kind = match state_path_type((self.block)(below)) {
                 PathType::Fire | PathType::Lava => PathType::Fire,
                 PathType::Damaging => PathType::Damaging,
-                PathType::Cocoa => PathType::Cocoa,
                 PathType::Fence if below != self.mob.block_pos() => PathType::Fence,
                 PathType::Fence => PathType::Open,
                 PathType::Walkable | PathType::Open | PathType::Water => PathType::Open,
@@ -809,7 +808,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         };
         let above = self.cached_type(x, y + 1, z);
         let here = self.cached_type(x, y, z);
-        let jump = if self.mob.malus(above) >= 0.0 && here != PathType::StickyHoney {
+        let jump = if self.mob.malus(above) >= 0.0 && here != PathType::Sticky {
             self.mob.max_up_step.max(1.0).floor() as i32
         } else {
             0
@@ -860,7 +859,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         };
         let above = self.cached_type(x, y + 1, z);
         let here = self.cached_type(x, y, z);
-        let jump = if self.mob.malus(above) >= 0.0 && here != PathType::StickyHoney {
+        let jump = if self.mob.malus(above) >= 0.0 && here != PathType::Sticky {
             self.mob.max_up_step.max(1.0).floor() as i32
         } else {
             0
@@ -872,7 +871,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             out.push(up);
         }
         if let Some(down) = down.filter(|n| self.vertical_valid(*n, current))
-            && here != PathType::Trapdoor
+            && here != PathType::DropDown
         {
             out.push(down);
         }
@@ -1188,7 +1187,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             && jump > 0
             && (kind != PathType::Fence || self.mob.can_walk_over_fences)
             && kind != PathType::UnpassableRail
-            && kind != PathType::Trapdoor
+            && kind != PathType::DropDown
             && kind != PathType::PowderSnow
         {
             return self.jump_on(x, y, z, jump, height, direction, here);

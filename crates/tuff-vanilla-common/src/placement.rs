@@ -171,12 +171,10 @@ fn is_water_source(state: BlockState) -> bool {
 
 /// Any water, source or flowing: what makes a concrete powder block
 /// solidify, as opposed to [`is_water_source`]'s stricter check (used for
-/// waterlogging, which only takes a full source).
+/// waterlogging, which only takes a full source). 26.4 has one water fluid
+/// entry; flowing is a property of the fluid state, not a separate fluid.
 fn is_water_fluid(state: BlockState) -> bool {
-    matches!(
-        state.fluid_state().fluid(),
-        tuff_vanilla_data::fluid::Fluid::Water | tuff_vanilla_data::fluid::Fluid::FlowingWater
-    )
+    state.fluid_state().fluid() == tuff_vanilla_data::fluid::Fluid::Water
 }
 
 /// Whether `pos` is water itself, or touches water on any of its six

@@ -625,7 +625,7 @@ fn flight_with_a_watcher_is_deterministic() {
     let start = std::time::Instant::now();
     let digest = flight_digest(21, 6000);
     eprintln!("flight_digest took {:?}", start.elapsed());
-    assert_eq!(digest, 1530888893334713293, "{digest}");
+    assert_eq!(digest, 12844654381345977765, "{digest}");
 }
 
 fn scanning_trace(target: [f64; 3], yaw: f32) -> u64 {

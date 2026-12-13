@@ -16,6 +16,7 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
@@ -62,8 +63,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
  *
  * Output lines:
  *   state <id> <requires correct tool 0/1> <destroy speed, -1 = unbreakable>
- *         <sturdy faces> <flags> <full faces> <break sound> <step sound> <place sound>
- *         <hit sound> <fall sound> <sound volume> <sound pitch>
+ *         <sturdy faces> <flags> <full faces> <block sound set: "-" or key>
  *         <collision boxes: "-" or minX,minY,minZ,maxX,maxY,maxZ;...>
  *         <outline boxes, the same way>
  *     Boxes of blocks with a per-position offset are listed unshifted.
@@ -196,7 +196,7 @@ public class BlockProperties {
         new Kind("cake", CakeBlock.class, CandleCakeBlock.class),
         new Kind("coral_wall_fan", BaseCoralWallFanBlock.class, CoralWallFanBlock.class),
         new Kind("coral", BaseCoralPlantTypeBlock.class, CoralFanBlock.class, CoralPlantBlock.class),
-        new Kind("amethyst_cluster", AmethystClusterBlock.class),
+        new Kind("amethyst_cluster", AmethystClusterBlock.class, AbstractCrystalClusterBlock.class),
         new Kind("hanging_roots", HangingRootsBlock.class),
         new Kind("spore_blossom", SporeBlossomBlock.class),
         new Kind("cocoa", CocoaBlock.class),
@@ -382,6 +382,7 @@ public class BlockProperties {
     private static final Class<?>[] UNMODELED = {
         AbstractSkullBlock.class, BarrierBlock.class, BaseFireBlock.class, BellBlock.class,
         BigDripleafStemBlock.class, BrushableBlock.class, BubbleColumnBlock.class, ChorusFlowerBlock.class,
+        IcicleBlock.class, JukeboxBlock.class, SpeleothemBlock.class,
         ChorusPlantBlock.class, ConcretePowderBlock.class, ConduitBlock.class, CoralBlock.class,
         EndGatewayBlock.class, EndPortalBlock.class, FallingBlock.class, FireBlock.class,
         FlowerPotBlock.class, FrogspawnBlock.class, HangingMossBlock.class, HeavyCoreBlock.class,
@@ -514,11 +515,11 @@ public class BlockProperties {
                     fullFaces |= 1 << 13;
                 }
 
-                SoundType sound = state.getSoundType();
+                String soundSet = state.getSounds()
+                    .map(key -> key.identifier().toString())
+                    .orElse("-");
                 out.println("state " + id + " " + (state.requiresCorrectToolForDrops() ? 1 : 0) + " " + destroySpeed
-                    + " " + sturdy + " " + flags + " " + fullFaces + " " + sound(sound.getBreakSound()) + " " + sound(sound.getStepSound())
-                    + " " + sound(sound.getPlaceSound()) + " " + sound(sound.getHitSound()) + " "
-                    + sound(sound.getFallSound()) + " " + sound.getVolume() + " " + sound.getPitch() + " "
+                    + " " + sturdy + " " + flags + " " + fullFaces + " " + soundSet + " "
                     + boxes(collision) + " " + boxes(outline));
                 int rotated = Block.BLOCK_STATE_REGISTRY.getId(state.rotate(Rotation.CLOCKWISE_90));
                 int leftRight = Block.BLOCK_STATE_REGISTRY.getId(state.mirror(Mirror.LEFT_RIGHT));
@@ -663,7 +664,7 @@ public class BlockProperties {
                         kind2 = "liquid";
                     } else if (block instanceof SimpleWaterloggedBlock) {
                         kind2 = "waterlogged";
-                        taken = Fluids.WATER.getBucket();
+                        taken = BuiltInRegistries.ITEM.getValue(Fluids.WATER.getBucket());
                     } else {
                         kind2 = "whole";
                         for (Item item : BuiltInRegistries.ITEM) {
@@ -673,7 +674,8 @@ public class BlockProperties {
                         }
                     }
                     if (taken == null) {
-                        taken = block.defaultBlockState().getFluidState().getType().getBucket();
+                        ResourceKey<Item> bucket = block.defaultBlockState().getFluidState().getType().getBucket();
+                        taken = bucket == null ? null : BuiltInRegistries.ITEM.getValue(bucket);
                     }
                     if (taken == null || taken == net.minecraft.world.item.Items.AIR) {
                         throw new IllegalStateException(name + " is a bucket pickup with no bucket");

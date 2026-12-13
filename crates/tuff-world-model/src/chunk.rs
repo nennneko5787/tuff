@@ -18,7 +18,41 @@ use tuff_nbt::{Compound, Tag, TagType};
 use tuff_wire::PacketWriter;
 
 pub const SECTION_VOLUME: usize = 4096;
-pub const BIOME_VOLUME: usize = 64;
+/// 26.4 stores one biome per block, like the block grid.
+pub const BIOME_VOLUME: usize = 4096;
+/// The worldgen biome source samples 4x4x4 quart cells; a proto chunk
+/// keeps those until it becomes a [`Chunk`].
+pub const QUART_BIOME_VOLUME: usize = 64;
+
+/// Repeats each 4x4x4 quart biome over the 16x16x16 block grid.
+pub fn expand_quart_biomes(quart: &[u16; QUART_BIOME_VOLUME], out: &mut [u16; BIOME_VOLUME]) {
+    for qy in 0..4 {
+        for qz in 0..4 {
+            for qx in 0..4 {
+                let biome = quart[qy * 16 + qz * 4 + qx];
+                for y in 0..4 {
+                    for z in 0..4 {
+                        for x in 0..4 {
+                            out[((qy * 4 + y) << 8) | ((qz * 4 + z) << 4) | (qx * 4 + x)] = biome;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The quart cell at each 4x4x4 corner of a per-block biome grid.
+pub fn collapse_quart_biomes(blocks: &[u16; BIOME_VOLUME]) -> [u16; QUART_BIOME_VOLUME] {
+    let mut quart = [0; QUART_BIOME_VOLUME];
+    for (i, biome) in quart.iter_mut().enumerate() {
+        let x = (i & 3) * 4;
+        let z = ((i >> 2) & 3) * 4;
+        let y = ((i >> 4) & 3) << 8;
+        *biome = blocks[y | z << 4 | x];
+    }
+    quart
+}
 pub const LIGHT_BYTES: usize = 2048;
 pub const MASK_WORDS: usize = SECTION_VOLUME / 64;
 /// One bit per block of a section, bit `i & 63` of word `i >> 6`.
@@ -565,8 +599,8 @@ impl Biomes {
     }
 }
 
-/// A 16x16x16 cube of blocks with its 4x4x4 biome grid. Block indices are
-/// `y << 8 | z << 4 | x`; biome indices `y << 4 | z << 2 | x`.
+/// A 16x16x16 cube of blocks with its 16x16x16 biome grid. Block and
+/// biome indices are both `y << 8 | z << 4 | x`.
 #[derive(Clone, Debug)]
 pub struct Section {
     blocks: Blocks,
@@ -933,7 +967,7 @@ impl Section {
         }
     }
 
-    /// Replaces biome cells where `pick` (given the quart index and the
+    /// Replaces biome cells where `pick` (given the block index and the
     /// current biome) returns a different one; returns how many changed.
     fn replace_biomes(&mut self, mut pick: impl FnMut(usize, u16) -> Option<u16>) -> usize {
         let mut cells = Box::new([0u16; BIOME_VOLUME]);
@@ -1226,22 +1260,17 @@ impl Chunk {
         }
     }
 
-    /// Biome at chunk-local block `x`/`z` and absolute `y`, at quart
-    /// resolution.
+    /// Biome at chunk-local block `x`/`z` (only the low four bits are used)
+    /// and absolute `y`.
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         match self.locate(x, y, z) {
-            Some((section, _)) => {
-                let local_y = ((y - self.shape.min_y) & 15) >> 2;
-                self.sections[section]
-                    .biome(((local_y << 4) | (((z & 15) >> 2) << 2) | ((x & 15) >> 2)) as usize)
-            }
+            Some((section, index)) => self.sections[section].biome(index),
             None => plains(),
         }
     }
 
-    /// Sets every biome cell for which `pick(x, y, z, current)` (chunk-local
-    /// block coordinates of the cell's corner) names another biome; returns
-    /// how many cells changed.
+    /// Sets every biome where `pick(x, y, z, current)` (chunk-local block
+    /// coordinates) names another biome; returns how many cells changed.
     pub fn fill_biomes(
         &mut self,
         mut pick: impl FnMut(i32, i32, i32, u16) -> Option<u16>,
@@ -1251,9 +1280,9 @@ impl Chunk {
         for index in 0..self.sections.len() {
             let base = min_y + index as i32 * 16;
             changed += Arc::make_mut(&mut self.sections[index]).replace_biomes(|i, current| {
-                let x = (i & 3) as i32 * 4;
-                let z = ((i >> 2) & 3) as i32 * 4;
-                let y = base + (i >> 4) as i32 * 4;
+                let x = (i & 15) as i32;
+                let z = ((i >> 4) & 15) as i32;
+                let y = base + ((i >> 8) & 15) as i32;
                 pick(x, y, z, current)
             });
         }

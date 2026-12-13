@@ -300,8 +300,8 @@ public class FluidProperties {
                 }
                 String name = BuiltInRegistries.FLUID.getKey(fluid).toString();
                 out.println("fluid " + name + " " + (fluid.defaultFluidState().isSource() ? 1 : 0) + " "
-                    + BuiltInRegistries.FLUID.getKey(flowing.getSource()) + " "
-                    + BuiltInRegistries.FLUID.getKey(flowing.getFlowing()) + " "
+                    + BuiltInRegistries.FLUID.getKey(flowing.getSource().getType()) + " "
+                    + BuiltInRegistries.FLUID.getKey(flowing.getFlowing(1).getType()) + " "
                     + fluid.getTickDelay(reader(false)) + " " + fluid.getTickDelay(reader(true)) + " "
                     + intCall(flowing, "getDropOff", false) + " " + intCall(flowing, "getDropOff", true) + " "
                     + intCall(flowing, "getSlopeFindDistance", false) + " "
@@ -311,7 +311,7 @@ public class FluidProperties {
             int fluidStates = Fluid.FLUID_STATE_REGISTRY.size();
             for (int id = 0; id < fluidStates; id++) {
                 FluidState state = Fluid.FLUID_STATE_REGISTRY.byId(id);
-                boolean falling = state.hasProperty(FlowingFluid.FALLING) && state.getValue(FlowingFluid.FALLING);
+                boolean falling = state.isFalling();
                 out.println("fluid_state " + id + " " + BuiltInRegistries.FLUID.getKey(state.getType()) + " "
                     + state.getAmount() + " " + (falling ? 1 : 0) + " " + (state.isSource() ? 1 : 0) + " "
                     + state.getOwnHeight() + " " + Block.BLOCK_STATE_REGISTRY.getId(state.createLegacyBlock()));
@@ -327,7 +327,8 @@ public class FluidProperties {
                     StringBuilder bits = new StringBuilder();
                     for (Fluid other : fluids) {
                         for (Direction direction : Direction.values()) {
-                            bits.append(state.canBeReplacedWith(level, BlockPos.ZERO, other, direction) ? '1' : '0');
+                            bits.append(state.canBeReplacedWith(level, BlockPos.ZERO,
+                                other.defaultFluidState(), direction) ? '1' : '0');
                         }
                     }
                     out.println("replaceable " + id + " " + same + " " + bits);
@@ -355,7 +356,7 @@ public class FluidProperties {
                             continue;
                         }
                         if (((LiquidBlockContainer) block).canPlaceLiquid(null, new Level().with(BlockPos.ZERO, state),
-                                BlockPos.ZERO, state, fluid)) {
+                                BlockPos.ZERO, state, fluid.defaultFluidState())) {
                             mask |= 1 << i;
                             if (!fluid.defaultFluidState().isSource()) {
                                 throw new IllegalStateException("unmodeled flowing placement into " + state);

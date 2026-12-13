@@ -924,6 +924,7 @@ mod explorer {
                     entities: EntityWrite::Keep,
                     pois: EntityWrite::Keep,
                     ticket: None,
+                    encoded_ok: true,
                 }],
             )
             .await

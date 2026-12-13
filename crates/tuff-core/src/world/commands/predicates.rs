@@ -291,8 +291,8 @@ impl PredicateWorld for RegionView<'_> {
     }
 
     fn raining(&self) -> bool {
-        let kind = self.shared.dimension(self.dimension).kind;
-        kind.has_skylight && !kind.has_ceiling && self.shared.weather.borrow().is_raining()
+        self.shared.dimension(self.dimension).can_have_weather()
+            && self.shared.weather.borrow().is_raining()
     }
 
     fn thundering(&self) -> bool {

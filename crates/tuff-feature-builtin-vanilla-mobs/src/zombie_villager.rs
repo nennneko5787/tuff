@@ -27,9 +27,9 @@ use tuff_nbt::{Compound, Tag};
 
 /// Data after the zombie's: converting, then the villager data and
 /// whether it is final.
-const CONVERTING: u8 = data::SPECIES + 1;
-const VILLAGER_DATA: u8 = data::SPECIES + 2;
-const DATA_FINALIZED: u8 = data::SPECIES + 3;
+const CONVERTING: u8 = data::SPECIES + 2;
+const VILLAGER_DATA: u8 = data::SPECIES + 3;
+const DATA_FINALIZED: u8 = data::SPECIES + 4;
 
 const CONVERSION_MIN: i32 = 3600;
 const CONVERSION_SPREAD: i32 = 2401;

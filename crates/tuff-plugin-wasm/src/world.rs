@@ -311,8 +311,10 @@ pub async fn read_biomes(
 pub async fn write_biomes(shared: Arc<Shared>, writes: Vec<BiomeWrite>) -> usize {
     let mut changed = 0;
     for write in writes {
-        let quantize = |pos: BlockPos| BlockPos::new(pos.x & !3, pos.y & !3, pos.z & !3);
-        let (min, max) = (quantize(write.min), quantize(write.max));
+        let quantize_low = |pos: BlockPos| BlockPos::new(pos.x & !3, pos.y & !3, pos.z & !3);
+        let quantize_high =
+            |pos: BlockPos| BlockPos::new((pos.x & !3) + 3, (pos.y & !3) + 3, (pos.z & !3) + 3);
+        let (min, max) = (quantize_low(write.min), quantize_high(write.max));
         let mut regions = std::collections::BTreeSet::new();
         for z in (min.z >> 4)..=(max.z >> 4) {
             for x in (min.x >> 4)..=(max.x >> 4) {

@@ -10,7 +10,9 @@ use crate::structure::{References, StructureStart};
 
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
-use tuff_world_model::chunk::{BIOME_VOLUME, Chunk, ChunkShape, Section};
+use tuff_world_model::chunk::{
+    BIOME_VOLUME, Chunk, ChunkShape, QUART_BIOME_VOLUME, Section, collapse_quart_biomes, plains,
+};
 use tuff_world_model::pos::ChunkPos;
 
 use tuff_datapack::tags::{FLAG_BLOCKS_MOTION, FLAG_BLOCKS_MOTION_NO_LEAVES};
@@ -53,9 +55,15 @@ pub struct ProtoChunk {
     pub pos: ChunkPos,
     pub shape: ChunkShape,
     pub stage: Stage,
+    /// The obfuscated seed that turns quart biomes into per-block biomes,
+    /// where the generator knows it.
+    pub zoom_seed: Option<i64>,
     /// Their biomes are only filled in by [`ProtoChunk::into_chunk`].
     sections: Vec<Section>,
     biomes: Vec<u16>,
+    /// Per-block biomes after 26.4's upscale, when the generator computed
+    /// them; otherwise derived from the quart biomes.
+    block_biomes: Option<Vec<u16>>,
     /// First available y per column, or `None` until primed.
     heightmaps: [Option<Box<[i32; 256]>>; 6],
     /// Whether every block write so far kept the worldgen heightmaps
@@ -86,8 +94,10 @@ impl ProtoChunk {
             pos,
             shape,
             stage: Stage::Terrain,
+            zoom_seed: None,
             sections: vec![Section::uniform(air, 0); shape.sections()],
-            biomes: vec![0; 16 * (shape.height as usize / 4)],
+            biomes: vec![0; shape.sections() * QUART_BIOME_VOLUME],
+            block_biomes: None,
             heightmaps: Default::default(),
             worldgen_maps_exact: true,
             post_processing: Vec::new(),
@@ -115,13 +125,19 @@ impl ProtoChunk {
         biomes: Vec<u16>,
     ) -> Self {
         assert_eq!(sections.len(), shape.sections());
-        assert_eq!(biomes.len(), shape.sections() * BIOME_VOLUME);
+        assert_eq!(biomes.len(), shape.sections() * QUART_BIOME_VOLUME);
+        let block_biomes = sections
+            .iter()
+            .flat_map(|section| (0..BIOME_VOLUME).map(|i| section.biome(i)))
+            .collect();
         Self {
             pos,
             shape,
             stage: Stage::Decoration,
+            zoom_seed: None,
             sections,
             biomes,
+            block_biomes: Some(block_biomes),
             heightmaps: Default::default(),
             worldgen_maps_exact: false,
             post_processing: Vec::new(),
@@ -393,6 +409,12 @@ impl ProtoChunk {
         self.biomes = biomes;
     }
 
+    /// Stores the already-upscaled per-block biomes (section by section).
+    pub fn set_block_biomes(&mut self, biomes: Vec<u16>) {
+        assert_eq!(biomes.len(), self.shape.sections() * BIOME_VOLUME);
+        self.block_biomes = Some(biomes);
+    }
+
     /// The biome at chunk-relative quart `qx`, `qz` and absolute quart `qy`,
     /// clamped to the chunk's height like the game's.
     pub fn biome(&self, qx: i32, qy: i32, qz: i32) -> u16 {
@@ -525,16 +547,59 @@ impl ProtoChunk {
         }
     }
 
+    /// The biome at chunk-local `x`/`z` and absolute `y`, after the
+    /// block-resolution upscale 26.4 applies to a full chunk.
+    pub fn block_biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        if let Some(grid) = &self.block_biomes {
+            if !self.shape.contains_y(y) {
+                return plains();
+            }
+            let section = ((y - self.shape.min_y) >> 4) as usize;
+            let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
+            return grid[section * BIOME_VOLUME + index];
+        }
+        let (wx, wz) = (self.min_x() + x, self.min_z() + z);
+        let Some(seed) = self.zoom_seed else {
+            return self.biome(wx >> 2, y >> 2, wz >> 2);
+        };
+        let cell = |coord: i32| ((coord + 2) >> 2).min(4);
+        let (cx, cy, cz) = (cell(x), cell(y & 15), cell(z));
+        let quart_y = (y - (y & 15)) >> 2;
+        let biome = self.biome(cx - 1, quart_y + cy - 1, cz - 1);
+        let uniform = (0..=1).all(|dy| {
+            (0..=1).all(|dz| {
+                (0..=1)
+                    .all(|dx| self.biome(cx - 1 + dx, quart_y + cy - 1 + dy, cz - 1 + dz) == biome)
+            })
+        });
+        if uniform {
+            return biome;
+        }
+        let [qx, qy, qz] = crate::biome_zoom::zoom(seed, wx, y, wz);
+        self.biome(qx, qy, qz)
+    }
+
     /// A live chunk as a decorated proto chunk, for features grown in the
     /// world.
     pub fn from_chunk(pos: ChunkPos, chunk: &Chunk) -> Self {
         let shape = chunk.shape();
         let mut proto = Self::new(pos, shape);
         proto.sections = chunk.sections().cloned().collect();
-        for (index, section) in chunk.sections().enumerate() {
+        let mut block_biomes = Vec::with_capacity(shape.sections() * BIOME_VOLUME);
+        for section in chunk.sections() {
             for i in 0..BIOME_VOLUME {
-                proto.biomes[index * BIOME_VOLUME + i] = section.biome(i);
+                block_biomes.push(section.biome(i));
             }
+        }
+        proto.block_biomes = Some(block_biomes);
+        for (index, section) in chunk.sections().enumerate() {
+            let mut grid = Box::new([0u16; BIOME_VOLUME]);
+            for (i, biome) in grid.iter_mut().enumerate() {
+                *biome = section.biome(i);
+            }
+            let quart = collapse_quart_biomes(&grid);
+            proto.biomes[index * QUART_BIOME_VOLUME..(index + 1) * QUART_BIOME_VOLUME]
+                .copy_from_slice(&quart);
         }
         proto.heightmaps = Default::default();
         proto.worldgen_maps_exact = false;
@@ -543,18 +608,31 @@ impl ProtoChunk {
     }
 
     pub fn into_chunk(self) -> Chunk {
+        let shape = self.shape;
+        let min_y = shape.min_y;
+        let mut grids = Vec::with_capacity(self.sections.len());
+        for index in 0..self.sections.len() {
+            let mut grid = Box::new([0u16; BIOME_VOLUME]);
+            let base = min_y + index as i32 * 16;
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        grid[(y << 8 | z << 4 | x) as usize] = self.block_biome(x, base + y, z);
+                    }
+                }
+            }
+            grids.push(grid);
+        }
         let sections = self
             .sections
             .into_iter()
-            .zip(self.biomes.as_chunks::<BIOME_VOLUME>().0)
-            .map(|(mut section, biomes)| {
-                let mut grid = Box::new([0u16; BIOME_VOLUME]);
-                grid.copy_from_slice(biomes.as_slice());
+            .zip(grids)
+            .map(|(mut section, grid)| {
                 section.set_biomes(grid);
                 section
             })
             .collect();
-        Chunk::from_sections(self.shape, sections, None)
+        Chunk::from_sections(shape, sections, None)
     }
 }
 

@@ -43,7 +43,7 @@ pub struct Conduits {
 fn water_at(world: &dyn RegionWorld, pos: BlockPos) -> bool {
     world
         .block(pos)
-        .is_some_and(|s| matches!(s.fluid_state().fluid(), Fluid::Water | Fluid::FlowingWater))
+        .is_some_and(|s| s.fluid_state().fluid() == Fluid::Water)
 }
 
 fn frame_size(world: &dyn RegionWorld, pos: BlockPos) -> Option<usize> {

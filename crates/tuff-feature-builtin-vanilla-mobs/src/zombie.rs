@@ -28,10 +28,11 @@ const BABY_SPEED_ID: &str = "minecraft:baby";
 const BABY_SPEED_BONUS: f64 = 0.5;
 pub const BABY_CHANCE: f32 = 0.05;
 const NAUTILUS_SHELL_CHANCE: f32 = 0.03;
-/// Zombie data after the baby flag: the (unused) special type and whether
-/// it is turning into a drowned.
+/// Zombie data after the baby flag: the (unused) special type, whether it is
+/// turning into a drowned, and whether it is turning into a frostbite.
 const SPECIAL_TYPE: u8 = data::SPECIES - 1;
 const DROWNED_CONVERSION: u8 = data::SPECIES;
+const FROSTBITE_CONVERSION: u8 = data::SPECIES + 1;
 
 /// Zombies that answer a zombie's call for help.
 pub const ZOMBIE_ALERTS: &[EntityType] = &[
@@ -78,6 +79,7 @@ pub struct Zombie {
     can_break_doors: bool,
     in_water_time: i32,
     conversion: Option<i32>,
+    frostbite_conversion: bool,
 }
 
 impl MobCore {
@@ -538,6 +540,10 @@ impl Species for Zombie {
                 DROWNED_CONVERSION,
                 MetadataValue::Boolean(self.conversion.is_some()),
             ),
+            (
+                FROSTBITE_CONVERSION,
+                MetadataValue::Boolean(self.frostbite_conversion),
+            ),
         ]
     }
 
@@ -770,9 +776,11 @@ pub fn register(registry: &mut tuff_core::world::entity::Registry) {
     registry.register(EntityType::Zombie, super::load::<Zombie>);
     registry.register(EntityType::Husk, super::load::<Zombie>);
     registry.register(EntityType::Drowned, super::load::<Zombie>);
+    registry.register(EntityType::Frostbite, super::load::<Zombie>);
     registry.register_spawn_rule(EntityType::Zombie, super::spawning::monster_rule);
     registry.register_spawn_rule(EntityType::Husk, super::spawning::monster_under_sky_rule);
     registry.register_spawn_rule(EntityType::Drowned, super::spawning::drowned_rule);
+    registry.register_spawn_rule(EntityType::Frostbite, super::spawning::monster_rule);
 }
 
 #[cfg(test)]
@@ -799,13 +807,19 @@ mod tests {
         let boolean = MetadataValue::Boolean(false).type_id() as u8;
         let varint = MetadataValue::VarInt(0).type_id() as u8;
         let zombie = EntityType::Zombie.data_layout();
-        assert_eq!(zombie.len(), DROWNED_CONVERSION as usize + 1);
+        assert_eq!(zombie.len(), FROSTBITE_CONVERSION as usize + 1);
         assert_eq!(zombie[data::LIVING_FLAGS as usize], byte);
         assert_eq!(zombie[data::MOB_FLAGS as usize], byte);
-        assert_eq!(zombie[data::BABY as usize..], [boolean, varint, boolean]);
+        assert_eq!(
+            zombie[data::BABY as usize..],
+            [boolean, varint, boolean, boolean]
+        );
         let drowned = EntityType::Drowned.data_layout();
-        assert_eq!(drowned.len(), DROWNED_CONVERSION as usize + 1);
-        assert_eq!(drowned[data::BABY as usize..], [boolean, varint, boolean]);
+        assert_eq!(drowned.len(), FROSTBITE_CONVERSION as usize + 1);
+        assert_eq!(
+            drowned[data::BABY as usize..],
+            [boolean, varint, boolean, boolean]
+        );
         assert_eq!(
             EntityType::Skeleton.data_layout().len(),
             data::BABY as usize + 1,

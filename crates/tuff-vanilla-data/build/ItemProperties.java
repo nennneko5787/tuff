@@ -4,6 +4,7 @@ import java.nio.file.Path;
 
 import net.minecraft.SharedConstants;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.BannerItem;
 import net.minecraft.world.item.BucketItem;
@@ -13,6 +14,7 @@ import net.minecraft.world.item.SolidBucketItem;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.util.CommonColors;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStackTemplate;
@@ -44,6 +46,8 @@ public class ItemProperties {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(net.minecraft.data.registries.VanillaRegistries.createWorldLookup())
+            .forEach(net.minecraft.core.component.DataComponentInitializers.PendingComponents::apply);
         try (PrintWriter out = new PrintWriter(Files.newBufferedWriter(Path.of(args[0])))) {
             for (Item item : BuiltInRegistries.ITEM) {
                 ItemStackTemplate remainder = item.getCraftingRemainder();
@@ -59,7 +63,8 @@ public class ItemProperties {
             }
             for (DyeColor color : DyeColor.values()) {
                 out.println("dye " + color.getName() + " " + color.getId() + " "
-                    + color.getTextureDiffuseColor() + " " + color.getFireworkColor());
+                    + CommonColors.TEXTURE_TINT_COLORS.pick(color) + " "
+                    + FireworkExplosion.defaultFireworkTint(color));
             }
             for (Item item : BuiltInRegistries.ITEM) {
                 if (item instanceof BannerItem banner) {
@@ -77,12 +82,14 @@ public class ItemProperties {
                 out.println("stat_type " + BuiltInRegistries.STAT_TYPE.getKey(type) + " "
                     + type.getRegistry().key().identifier());
             }
-            java.lang.reflect.Field boatType = net.minecraft.world.item.BoatItem.class.getDeclaredField("entityType");
-            boatType.setAccessible(true);
             for (Item item : BuiltInRegistries.ITEM) {
-                if (item instanceof net.minecraft.world.item.BoatItem boat) {
+                if (item instanceof net.minecraft.world.item.BoatItem) {
+                    var data = item.components().get(DataComponents.ENTITY_DATA);
+                    if (data == null) {
+                        throw new IllegalStateException(BuiltInRegistries.ITEM.getKey(item) + " has no entity data");
+                    }
                     out.println("boat " + BuiltInRegistries.ITEM.getKey(item) + " "
-                        + BuiltInRegistries.ENTITY_TYPE.getKey((net.minecraft.world.entity.EntityType<?>) boatType.get(boat)));
+                        + BuiltInRegistries.ENTITY_TYPE.getKey(data.type()));
                 }
             }
             java.lang.reflect.Field placeSound = SolidBucketItem.class.getDeclaredField("placeSound");
@@ -104,9 +111,11 @@ public class ItemProperties {
                     out.println("bucket " + name + " " + fluid + " " + (item instanceof MobBucketItem ? 1 : 0)
                         + " " + mobType);
                 } else if (item instanceof SolidBucketItem bucket) {
-                    SoundEvent sound = (SoundEvent) placeSound.get(bucket);
+                    @SuppressWarnings("unchecked")
+                    net.minecraft.core.Holder<SoundEvent> sound =
+                        (net.minecraft.core.Holder<SoundEvent>) placeSound.get(bucket);
                     out.println("solid_bucket " + name + " " + BuiltInRegistries.BLOCK.getKey(bucket.getBlock()) + " "
-                        + sound.location());
+                        + sound.value().location());
                 }
             }
         }

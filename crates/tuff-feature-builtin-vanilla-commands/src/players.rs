@@ -552,10 +552,12 @@ impl Executor for Effect {
         executor_future(async move {
             let literals = ctx.literals();
             let effect = match ctx.arg("effect") {
-                Some(Value::Resource(name)) => Some(
-                    MobEffect::from_name(name)
-                        .ok_or_else(|| CommandError::simple("command.unknown.argument"))?,
-                ),
+                Some(Value::Resource(name)) | Some(Value::ResourceOrTag { name, tag: false }) => {
+                    Some(
+                        MobEffect::from_name(name)
+                            .ok_or_else(|| CommandError::simple("command.unknown.argument"))?,
+                    )
+                }
                 _ => None,
             };
             let found = target_entities(ctx, "targets").await?;

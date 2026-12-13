@@ -17,6 +17,8 @@ const MAX_BRAND: usize = 256;
 pub struct LoginSuccess<'a> {
     pub profile: &'a GameProfile,
     pub session_id: u128,
+    /// Connection-option flags the client applies after acknowledging.
+    pub options: u8,
 }
 
 impl Encode for LoginSuccess<'_> {
@@ -25,6 +27,7 @@ impl Encode for LoginSuccess<'_> {
     fn encode(&self, w: &mut PacketWriter) {
         write_game_profile(w, self.profile);
         w.write_uuid(self.session_id);
+        w.write_byte(self.options as i8);
     }
 }
 
@@ -499,8 +502,9 @@ pub fn update_tags() -> UpdateTags {
         &'static str,
         &'static [(&'static str, &'static [&'static str])],
     );
-    let data: [TagData; 8] = [
+    let data: [TagData; 9] = [
         ("minecraft:banner_pattern", tag::banner_pattern::ALL),
+        ("minecraft:block_sound_set", tag::block_sound_set::ALL),
         ("minecraft:damage_type", tag::damage_type::ALL),
         ("minecraft:dialog", tag::dialog::ALL),
         ("minecraft:enchantment", tag::enchantment::ALL),
@@ -678,7 +682,7 @@ mod tests {
     fn update_tags_lists_fifteen_registries() {
         let body = update_tags().0;
         let mut r = PacketReader::new(body);
-        assert_eq!(r.read_var_int().unwrap(), 15);
+        assert_eq!(r.read_var_int().unwrap(), 16);
         assert_eq!(r.read_string().unwrap(), "minecraft:block");
     }
 }

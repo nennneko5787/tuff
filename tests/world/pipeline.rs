@@ -354,7 +354,7 @@ async fn chunks_in_generation_are_saved_and_resumed() {
     world.shutdown().await;
     let status = |x, z| {
         stored_chunk(dir.path(), ChunkPos::new(x, z), false)
-            .and_then(|root| root.get_str("Status").map(str::to_owned))
+            .and_then(|root| root.get_str("status").map(str::to_owned))
     };
     assert_eq!(status(40, 0).as_deref(), Some("minecraft:full"));
     assert_eq!(status(41, 1).as_deref(), Some("minecraft:features"));

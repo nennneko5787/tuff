@@ -636,7 +636,7 @@ impl Species for Breeze {
     fn configure(core: &mut MobCore) {
         core.make_monster();
         core.xp_reward = BREEZE_XP;
-        core.set_path_malus(tuff_vanilla_data::entity::PathType::Trapdoor, -1.0);
+        core.set_path_malus(tuff_vanilla_data::entity::PathType::DropDown, -1.0);
         core.set_path_malus(tuff_vanilla_data::entity::PathType::Fire, -1.0);
         let mut goals = GoalSelector::default();
         goals.add(1, HurtByTarget::new(&[]));

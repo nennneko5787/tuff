@@ -27,23 +27,12 @@ const BLOCK_FACE: usize = 1;
 
 /// The flowing fluid methods each modeled behaviour overrides. The flowing
 /// kind adds its `createFluidStateDefinition` (the level property).
-const WATER_OVERRIDES: &[&str] = &[
-    "beforeDestroyingBlock",
-    "canConvertToSource",
-    "getAmount",
-    "getDropOff",
-    "getFlowing",
-    "getSlopeFindDistance",
-    "getSource",
-];
+const WATER_OVERRIDES: &[&str] = &["canConvertToSource", "getDropOff", "getSlopeFindDistance"];
 const LAVA_OVERRIDES: &[&str] = &[
     "beforeDestroyingBlock",
     "canConvertToSource",
-    "getAmount",
     "getDropOff",
-    "getFlowing",
     "getSlopeFindDistance",
-    "getSource",
     "getSpreadDelay",
     "spreadTo",
 ];

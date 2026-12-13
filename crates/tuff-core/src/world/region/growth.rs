@@ -368,8 +368,7 @@ impl GrowthLevel for RegionActor {
     }
 
     fn is_raining(&self) -> bool {
-        let kind = self.dimension().kind;
-        kind.has_skylight && !kind.has_ceiling && self.shared.weather.borrow().is_raining()
+        self.dimension().can_have_weather() && self.shared.weather.borrow().is_raining()
     }
 
     fn is_thundering(&self) -> bool {

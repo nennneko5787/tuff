@@ -476,12 +476,29 @@ impl Gen<'_> {
                     self.df_child(field(m, "input")?)?
                 )
             }
-            "minecraft:interpolated" => {
-                let m = object(value, &["type", "input", "cell_size_xz", "cell_size_y"])?;
-                let (xz, y) = (int(m, "cell_size_xz")?, int(m, "cell_size_y")?);
-                ensure!(xz > 0 && y > 0, "cell sizes are positive");
+            // 26.4 replaced `interpolated` with a per-axis `upscale`. Tuff's
+            // runtime models the one shape the vanilla data uses (linear on
+            // every axis, with matching x/z cells); anything else would be
+            // silently different from the game, so reject it here.
+            "minecraft:upscale" => {
+                let m = object(value, &["type", "input", "x", "y", "z"])?;
+                let axis_cell = |name: &str| -> Result<(i64, String)> {
+                    let axis = object(field(m, name)?, &["cell_size", "mode"])?;
+                    Ok((int(axis, "cell_size")?, string(axis, "mode")?.to_owned()))
+                };
+                let (x, x_mode) = axis_cell("x")?;
+                let (y, y_mode) = axis_cell("y")?;
+                let (z, z_mode) = axis_cell("z")?;
+                ensure!(
+                    x_mode == "interpolate_linear"
+                        && y_mode == "interpolate_linear"
+                        && z_mode == "interpolate_linear",
+                    "upscale modes other than interpolate_linear are unmodeled"
+                );
+                ensure!(x == z, "upscale with different x/z cell sizes is unmodeled");
+                ensure!(x > 0 && y > 0, "cell sizes are positive");
                 format!(
-                    "DensityFunction::Interpolated {{ input: {}, cell_xz: {xz}, cell_y: {y} }}",
+                    "DensityFunction::Interpolated {{ input: {}, cell_xz: {x}, cell_y: {y} }}",
                     self.df_child(field(m, "input")?)?
                 )
             }
@@ -819,6 +836,42 @@ impl Gen<'_> {
         })
     }
 
+    /// The block state a material rule falls back to when no earlier rule
+    /// matches. 26.4 removed the noise settings' `default_block`; the data
+    /// now spells it as the tail of the rule (`stone` in the overworld,
+    /// `netherrack`/`end_stone` elsewhere), so the generator reads it back
+    /// from there for the terrain filler and base columns.
+    fn fallback_block(&self, value: &Value) -> Result<Option<String>> {
+        if let Some(name) = value.as_str() {
+            let name = qualify(name);
+            let rule = self
+                .rules
+                .get(&name)
+                .with_context(|| format!("unknown material rule {name}"))?;
+            return self.fallback_block(rule);
+        }
+        let m = value.as_object().context("rules are objects")?;
+        Ok(match string(m, "type")? {
+            "minecraft:block" => {
+                let m = object(value, &["type", "result_state"])?;
+                Some(string(m, "result_state")?.to_owned())
+            }
+            "minecraft:sequence" => {
+                let m = object(value, &["type", "sequence"])?;
+                match field(m, "sequence")?
+                    .as_array()
+                    .context("sequence is a list")?
+                    .last()
+                {
+                    Some(last) => self.fallback_block(last)?,
+                    None => None,
+                }
+            }
+            "minecraft:condition" | "minecraft:ore_vein" | "minecraft:bandlands" => None,
+            other => bail!("unmodeled material rule {other}"),
+        })
+    }
+
     fn noise(&self, value: &Value) -> Result<String> {
         let m = object(
             value,
@@ -876,7 +929,6 @@ impl Gen<'_> {
             value,
             &[
                 "noise",
-                "default_block",
                 "default_fluid",
                 "noise_router",
                 "material_rule",
@@ -951,16 +1003,20 @@ impl Gen<'_> {
                 self.df(field(e, "function")?)?;
             }
         }
+        let material_rule = field(m, "material_rule")?;
+        let default_block = self
+            .fallback_block(material_rule)?
+            .with_context(|| "material rule has no unconditional block")?;
         Ok(format!(
             "min_y: {}, height: {}, sea_level: {}, default_block: {}, default_fluid: {}, legacy_random_source: {}, disable_mob_generation: {}, router: NoiseRouter {{ {router_out} }}, aquifers: {aquifers}, material_rule: &{}, spawn_target: &[{}]",
             int(noise, "min_y")?,
             int(noise, "height")?,
             int(m, "sea_level")?,
-            block_state(self.input, field(m, "default_block")?)?,
+            block_state(self.input, &Value::String(default_block))?,
             block_state(self.input, field(m, "default_fluid")?)?,
             boolean(m, "legacy_random_source")?,
             boolean(m, "disable_mob_generation")?,
-            self.rule(field(m, "material_rule")?)?,
+            self.rule(material_rule)?,
             targets.join(", ")
         ))
     }

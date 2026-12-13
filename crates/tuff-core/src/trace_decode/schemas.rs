@@ -111,11 +111,13 @@ pub(super) const LOGIN_FINISHED: Fields = &[
     ("name", F::Str),
     ("properties", F::List(&PROFILE_PROPERTY)),
     ("session_id", F::Uuid),
+    ("options", F::Byte),
 ];
 
 pub(super) const CONFIGURATION: &[(p::configuration::Clientbound, Fields)] = {
     use p::configuration::Clientbound as C;
     &[
+        (C::Commands, &[("tree", F::Custom(commands))]),
         (C::CustomPayload, &[("channel", F::Str), ("data", F::Rest)]),
         (C::Disconnect, &[("reason", F::Text)]),
         (C::FinishConfiguration, &[]),
@@ -351,9 +353,8 @@ pub(super) const PLAY: &[(p::play::Clientbound, Fields)] = {
                 ("center", F::Vec3),
                 ("radius", F::Float),
                 ("block_count", F::Int),
-                ("knockback", F::Opt(&F::Vec3)),
-                ("particle", F::Reg(particle)),
-                ("sound", SOUND),
+                ("particle", F::Opt(&F::Reg(particle))),
+                ("sound", F::Opt(&SOUND)),
                 (
                     "block_particles",
                     F::List(&F::Obj(&[
@@ -363,7 +364,6 @@ pub(super) const PLAY: &[(p::play::Clientbound, Fields)] = {
                         ("weight", F::VarInt),
                     ])),
                 ),
-                ("show", F::Bool),
             ],
         ),
         (
@@ -635,6 +635,10 @@ pub(super) const PLAY: &[(p::play::Clientbound, Fields)] = {
                 ("entity_id", F::VarInt),
                 ("values", F::Custom(entity_metadata)),
             ],
+        ),
+        (
+            C::AddEntityMotion,
+            &[("entity_id", F::VarInt), ("impulse", F::LpVec3)],
         ),
         (
             C::SetEntityMotion,

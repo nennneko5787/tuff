@@ -322,7 +322,10 @@ fn every_synchronized_registry_sends_pack_entries_checked_against_built_in_field
 fn every_built_in_entry_passes_its_registry_field_check() {
     for registry in tuff_vanilla_data::data_registry::SYNCHRONIZED {
         let fields = DataRegistry::required_fields(registry.key);
-        if registry.key != "minecraft:world_clock" && !registry.list_entries() {
+        if registry.key != "minecraft:world_clock"
+            && registry.key != "minecraft:dispense_behavior"
+            && !registry.list_entries()
+        {
             assert!(!fields.is_empty(), "{}", registry.key);
         }
     }

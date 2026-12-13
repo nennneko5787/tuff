@@ -325,20 +325,26 @@ impl RegionActor {
                 crate::world::distance_sq(p, center) < EXPLOSION_VIEW_DISTANCE.powi(2)
             });
             let packet = seen.then(|| {
-                framed(&play::Explode {
+                let mut list = vec![framed(&play::Explode {
                     center,
                     radius: explosion.radius,
                     block_count: block_count as i32,
-                    knockback: pushed.get(&viewer.id).copied(),
-                    particle: particle.id(),
-                    sound: sound.id(),
+                    particle: Some(particle.id()),
+                    sound: Some(sound.id()),
                     block_particles: &block_particles,
-                })
+                })];
+                if let Some(push) = pushed.get(&viewer.id) {
+                    list.push(framed(&play::AddEntityMotion {
+                        entity_id: viewer.id,
+                        impulse: *push,
+                    }));
+                }
+                packets(list)
             });
             PlayerEvent::ChunkPackets {
                 dimension,
                 pos: chunk,
-                packets: packets(packet),
+                packets: packet.unwrap_or_default(),
             }
         });
     }

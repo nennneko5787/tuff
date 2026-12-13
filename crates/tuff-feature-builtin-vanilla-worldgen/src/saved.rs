@@ -9,7 +9,7 @@ use tuff_core::world::generator::Finished;
 use tuff_nbt::{Compound, Tag};
 use tuff_vanilla_data::registry::Registry;
 use tuff_world_model::BlockPos;
-use tuff_world_model::chunk::{BIOME_VOLUME, ChunkShape, ceil_log2, pack, unpack};
+use tuff_world_model::chunk::{ChunkShape, QUART_BIOME_VOLUME, ceil_log2, pack, unpack};
 use tuff_world_model::chunk_meta::ChunkMeta;
 use tuff_world_model::pos::ChunkPos;
 
@@ -22,11 +22,12 @@ pub const STATUS_FEATURES: &str = "minecraft:features";
 
 /// The game's statuses in order, with the older steps the terrain status
 /// replaced where they fall.
-const STATUSES: [&str; 13] = [
+const STATUSES: [&str; 14] = [
     "minecraft:empty",
     "minecraft:structure_starts",
     "minecraft:structure_references",
     "minecraft:biomes",
+    "minecraft:noise_biomes",
     "minecraft:noise",
     "minecraft:surface",
     "minecraft:carvers",
@@ -142,7 +143,11 @@ pub fn from_nbt(root: &Compound, pos: ChunkPos, shape: ChunkShape) -> Saved {
     {
         return Saved::Nothing;
     }
-    let Some(rank) = root.get_str("Status").and_then(status_rank) else {
+    let Some(rank) = root
+        .get_str("Status")
+        .or_else(|| root.get_str("status"))
+        .and_then(status_rank)
+    else {
         return Saved::Nothing;
     };
     if rank == STATUSES.len() - 1 {
@@ -161,7 +166,7 @@ pub fn from_nbt(root: &Compound, pos: ChunkPos, shape: ChunkShape) -> Saved {
 fn proto(root: &Compound, pos: ChunkPos, shape: ChunkShape) -> Option<ProtoChunk> {
     let min_section = shape.min_y >> 4;
     let mut sections = Vec::with_capacity(shape.sections());
-    let mut biomes = vec![0u16; shape.sections() * BIOME_VOLUME];
+    let mut biomes = vec![0u16; shape.sections() * QUART_BIOME_VOLUME];
     let mut found = vec![None; shape.sections()];
     for tag in root.get_list("sections").unwrap_or(&[]) {
         let section = tag.as_compound()?;
@@ -174,11 +179,14 @@ fn proto(root: &Compound, pos: ChunkPos, shape: ChunkShape) -> Option<ProtoChunk
     }
     for (index, section) in found.into_iter().enumerate() {
         let section = section?;
-        for (i, biome) in biomes[index * BIOME_VOLUME..(index + 1) * BIOME_VOLUME]
+        for (i, biome) in biomes[index * QUART_BIOME_VOLUME..(index + 1) * QUART_BIOME_VOLUME]
             .iter_mut()
             .enumerate()
         {
-            *biome = section.biome(i);
+            let x = (i & 3) * 4;
+            let z = ((i >> 2) & 3) * 4;
+            let y = ((i >> 4) & 3) << 8;
+            *biome = section.biome(y | z << 4 | x);
         }
         sections.push(section);
     }

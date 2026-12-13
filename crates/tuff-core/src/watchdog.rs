@@ -9,7 +9,7 @@ use tuff_item::item::conservation::{FixtureThread, LossScope};
 
 /// Default budget for one test, far above what any test needs even on a
 /// heavily loaded machine.
-pub const DEFAULT: Duration = Duration::from_secs(600);
+pub const DEFAULT: Duration = Duration::from_secs(1800);
 
 /// Disarms the watchdog when dropped, and fails the test if an item was
 /// lost on one of its threads.

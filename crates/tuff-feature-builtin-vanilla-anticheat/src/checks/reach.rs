@@ -226,6 +226,9 @@ impl Reach {
         check_sight: bool,
     ) -> Option<Reach> {
         let state = world.block_at(position)?;
+        if tuff_world_model::chunk::is_air(state) {
+            return None;
+        }
         let boxes = sight::outline(state, position);
         let distance = boxes
             .iter()

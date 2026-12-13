@@ -87,9 +87,11 @@ pub(crate) fn table_sin(index: f32) -> f64 {
 
 /// Sine and cosine of a yaw in degrees, quantised like the client's table.
 pub(crate) fn sin_cos(yaw: f32) -> (f64, f64) {
-    let radians = yaw * (std::f64::consts::PI / 180.0) as f32;
-    let index = radians * 10430.378;
-    (table_sin(index), table_sin(index + 16384.0))
+    let radians = (yaw * (std::f64::consts::PI / 180.0) as f32) as f64;
+    (
+        f64::from(tuff_core::mth::sin(radians)),
+        f64::from(tuff_core::mth::cos(radians)),
+    )
 }
 
 /// How one tick of walking moves: friction, acceleration and the input

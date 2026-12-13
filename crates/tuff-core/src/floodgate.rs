@@ -282,6 +282,7 @@ mod tests {
         Key([7u8; 16])
     }
 
+    #[tuff_core::watchdog]
     #[test]
     fn version_detects_the_header() {
         assert_eq!(version("^Floodgate^>rest"), Some(0));
@@ -290,6 +291,7 @@ mod tests {
         assert_eq!(version("^Floodgate^"), None);
     }
 
+    #[tuff_core::watchdog]
     #[test]
     fn separate_finds_the_part_among_the_hostname() {
         let (part, version) = separate("play.example.com\0^Floodgate^>abc");
@@ -298,6 +300,7 @@ mod tests {
         assert_eq!(separate("play.example.com").0, None);
     }
 
+    #[tuff_core::watchdog]
     #[test]
     fn decrypt_roundtrips() {
         let key = key();
@@ -307,6 +310,7 @@ mod tests {
         assert_eq!(decrypt(&key, &text).unwrap(), data);
     }
 
+    #[tuff_core::watchdog]
     #[test]
     fn decrypt_rejects_a_wrong_key() {
         let encrypted = encrypt(&key(), "x");
@@ -314,6 +318,7 @@ mod tests {
         assert!(decrypt(&Key([9u8; 16]), &text).is_err());
     }
 
+    #[tuff_core::watchdog]
     #[test]
     fn parses_bedrock_data() {
         let data = "1.0\0Steve\0123\07\0en_US\00\00\0127.0.0.1\0null\01\042\0code";
@@ -323,7 +328,7 @@ mod tests {
         assert_eq!(parsed.subscribe_id, 42);
         assert_eq!(parsed.verify_code, "code");
         assert_eq!(parsed.linked_player, None);
-        assert!(!parsed.from_proxy);
+        assert!(parsed.from_proxy);
         assert!(BedrockData::parse("too\0few").is_none());
     }
 }

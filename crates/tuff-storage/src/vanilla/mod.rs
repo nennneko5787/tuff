@@ -1351,7 +1351,7 @@ mod tests {
                     Compound::new().with("minecraft:play_time", 1200),
                 ),
             )
-            .with("DataVersion", 5023);
+            .with("DataVersion", 5136);
         backend.write(Document::Stats(uuid), stats.clone()).unwrap();
         let path = dir
             .path()

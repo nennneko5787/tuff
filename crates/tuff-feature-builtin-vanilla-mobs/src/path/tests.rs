@@ -375,7 +375,7 @@ fn flyers_go_over_walls_a_walker_must_go_around() {
 
 #[tuff_core::watchdog]
 #[test]
-fn flyers_see_air_over_a_fence_or_cocoa_as_that_danger() {
+fn flyers_see_air_over_a_fence_as_that_danger() {
     let block = world(|pos| match (pos.x, pos.y, pos.z) {
         (5, 64, 5) => Some(Block::OakFence),
         (7, 64, 5) => Some(Block::Cocoa),
@@ -389,7 +389,7 @@ fn flyers_see_air_over_a_fence_or_cocoa_as_that_danger() {
     );
     assert_eq!(
         evaluator.fly_cell_type(BlockPos::new(7, 65, 5)),
-        PathType::Cocoa
+        PathType::Walkable
     );
     assert_eq!(
         evaluator.fly_cell_type(BlockPos::new(0, 70, 0)),

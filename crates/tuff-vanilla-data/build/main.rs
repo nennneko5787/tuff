@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-const VERSION: &str = "26.3";
+const VERSION: &str = "26.4";
 
 fn main() -> Result<()> {
     println!("cargo::rerun-if-changed=build");

@@ -375,7 +375,7 @@ fn dug_face(eye: (f64, f64, f64), pos: Pos) -> Face {
     )
 }
 
-fn clear_view(
+pub(crate) fn clear_view(
     world: &mut dyn Blocks,
     eye: (f64, f64, f64),
     against: Pos,

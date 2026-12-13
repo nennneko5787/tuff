@@ -230,9 +230,10 @@ impl RegionActor {
             self.put_block(at, companion);
         }
         self.redstone_placed(pos, state);
-        let (_, volume, _) = state.place_sound();
-        let packet = stand_in_place_sound(state, pos, self.rng.r#gen());
-        self.send_sound_near(pos.center(), (volume + 1.0) / 2.0, None, packet);
+        if let Some((_, volume, _)) = state.place_sound() {
+            let packet = stand_in_place_sound(state, pos, self.rng.r#gen());
+            self.send_sound_near(pos.center(), (volume + 1.0) / 2.0, None, packet);
+        }
         true
     }
 

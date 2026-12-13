@@ -143,6 +143,7 @@ async fn greet(mut conn: Connection, script: &Script) -> Result<Option<(Connecti
     conn.send(&LoginSuccess {
         profile: &profile,
         session_id: rand::random(),
+        options: 2,
     })
     .await?;
     conn.expect::<LoginAcknowledged>().await?;

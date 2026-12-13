@@ -132,6 +132,18 @@ fn centre((x, y, z): Pos) -> Vec3 {
     }
 }
 
+/// Whether an exposed face of `pos` is in clear view of `eye`, so a dig
+/// packet cannot hit another block on the way.
+fn in_view(world: &mut dyn Blocks, eye: (f64, f64, f64), pos: Pos) -> bool {
+    crate::exec::Face::ALL.iter().any(|face| {
+        let (dx, dy, dz) = face.normal();
+        world
+            .class_at(pos.0 + dx, pos.1 + dy, pos.2 + dz)
+            .is_ok_and(|class| class.passable())
+            && crate::hands::clear_view(world, eye, pos, *face).unwrap_or(false)
+    })
+}
+
 fn dist2(a: &Vec3, b: &Vec3) -> f64 {
     (a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)
 }
@@ -439,7 +451,11 @@ impl Miner {
             y: me.y + EYE,
             ..me.clone()
         };
-        if self.dig && dist2(&centre(pos), &eyes) <= REACH * REACH && exposed(world, pos) {
+        if self.dig
+            && dist2(&centre(pos), &eyes) <= REACH * REACH
+            && exposed(world, pos)
+            && in_view(world, (eyes.x, eyes.y, eyes.z), pos)
+        {
             self.phase = Phase::Digging { pos, ticks: 0 };
             return Mining::Dig(pos);
         }

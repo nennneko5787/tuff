@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use bon::bon;
 use bytes::Bytes;
 use thiserror::Error;
@@ -18,7 +18,7 @@ use crate::net::admission::{
     Admission, MAX_STATUS_REQUESTS, PRE_LOGIN_FRAME_LIMIT, PreLoginPermit,
 };
 use crate::net::connection::{Connection, ConnectionReader, Pumped};
-use crate::net::crypto::{ServerKeys, minecraft_hex_digest};
+use crate::net::crypto::{ServerKeys, verify_signature};
 use crate::net::tcp_server;
 use crate::protocol::configuration::{
     self, ClientInformation, FeatureFlags, FinishConfiguration, KnownPack, KnownPacks,
@@ -26,7 +26,7 @@ use crate::protocol::configuration::{
 };
 use crate::protocol::handshake::{Intent, Intention};
 use crate::protocol::login::{
-    EncryptionRequest, EncryptionResponse, LoginAcknowledged, LoginDisconnect, LoginStart,
+    ApplyOptions, Key, KeyResponse, LoginAcknowledged, LoginDisconnect, LoginStart, OptionsApplied,
     SetCompression,
 };
 use crate::protocol::play;
@@ -244,7 +244,7 @@ impl Server {
             world,
         } = self;
 
-        let keys = tokio::task::spawn_blocking(ServerKeys::generate).await??;
+        let keys = tokio::task::spawn_blocking(ServerKeys::generate).await?;
         let session = SessionService::new(&session_server_url)?;
 
         let mut tasks = JoinSet::new();
@@ -1056,6 +1056,7 @@ async fn handle_login(
     log::info!("{} logged in with UUID {:032x}", profile.name, profile.id);
 
     let threshold = context.world.network().compression_threshold;
+    let options = if threshold >= 0 { 2 } else { 0 };
     if threshold >= 0 {
         conn.send(&SetCompression { threshold }).await?;
         conn.enable_compression(threshold as usize);
@@ -1063,6 +1064,7 @@ async fn handle_login(
     conn.send(&LoginSuccess {
         profile: &profile,
         session_id: rand::random(),
+        options,
     })
     .await?;
     conn.expect::<LoginAcknowledged>().await?;
@@ -1078,51 +1080,54 @@ async fn authenticate(
     login_start: &LoginStart,
     address: std::net::IpAddr,
 ) -> Result<Result<GameProfile, TextComponent>> {
-    let verify_token: [u8; 4] = rand::random();
-    conn.send(&EncryptionRequest {
-        server_id: String::new(),
+    let salt: i64 = rand::random();
+    conn.send(&Key {
+        salt,
+        server_id: "server".to_owned(),
         public_key: context.keys.public_der().clone(),
-        verify_token: Bytes::copy_from_slice(&verify_token),
         should_authenticate: true,
     })
     .await?;
 
-    let response: EncryptionResponse = conn.expect().await?;
-    let decrypted_token = context.keys.decrypt(&response.verify_token)?;
-    ensure!(decrypted_token == verify_token, "verify token mismatch");
-    let shared_secret: [u8; 16] = context
+    let response: KeyResponse = conn.expect().await?;
+    let keys = context
         .keys
-        .decrypt(&response.shared_secret)?
-        .try_into()
-        .ok()
-        .context("shared secret must be 16 bytes")?;
-    conn.enable_encryption(&shared_secret);
+        .session(&response.public_key, salt, &login_start.name)?;
+    if let Err(err) = verify_signature(&keys.integrity_digest, &response.signature) {
+        log::warn!("key signature mismatch for {}: {err:#}", login_start.name);
+        return Ok(Err(TextComponent::translate(
+            "multiplayer.disconnect.unverified_username",
+            [],
+        )));
+    }
 
-    let server_hash = minecraft_hex_digest("", &shared_secret, context.keys.public_der());
-    Ok(
-        match context
-            .session
-            .has_joined(
-                &login_start.name,
-                &server_hash,
-                context
-                    .world
-                    .network()
-                    .prevent_proxy_connections
-                    .then_some(address),
-            )
-            .await
-        {
-            Ok(Some(profile)) => Ok(profile),
-            Ok(None) => Err(TextComponent::new("Failed to verify username!")),
-            Err(err) => {
-                log::warn!("session server error for {}: {err:#}", login_start.name);
-                Err(TextComponent::new(
-                    "Authentication servers are down. Please try again later, sorry!",
-                ))
-            }
-        },
-    )
+    let profile = match context
+        .session
+        .has_joined(
+            &login_start.name,
+            &keys.authentication_digest,
+            context
+                .world
+                .network()
+                .prevent_proxy_connections
+                .then_some(address),
+        )
+        .await
+    {
+        Ok(Some(profile)) => profile,
+        Ok(None) => return Ok(Err(TextComponent::new("Failed to verify username!"))),
+        Err(err) => {
+            log::warn!("session server error for {}: {err:#}", login_start.name);
+            return Ok(Err(TextComponent::new(
+                "Authentication servers are down. Please try again later, sorry!",
+            )));
+        }
+    };
+
+    conn.send(&ApplyOptions { options: 1 }).await?;
+    conn.expect::<OptionsApplied>().await?;
+    conn.enable_encryption(&keys);
+    Ok(Ok(profile))
 }
 
 /// Negotiates the vanilla `minecraft:core` pack so registry contents come
@@ -1626,7 +1631,7 @@ mod known_pack_tests {
         let core = KnownPack {
             namespace: "minecraft".into(),
             id: "core".into(),
-            version: "26.3".into(),
+            version: "26.4".into(),
         };
         assert!(client_has_core_pack(std::slice::from_ref(&core), &core));
 

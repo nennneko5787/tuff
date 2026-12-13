@@ -25,7 +25,9 @@ pub(super) fn block_experience_effects<M: tuff_item::item::Mode>(
 }
 
 pub(super) fn stand_in_place_sound(state: BlockState, pos: BlockPos, seed: i64) -> Packets {
-    let (sound, volume, pitch) = state.place_sound();
+    let Some((sound, volume, pitch)) = state.place_sound() else {
+        return packets([]);
+    };
     packets([framed(&play::Sound {
         sound_event: sound.id(),
         category: play::sound_category::BLOCKS,

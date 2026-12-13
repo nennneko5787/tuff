@@ -430,11 +430,11 @@ fn frog_landing(mob: &MobCore, target: BlockPos, cx: &mut TickContext) -> bool {
     }
     let kind = static_path_type(target, cx.block, cx.min_y);
     let kind_below = static_path_type(below, cx.block, cx.min_y);
-    if kind == PathType::Trapdoor {
+    if kind == PathType::DropDown {
         return true;
     }
     if (cx.block)(target).is_some_and(tuff_world_model::chunk::is_air)
-        && kind_below == PathType::Trapdoor
+        && kind_below == PathType::DropDown
     {
         return true;
     }

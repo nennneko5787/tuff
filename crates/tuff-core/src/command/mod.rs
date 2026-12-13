@@ -23,7 +23,7 @@ use tuff_storage::admin::PermissionLevel;
 
 use tuff_vanilla_data::command::ROOT;
 pub use tuff_vanilla_data::command::{CommandNode, CommandNodeKind};
-use tuff_vanilla_data::registry::CommandArgumentType;
+use tuff_vanilla_data::registry::{CommandArgumentType, ContextKeySet};
 
 use crate::protocol::play::{CommandNodeData, Commands, command_node};
 use tuff_wire::PacketWriter;
@@ -85,10 +85,14 @@ pub const PERMISSION_REQUIREMENT: &str = "tuff:permission";
 /// A requirement met when the source may use any child of the node.
 pub const ANY_CHILD_REQUIREMENT: &str = "tuff:any_child";
 
-/// The operator level a vanilla `minecraft:require` requirement asks
-/// for; `None` for any other requirement.
+/// The operator level a vanilla requirement asks for. 26.4 spells an
+/// unrestricted node as `minecraft:always_pass`, which tuff still registers
+/// at `All` so servers can deny it by name.
 fn required_level(json: &str) -> Option<PermissionLevel> {
     let value = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    if value["type"] == "minecraft:always_pass" {
+        return Some(PermissionLevel::All);
+    }
     let permission = &value["permission"];
     if value["type"] != "minecraft:require" || permission["type"] != "minecraft:command_level" {
         return None;
@@ -108,6 +112,7 @@ pub fn allowed(node: &CommandNode, access: &dyn Permits) -> bool {
         return false;
     };
     match value["type"].as_str() {
+        Some("minecraft:always_pass") => true,
         Some("minecraft:require") => {
             required_level(json).is_some_and(|required| required <= access.level())
         }
@@ -560,15 +565,14 @@ fn push_greedy_literal(nodes: &mut Vec<CommandNodeData>, name: &'static str) {
         parser: None,
         suggestions: None,
     });
-    let mut properties = PacketWriter::new();
-    properties.write_var_int(2);
+    let properties = PacketWriter::new();
     nodes.push(CommandNodeData {
         flags: command_node::ARGUMENT | command_node::EXECUTABLE,
         children: Vec::new(),
         redirect: None,
         name: Some("args"),
         parser: Some((
-            CommandArgumentType::from_name("brigadier:string")
+            CommandArgumentType::from_name("minecraft:greedy_string")
                 .expect("string parser")
                 .id() as i32,
             properties.into_bytes().to_vec(),
@@ -580,6 +584,17 @@ fn push_greedy_literal(nodes: &mut Vec<CommandNodeData>, name: &'static str) {
 /// An argument parser's network ID and encoded properties, or `None` if
 /// this server cannot encode them.
 fn parser(parser: &str, properties: Option<&str>) -> Option<(i32, Vec<u8>)> {
+    // 26.4 named every parser `minecraft:*` and split the old
+    // `brigadier:string` into word/quoted/greedy variants.
+    let parser = match parser {
+        "brigadier:bool" => "minecraft:bool",
+        "brigadier:double" => "minecraft:double",
+        "brigadier:float" => "minecraft:float",
+        "brigadier:integer" => "minecraft:integer",
+        "brigadier:long" => "minecraft:long",
+        "brigadier:string" => "minecraft:greedy_string",
+        other => other,
+    };
     let id = CommandArgumentType::from_name(parser)?.id() as i32;
     let value: serde_json::Value = match properties {
         Some(json) => serde_json::from_str(json).ok()?,
@@ -589,18 +604,27 @@ fn parser(parser: &str, properties: Option<&str>) -> Option<(i32, Vec<u8>)> {
     match parser {
         "minecraft:entity" => {
             let mut flags = 0;
-            if value["amount"] == "single" {
+            let single = value["single_result"]
+                .as_bool()
+                .unwrap_or(value["amount"] == "single");
+            let players = value["players_only"]
+                .as_bool()
+                .unwrap_or(value["type"] == "players");
+            if single {
                 flags |= ENTITY_SINGLE;
             }
-            if value["type"] == "players" {
+            if players {
                 flags |= ENTITY_PLAYERS_ONLY;
             }
             w.write_unsigned_byte(flags);
         }
         "minecraft:score_holder" => {
-            w.write_unsigned_byte(u8::from(value["amount"] == "multiple"));
+            let multiple = value["multiple"]
+                .as_bool()
+                .unwrap_or(value["amount"] == "multiple");
+            w.write_unsigned_byte(u8::from(multiple));
         }
-        "brigadier:float" | "brigadier:double" | "brigadier:integer" | "brigadier:long" => {
+        "minecraft:float" | "minecraft:double" | "minecraft:integer" | "minecraft:long" => {
             let bounds = [("min", RANGE_MIN), ("max", RANGE_MAX)]
                 .map(|(key, flag)| value.get(key).map(|bound| (flag, bound)));
             let flags = bounds
@@ -610,25 +634,42 @@ fn parser(parser: &str, properties: Option<&str>) -> Option<(i32, Vec<u8>)> {
             w.write_unsigned_byte(flags);
             for (_, bound) in bounds.into_iter().flatten() {
                 match parser {
-                    "brigadier:float" => w.write_float(bound.as_f64()? as f32),
-                    "brigadier:double" => w.write_double(bound.as_f64()?),
-                    "brigadier:integer" => w.write_int(i32::try_from(bound.as_i64()?).ok()?),
+                    "minecraft:float" => w.write_float(bound.as_f64()? as f32),
+                    "minecraft:double" => w.write_double(bound.as_f64()?),
+                    "minecraft:integer" => w.write_int(i32::try_from(bound.as_i64()?).ok()?),
                     _ => w.write_long(bound.as_i64()?),
                 }
             }
         }
-        "brigadier:string" => w.write_var_int(match value["type"].as_str() {
-            Some("word") => 0,
-            Some("phrase") => 1,
-            Some("greedy") => 2,
-            _ => return None,
-        }),
-        "minecraft:time" => w.write_int(i32::try_from(value["min"].as_i64().unwrap_or(0)).ok()?),
-        "minecraft:resource"
-        | "minecraft:resource_key"
-        | "minecraft:resource_or_tag"
-        | "minecraft:resource_or_tag_key"
-        | "minecraft:resource_selector" => w.write_string(value["registry"].as_str()?),
+        "minecraft:word" | "minecraft:quoted_string" | "minecraft:greedy_string" => {}
+        "minecraft:time" => {
+            let bounds = [("min", RANGE_MIN), ("max", RANGE_MAX)]
+                .map(|(key, flag)| value.get(key).map(|bound| (flag, bound)));
+            let flags = bounds
+                .iter()
+                .flatten()
+                .fold(0, |flags, (flag, _)| flags | flag);
+            w.write_unsigned_byte(flags);
+            for (_, bound) in bounds.into_iter().flatten() {
+                w.write_int(i32::try_from(bound.as_i64()?).ok()?);
+            }
+        }
+        "minecraft:resource" | "minecraft:resource_or_tag" | "minecraft:resource_selector" => {
+            w.write_string(value["registry"].as_str()?)
+        }
+        "minecraft:vec2" | "minecraft:vec3" => {
+            w.write_bool(value["auto_center"].as_bool().unwrap_or(false));
+        }
+        "minecraft:context_float_provider"
+        | "minecraft:context_int_provider"
+        | "minecraft:loot_modifier"
+        | "minecraft:loot_predicate"
+        | "minecraft:loot_table"
+        | "minecraft:slot_source" => {
+            let context = value["context"].as_str()?;
+            let id = ContextKeySet::from_name(context)?.id() as i32;
+            w.write_var_int(id);
+        }
         _ if properties.is_some() => return None,
         _ => {}
     }
@@ -821,6 +862,7 @@ mod tests {
             RootCommand::vanilla("tp", &[]),
             RootCommand::vanilla("execute", &[]),
             RootCommand::vanilla("give", &[]),
+            RootCommand::vanilla("effect", &[]),
             RootCommand::vanilla("op", &[("targets", ASK_SERVER)]),
             RootCommand::vanilla("list", &[]),
         ])
@@ -866,7 +908,7 @@ mod tests {
         assert_eq!(
             names(&nodes, &root.children),
             [
-                "gamemode", "time", "teleport", "tp", "execute", "give", "list"
+                "gamemode", "time", "teleport", "tp", "execute", "give", "effect", "list"
             ]
         );
         let gamemode = &nodes[root.children[0] as usize];
@@ -981,31 +1023,43 @@ mod tests {
                 "minecraft:entity" | "minecraft:score_holder" => {
                     r.read_unsigned_byte().unwrap().to_string()
                 }
-                "minecraft:time" => r.read_int().unwrap().to_string(),
-                "minecraft:resource"
-                | "minecraft:resource_or_tag"
-                | "minecraft:resource_key"
-                | "minecraft:resource_or_tag_key"
-                | "minecraft:resource_selector" => r.read_string().unwrap(),
-                "brigadier:string" => r.read_var_int().unwrap().to_string(),
-                "brigadier:float" => {
-                    let flags = r.read_unsigned_byte().unwrap();
-                    let min = (flags & RANGE_MIN != 0).then(|| r.read_float().unwrap());
-                    let max = (flags & RANGE_MAX != 0).then(|| r.read_float().unwrap());
-                    format!("{min:?}..{max:?}")
-                }
-                "brigadier:integer" => {
+                "minecraft:time" => {
                     let flags = r.read_unsigned_byte().unwrap();
                     let min = (flags & RANGE_MIN != 0).then(|| r.read_int().unwrap());
                     let max = (flags & RANGE_MAX != 0).then(|| r.read_int().unwrap());
                     format!("{min:?}..{max:?}")
                 }
-                "brigadier:double" => {
+                "minecraft:resource"
+                | "minecraft:resource_or_tag"
+                | "minecraft:resource_selector" => r.read_string().unwrap(),
+                "minecraft:word" | "minecraft:quoted_string" | "minecraft:greedy_string" => {
+                    String::new()
+                }
+                "minecraft:float" => {
+                    let flags = r.read_unsigned_byte().unwrap();
+                    let min = (flags & RANGE_MIN != 0).then(|| r.read_float().unwrap());
+                    let max = (flags & RANGE_MAX != 0).then(|| r.read_float().unwrap());
+                    format!("{min:?}..{max:?}")
+                }
+                "minecraft:integer" => {
+                    let flags = r.read_unsigned_byte().unwrap();
+                    let min = (flags & RANGE_MIN != 0).then(|| r.read_int().unwrap());
+                    let max = (flags & RANGE_MAX != 0).then(|| r.read_int().unwrap());
+                    format!("{min:?}..{max:?}")
+                }
+                "minecraft:double" => {
                     let flags = r.read_unsigned_byte().unwrap();
                     let min = (flags & RANGE_MIN != 0).then(|| r.read_double().unwrap());
                     let max = (flags & RANGE_MAX != 0).then(|| r.read_double().unwrap());
                     format!("{min:?}..{max:?}")
                 }
+                "minecraft:vec2" | "minecraft:vec3" => r.read_bool().unwrap().to_string(),
+                "minecraft:context_float_provider"
+                | "minecraft:context_int_provider"
+                | "minecraft:loot_modifier"
+                | "minecraft:loot_predicate"
+                | "minecraft:loot_table"
+                | "minecraft:slot_source" => r.read_var_int().unwrap().to_string(),
                 _ => String::new(),
             };
             let suggestions =
@@ -1038,7 +1092,7 @@ mod tests {
                 node("zzplug", None, vec![1, 3]),
                 node(
                     "count",
-                    Some(("brigadier:integer", Some(r#"{"min":1}"#))),
+                    Some(("minecraft:integer", Some(r#"{"min":1}"#))),
                     vec![2],
                 ),
                 ClientNode {
@@ -1066,7 +1120,7 @@ mod tests {
             .filter(|(name, ..)| matches!(name.as_str(), "count" | "who"))
             .map(|(n, p, props, _)| (n.as_str(), *p, props.as_str()))
             .collect();
-        assert!(ours.contains(&("count", "brigadier:integer", "Some(1)..None")));
+        assert!(ours.contains(&("count", "minecraft:integer", "Some(1)..None")));
         assert!(ours.contains(&("who", "minecraft:entity", "3")));
         let asked = |name: &str| {
             found
@@ -1096,8 +1150,7 @@ mod tests {
             ENTITY_PLAYERS_ONLY.to_string().as_str(),
             None
         )));
-        let min = i32::MIN.to_string();
-        assert!(find("time").contains(&("minecraft:time", min.as_str(), None)));
+        assert!(find("time").contains(&("minecraft:time", "None..None", None)));
         assert_eq!(
             find("clock"),
             [("minecraft:resource", "minecraft:world_clock", None)]
@@ -1112,7 +1165,7 @@ mod tests {
         );
         assert_eq!(
             find("count"),
-            [("brigadier:integer", "Some(1)..None", None)]
+            [("minecraft:integer", "Some(1)..None", None)]
         );
         assert!(
             find("targets")
@@ -1287,7 +1340,7 @@ mod tests {
         assert_eq!(
             suggest("/", gm).matches,
             [
-                "execute", "gamemode", "give", "list", "teleport", "time", "tp"
+                "effect", "execute", "gamemode", "give", "list", "teleport", "time", "tp"
             ]
         );
         assert!(

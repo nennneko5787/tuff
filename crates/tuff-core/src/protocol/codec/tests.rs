@@ -199,20 +199,20 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
         ),
         case(
             pickaxe(|s| s.components.damage = Some(1)),
-            "019c0801000301",
-            "019c080100030101",
+            "01b30801000301",
+            "01b3080100030101",
             true,
         ),
         case(
             pickaxe(|s| s.components.damage = Some(300)),
-            "019c08010003ac02",
-            "019c0801000302ac02",
+            "01b308010003ac02",
+            "01b30801000302ac02",
             true,
         ),
         case(
             pickaxe(|s| s.components.unbreakable = true),
-            "019c08010004",
-            "019c0801000400",
+            "01b308010004",
+            "01b30801000400",
             true,
         ),
         case(
@@ -220,8 +220,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
                 s.components.max_damage = Some(9);
                 s.components.repair_cost = Some(2);
             }),
-            "019c08020002091302",
-            "019c080200020109130102",
+            "01b308020002091302",
+            "01b3080200020109130102",
             true,
         ),
     ];
@@ -230,8 +230,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
         Some(Enchantments::new([("minecraft:mending".to_owned(), 1)]));
     cases.push(case(
         book,
-        "01f30a01002d011701",
-        "01f30a01002d03011701",
+        "018c0b01002e011701",
+        "018c0b01002e03011701",
         true,
     ));
     let mut sword = ItemStack::mint(Item::DiamondSword, 1, MintReason::Test);
@@ -241,8 +241,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     ]));
     cases.push(case(
         sword,
-        "019a0801000d0228032105",
-        "019a0801000d050228032105",
+        "01b10801000d0221052803",
+        "01b10801000d050221052803",
         false,
     ));
     let mut strength = ItemStack::mint(Item::Potion, 1, MintReason::Test);
@@ -252,8 +252,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     }));
     cases.push(case(
         strength,
-        "01f7090100350122000000",
-        "01f709010035050122000000",
+        "018f0a0100360122000000",
+        "018f0a010036050122000000",
         true,
     ));
     let mut custom = ItemStack::mint(Item::Potion, 1, MintReason::Test);
@@ -275,8 +275,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     }));
     cases.push(case(
         custom,
-        "01f709010035010d0100123456010001c8010001010001026e6d",
-        "01f70901003514010d0100123456010001c8010001010001026e6d",
+        "018f0a010036010d0100123456010001c8010001010001026e6d",
+        "018f0a01003614010d0100123456010001c8010001010001026e6d",
         true,
     ));
     cases.push(case(
@@ -290,8 +290,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
                 ]),
             );
         }),
-        "019c0802000608000553686172700b020800046c696e650a080005636f6c6f720004626c756508000474657874000374776f00",
-        "019c080200060808000553686172700b24020800046c696e650a080005636f6c6f720004626c756508000474657874000374776f00",
+        "01b30802000608000553686172700b020800046c696e650a080005636f6c6f720004626c756508000474657874000374776f00",
+        "01b3080200060808000553686172700b24020800046c696e650a080005636f6c6f720004626c756508000474657874000374776f00",
         true,
     ));
     let mut named = ItemStack::mint(Item::Stone, 1, MintReason::Test);
@@ -317,11 +317,11 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     ));
     let mut no_attributes = ItemStack::mint(Item::DiamondSword, 1, MintReason::Test);
     no_attributes.components.removed = vec!["minecraft:attribute_modifiers".into()];
-    cases.push(case(no_attributes, "019a08000110", "019a08000110", true));
+    cases.push(case(no_attributes, "01b108000110", "01b108000110", true));
     cases.push(case(
         damaged_named_pickaxe(),
-        "019c08060103030608000553686172700d02280308051302000a0300016b00000001000b010800046c696e651c",
-        "019c080601030103060808000553686172700d050228030805130102000a0a0300016b00000001000b08010800046c696e651c",
+        "01b308060103030608000553686172700d02080528031302000a0300016b00000001000b010800046c696e651c",
+        "01b3080601030103060808000553686172700d050208052803130102000a0a0300016b00000001000b08010800046c696e651c",
         false,
     ));
     let mut stand = ItemStack::mint(Item::ArmorStand, 1, MintReason::Test);
@@ -333,8 +333,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     );
     cases.push(case(
         stand,
-        "01fd0a01003c050a010005536d616c6c0100",
-        "01fd0a01003c0c050a010005536d616c6c0100",
+        "01960b01003d050a010005536d616c6c0100",
+        "01960b01003d0c050a010005536d616c6c0100",
         true,
     ));
     let mut bucket = ItemStack::mint(Item::AxolotlBucket, 1, MintReason::Test);
@@ -344,8 +344,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     );
     cases.push(case(
         bucket,
-        "01f30801003d0a03000756617269616e740000000200",
-        "01f30801003d100a03000756617269616e740000000200",
+        "018b0901003e0a03000756617269616e740000000200",
+        "018b0901003e100a03000756617269616e740000000200",
         true,
     ));
     let mut chest = ItemStack::mint(Item::Chest, 1, MintReason::Test);
@@ -357,8 +357,8 @@ fn game_encoded_stacks() -> Vec<GameEncoded> {
     );
     cases.push(case(
         chest,
-        "01940301003e010a08000a437573746f6d4e616d65000522426f782200",
-        "01940301003e17010a08000a437573746f6d4e616d65000522426f782200",
+        "01a00301003f010a08000a437573746f6d4e616d65000522426f782200",
+        "01a00301003f17010a08000a437573746f6d4e616d65000522426f782200",
         true,
     ));
     cases
@@ -892,7 +892,7 @@ fn typed_entity_data_without_a_known_id_stays_off_the_wire() {
     );
     let mut w = PacketWriter::new();
     w.write_slot(Some(stack.view()));
-    assert_eq!(hex(&w.into_bytes()), "01fd0a0000");
+    assert_eq!(hex(&w.into_bytes()), "01960b0000");
     let mut stack = ItemStack::mint(Item::Chest, 1, MintReason::Test);
     stack.components.other.insert(
         "minecraft:block_entity_data",
@@ -900,8 +900,8 @@ fn typed_entity_data_without_a_known_id_stays_off_the_wire() {
     );
     let mut w = PacketWriter::new();
     w.write_slot(Some(stack.view()));
-    assert_eq!(hex(&w.into_bytes()), "0194030000");
-    let unknown_type = "01fd0a01003c0cff7f0a010005536d616c6c0100";
+    assert_eq!(hex(&w.into_bytes()), "01a0030000");
+    let unknown_type = "01960b01003d0cff7f0a010005536d616c6c0100";
     assert!(
         bytes_reader(&unhex(unknown_type))
             .read_creative_slot()

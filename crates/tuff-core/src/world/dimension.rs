@@ -199,6 +199,12 @@ impl Dimension {
         self.generator.is_debug()
     }
 
+    /// Whether rain and thunder can reach this dimension's sky. 26.4 excludes
+    /// the End explicitly even though it has a sky and no ceiling.
+    pub fn can_have_weather(&self) -> bool {
+        self.key != THE_END && self.kind.has_skylight && !self.kind.has_ceiling
+    }
+
     pub fn is_flat(&self) -> bool {
         self.generator.is_flat()
     }
@@ -386,10 +392,12 @@ impl Dimensions {
     pub fn apply_data_packs(
         &mut self,
         registries: &tuff_item::registries::Registries,
-        tags: &tuff_datapack::tags::TagSet,
+        tags: &std::sync::Arc<tuff_datapack::tags::TagSet>,
         settings: &crate::config::ConfigStore,
     ) {
-        super::generator::bind_all(self, registries, settings);
+        tuff_datapack::tags::sync_scope(tags.clone(), || {
+            super::generator::bind_all(self, registries, settings)
+        });
         let types = registries.get("minecraft:dimension_type");
         for dimension in &mut self.list {
             let name = dimension.kind.name;

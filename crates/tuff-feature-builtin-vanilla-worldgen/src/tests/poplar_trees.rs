@@ -86,7 +86,7 @@ fn grow_all(rounds: u64) -> (u64, u32) {
 fn poplar_trees_place_the_pinned_blocks() {
     let (hash, placed) = grow_all(2);
     assert!(placed >= 8, "only {placed} trees grew");
-    assert_eq!(hash, 13817940720344705714);
+    assert_eq!(hash, 17524200949010129621);
 }
 
 #[tuff_core::watchdog]

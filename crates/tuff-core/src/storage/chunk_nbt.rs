@@ -13,8 +13,8 @@ use tuff_nbt::{Compound, Tag};
 use tuff_world_model::BlockPos;
 use tuff_world_model::biomes::Biomes;
 use tuff_world_model::chunk::{
-    BIOME_VOLUME, Chunk, ChunkShape, LIGHT_BYTES, SECTION_VOLUME, Section, ceil_log2, pack, plains,
-    unpack,
+    BIOME_VOLUME, Chunk, ChunkShape, LIGHT_BYTES, QUART_BIOME_VOLUME, SECTION_VOLUME, Section,
+    ceil_log2, expand_quart_biomes, pack, plains, unpack,
 };
 use tuff_world_model::chunk_meta::ChunkMeta;
 use tuff_world_model::light::{ChunkLight, SectionLight};
@@ -22,11 +22,12 @@ use tuff_world_model::pos::ChunkPos;
 
 /// Statuses of chunks still in generation, which their generation
 /// pipeline resumes from storage itself.
-const UNGENERATED_STATUSES: [&str; 12] = [
+const UNGENERATED_STATUSES: [&str; 13] = [
     "minecraft:empty",
     "minecraft:structure_starts",
     "minecraft:structure_references",
     "minecraft:biomes",
+    "minecraft:noise_biomes",
     "minecraft:noise",
     "minecraft:surface",
     "minecraft:carvers",
@@ -57,7 +58,8 @@ const PROTO_KEYS: [&str; 7] = [
     "entities",
     "carving_mask",
 ];
-const MIN_BLOCK_BITS: u32 = 4;
+/// Before 26.4, block state palettes stored at least four bits per entry.
+const LEGACY_MIN_BLOCK_BITS: u32 = 4;
 const BLOCK_ENTITIES: &str = "block_entities";
 
 type Meta = ChunkMeta<BlockEntity>;
@@ -142,6 +144,10 @@ pub fn decode_in(
         return Err(ChunkNbtError::NewerVersion(version));
     }
     tuff_storage::datafix::chunk_in(&mut root, min_section, shape.overworld)?;
+    // 26.4 renamed the chunk status key from `Status` to `status`.
+    if let Some(status) = root.remove("status") {
+        root.insert("Status", status);
+    }
     let pos = ChunkPos::new(
         root.get_int("xPos").unwrap_or(0),
         root.get_int("zPos").unwrap_or(0),
@@ -281,11 +287,13 @@ fn decode_section_in(
             .iter()
             .map(decode_block_state)
             .collect();
+        let data = states.get_long_array("data");
+        let bits = ceil_log2(palette.len()).max(LEGACY_MIN_BLOCK_BITS);
         fill(
             &mut blocks[..],
             &palette,
-            states.get_long_array("data"),
-            ceil_log2(palette.len()).max(MIN_BLOCK_BITS),
+            data,
+            bits,
             Block::Air.default_state(),
         )?;
     }
@@ -301,13 +309,14 @@ fn decode_section_in(
                     .unwrap_or_else(plains)
             })
             .collect();
-        fill(
-            &mut biomes[..],
-            &palette,
-            container.get_long_array("data"),
-            ceil_log2(palette.len()),
-            plains(),
-        )?;
+        let data = container.get_long_array("data");
+        let bits = ceil_log2(palette.len());
+        if fill(&mut biomes[..], &palette, data, bits, plains()).is_err() {
+            // 26.3 stored 4x4x4 biome cells; repeat those over the blocks.
+            let mut quart = [plains(); QUART_BIOME_VOLUME];
+            fill(&mut quart[..], &palette, data, bits, plains())?;
+            expand_quart_biomes(&quart, &mut biomes);
+        }
     }
     Ok(Section::new(blocks, biomes))
 }
@@ -416,7 +425,7 @@ pub fn encode_in(
         .with("yPos", min_section)
         .with("zPos", pos.z)
         .with("LastUpdate", last_update)
-        .with("Status", meta.status.as_str());
+        .with("status", meta.status.as_str());
     let light = chunk.light();
     let blocks: Vec<&Section> = chunk.sections().collect();
     let mut sections = Vec::with_capacity(shape.light_sections());
@@ -429,7 +438,7 @@ pub fn encode_in(
             .and_then(|i: usize| blocks.get(i))
         {
             let (states, indices) = section.block_palette();
-            let bits = ceil_log2(states.len()).max(MIN_BLOCK_BITS);
+            let bits = ceil_log2(states.len()).max(LEGACY_MIN_BLOCK_BITS);
             let palette = states.into_iter().map(encode_block_state).collect();
             out.insert("block_states", container(palette, &indices, bits));
             let (biomes, indices) = section.biome_palette();
@@ -609,7 +618,10 @@ mod tests {
         let (again, again_meta) = decode_full(encoded.clone(), pos);
         assert_eq!(again, chunk);
         assert_eq!(again_meta, meta);
-        let mut original_keys: Vec<&str> = original.keys().collect();
+        let mut original_keys: Vec<&str> = original
+            .keys()
+            .map(|key| if key == "Status" { "status" } else { key })
+            .collect();
         let mut encoded_keys: Vec<&str> = encoded.keys().collect();
         original_keys.sort();
         encoded_keys.sort();
@@ -814,7 +826,7 @@ mod tests {
         let encoded = encode(&chunk, &ChunkMeta::generated(), ChunkPos::new(-3, 4), 0);
         assert_eq!(encoded.get_int("DataVersion"), Some(DATA_VERSION));
         assert_eq!(
-            encoded.get_str("Status"),
+            encoded.get_str("status"),
             Some(tuff_world_model::chunk_meta::STATUS_FULL)
         );
         let sections = encoded.get_list("sections").unwrap();

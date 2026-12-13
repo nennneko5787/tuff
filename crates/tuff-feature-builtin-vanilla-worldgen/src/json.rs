@@ -135,14 +135,53 @@ pub fn block_state(value: &Value) -> Result<BlockState> {
     let block = Block::from_name(&qualify(name)).ok_or_else(|| format!("unknown block {name}"))?;
     let mut state = block.default_state();
     if let Some(properties) = o.get("properties").or_else(|| o.get("Properties")) {
-        for (key, value) in properties
+        let properties = properties
             .as_object()
-            .ok_or("properties is not an object")?
-        {
-            let value = value.as_str().ok_or("property values are strings")?;
+            .ok_or("properties is not an object")?;
+        // 26.4 serializes a fluid as its own state (`source` and a 1..=8
+        // `level`) where a block only has `level`. Features such as springs
+        // still place the legacy block state.
+        let fluid =
+            matches!(block, Block::Water | Block::Lava) && properties.contains_key("source");
+        let mut fluid_source = None;
+        let mut fluid_level = None;
+        for (key, value) in properties {
+            let text = value.as_str().ok_or("property values are strings")?;
+            if fluid {
+                match key.as_str() {
+                    "source" => {
+                        fluid_source = Some(match text {
+                            "true" => true,
+                            "false" => false,
+                            other => return Err(format!("bad source {other}")),
+                        });
+                        continue;
+                    }
+                    "level" => {
+                        fluid_level = Some(
+                            text.parse::<i32>()
+                                .map_err(|_| format!("bad level {text}"))?,
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             state = state
-                .with(key, value)
-                .ok_or_else(|| format!("{name} has no {key}={value}"))?;
+                .with(key, text)
+                .ok_or_else(|| format!("{name} has no {key}={text}"))?;
+        }
+        if fluid {
+            let source = fluid_source.ok_or("fluid without source")?;
+            let level = if source {
+                0
+            } else {
+                let amount = fluid_level.unwrap_or(8);
+                8 - amount.min(8) + if amount >= 8 { 8 } else { 0 }
+            };
+            state = state
+                .with("level", &level.to_string())
+                .ok_or_else(|| format!("{name} has no level={level}"))?;
         }
     }
     Ok(state)

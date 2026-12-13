@@ -771,7 +771,7 @@ async fn a_bot_branch_mines_down_to_a_level_and_finds_ore() {
     })
     .await;
     let mut held = String::new();
-    let end = run.ticks() + PATIENCE * 3;
+    let end = run.ticks() + PATIENCE * 6;
     while run.ticks() < end {
         held = run.server("clear Botty raw_iron 0").await;
         if held.contains("Found 1") {

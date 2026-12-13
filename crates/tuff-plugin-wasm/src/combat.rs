@@ -69,23 +69,35 @@ impl Scope {
     /// Whether the filter applies to `session`'s player, testing the area
     /// against `at`.
     pub fn applies(&self, session: &PlayerSession, at: [f64; 3]) -> bool {
+        self.applies_to(
+            &session.shared,
+            session.profile.id,
+            session.mode.permission,
+            &session.shared.dimensions.get(session.dimension).key,
+            at,
+        )
+    }
+
+    /// Whether the filter applies to a player with `uuid` and `level` in
+    /// `dimension`, testing the area against `at`.
+    pub fn applies_to(
+        &self,
+        shared: &tuff_core::world::Shared,
+        uuid: u128,
+        level: tuff_storage::admin::PermissionLevel,
+        dimension: &str,
+        at: [f64; 3],
+    ) -> bool {
         within(&self.area, at)
             && self
                 .dimension
                 .as_deref()
-                .is_none_or(|wanted| session.shared.dimensions.get(session.dimension).key == wanted)
+                .is_none_or(|wanted| dimension == wanted)
             && !self.bypass.as_deref().is_some_and(|node| {
-                session
-                    .shared
+                shared
                     .permissions
                     .view()
-                    .decide(
-                        Subject::Player {
-                            uuid: session.profile.id,
-                            level: session.mode.permission,
-                        },
-                        node,
-                    )
+                    .decide(Subject::Player { uuid, level }, node)
                     .held()
             })
     }

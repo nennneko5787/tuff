@@ -19,11 +19,21 @@ fn table() -> &'static [f32; 65536] {
 }
 
 pub fn sin(x: f64) -> f32 {
-    table()[((x * SIN_SCALE) as i64 & 65535) as usize]
+    let index = if x >= 0.0 {
+        (x * SIN_SCALE + 0.5) as i64
+    } else {
+        -((-x * SIN_SCALE + 0.5) as i64)
+    };
+    table()[(index & 65535) as usize]
 }
 
 pub fn cos(x: f64) -> f32 {
-    table()[((x * SIN_SCALE + 16384.0) as i64 & 65535) as usize]
+    let index = if x >= 0.0 {
+        (x * SIN_SCALE + 16384.0 + 0.5) as i64
+    } else {
+        (-x * SIN_SCALE + 16384.0 + 0.5) as i64
+    };
+    table()[(index & 65535) as usize]
 }
 
 /// A checksum of the sine table, for comparison with the game's.

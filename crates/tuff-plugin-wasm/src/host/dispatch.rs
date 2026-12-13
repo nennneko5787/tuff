@@ -2,6 +2,45 @@
 
 use super::*;
 
+/// The click a click filter is compared against: the held item and its
+/// top-level `custom_data` keys, the clicked block, and who clicked where.
+pub(crate) struct ClickQuery {
+    pub kind: ClickKind,
+    pub item: Option<String>,
+    pub tags: Vec<String>,
+    pub block: Option<String>,
+    pub uuid: u128,
+    pub level: tuff_storage::admin::PermissionLevel,
+    pub dimension: String,
+    pub position: [f64; 3],
+}
+
+impl ClickQuery {
+    fn matches(&self, shared: &Shared, filter: &ClickFilter) -> bool {
+        filter.kind == self.kind
+            && filter
+                .item
+                .as_deref()
+                .is_none_or(|wanted| self.item.as_deref() == Some(wanted))
+            && filter
+                .tag
+                .as_deref()
+                .is_none_or(|wanted| self.tags.iter().any(|tag| tag == wanted))
+            && filter.block.as_deref().is_none_or(|wanted| {
+                self.block
+                    .as_deref()
+                    .is_some_and(|got| crate::portal::same_block(got, wanted))
+            })
+            && filter.scope.applies_to(
+                shared,
+                self.uuid,
+                self.level,
+                &self.dimension,
+                self.position,
+            )
+    }
+}
+
 impl Actor {
     pub(super) async fn command(&mut self, player: Player, line: String) -> Option<CommandOutcome> {
         let (owner, line) = self.index.borrow().resolve(&line)?;
@@ -116,6 +155,47 @@ impl Actor {
             .filter(|plugin| plugin.registration.events.intersects(kind))
             .map(|plugin| plugin.manifest.id.clone())
             .collect();
+        self.decide_with(listeners, event, player).await
+    }
+
+    /// Asks the plugins whose click filter matches `query` (and those with
+    /// click listeners but no filter of that kind) whether to cancel the
+    /// click; the others never hear it.
+    pub(super) async fn decide_click(
+        &mut self,
+        event: Event,
+        player: Option<Player>,
+        query: ClickQuery,
+    ) -> bool {
+        let kind = sandbox::kind_of(&event);
+        let shared = &self.shared;
+        let listeners: Vec<String> = self
+            .plugins
+            .values()
+            .filter(|plugin| plugin.registration.events.intersects(kind))
+            .filter(|plugin| {
+                !plugin
+                    .registration
+                    .clicks
+                    .iter()
+                    .any(|filter| filter.kind == query.kind)
+                    || plugin
+                        .registration
+                        .clicks
+                        .iter()
+                        .any(|filter| query.matches(shared, filter))
+            })
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect();
+        self.decide_with(listeners, event, player).await
+    }
+
+    async fn decide_with(
+        &mut self,
+        listeners: Vec<String>,
+        event: Event,
+        player: Option<Player>,
+    ) -> bool {
         let event = Arc::new(event);
         for id in listeners {
             let (who, event) = (player.clone(), event.clone());

@@ -521,6 +521,7 @@ impl StagedGenerator for Vanilla {
     }
 
     fn resume(&self, mut proto: ProtoChunk, starts: &[Arc<StartsBlock>]) -> ProtoChunk {
+        proto.zoom_seed = Some(self.generator().zoom_seed);
         let lookup = |p: ChunkPos| -> &[Arc<StructureStart>] {
             starts.iter().find_map(|b| b.get(p)).unwrap_or(&[])
         };

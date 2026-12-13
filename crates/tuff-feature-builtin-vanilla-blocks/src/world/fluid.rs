@@ -873,7 +873,7 @@ mod tests {
         fast.run(400);
         assert_eq!(
             (fingerprint(&world), fingerprint(&fast)),
-            (15157165516631701237, 9454710729433605327)
+            (8337339111663123537, 571449081200254007)
         );
     }
 

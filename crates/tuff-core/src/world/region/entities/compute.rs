@@ -270,10 +270,9 @@ impl<'r> Frame<'r> {
             sky_darken: crate::world::sky_darken(shared, dimension),
             ambient_light: dimension.kind.ambient_light,
             monsters_burn: crate::world::monsters_burn(shared, dimension),
-            // Weather is global, but rain only falls under an open sky.
-            raining: dimension.kind.has_skylight
-                && !dimension.kind.has_ceiling
-                && shared.weather.borrow().is_raining(),
+            // Weather is global, but rain only falls under an open sky and
+            // never in the End.
+            raining: dimension.can_have_weather() && shared.weather.borrow().is_raining(),
             players_in_dimension: shared.players.borrow().in_dimension(region.dimension),
             min_y: dimension.shape.min_y,
             max_y: dimension.shape.min_y + dimension.shape.height - 1,

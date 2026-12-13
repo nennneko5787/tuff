@@ -357,7 +357,7 @@ impl MaterialSystem {
                         if next_ceiling >= y {
                             next_ceiling = WAY_BELOW_MIN_Y;
                             let mut look = y - 1;
-                            while look >= end_y - 1 {
+                            while look >= end_y {
                                 let next = chunk.get(x, look, z);
                                 if is_air(next) || is_fluid(next) {
                                     next_ceiling = look + 1;

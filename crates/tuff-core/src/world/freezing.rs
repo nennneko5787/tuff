@@ -31,7 +31,7 @@ pub fn can_freeze<'a>(
     armor: impl IntoIterator<Item = Option<&'a Item>>,
 ) -> bool {
     !spectator
-        && !tuff_datapack::tags::is(tag::entity_type::key::FREEZE_IMMUNE_ENTITY_TYPES, kind)
+        && !tuff_datapack::tags::is(tag::entity_type::key::IMMUNE_TO_FREEZING, kind)
         && !armor
             .into_iter()
             .flatten()

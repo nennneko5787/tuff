@@ -500,24 +500,30 @@ async fn a_monster_near_a_bed_is_reported_to_the_sleeper() {
 }
 
 /// The push in the next Explosion packet a viewer gets.
-async fn explosion_push(events: &mut mpsc::UnboundedReceiver<PlayerEvent>) -> Option<[f64; 3]> {
-    let id = explode_id();
+async fn explosion_push(
+    events: &mut mpsc::UnboundedReceiver<PlayerEvent>,
+    entity_id: i32,
+) -> Option<[f64; 3]> {
+    let id = tuff_vanilla_data::packet::play::Clientbound::AddEntityMotion.id();
+    let explode = explode_id();
     expect(events, |event| match event {
-        PlayerEvent::ChunkPackets { packets, .. } => packets
-            .iter()
-            .find(|p| framed_packet_id(p) == id)
-            .map(|packet| {
+        PlayerEvent::ChunkPackets { packets, .. } => {
+            let push = packets.iter().find_map(|packet| {
+                if framed_packet_id(packet) != id {
+                    return None;
+                }
                 let mut r = framed_payload(packet);
                 r.read_var_int().unwrap();
-                for _ in 0..3 {
-                    r.read_double().unwrap();
-                }
-                r.read_float().unwrap();
-                r.read_int().unwrap();
-                r.read_bool()
-                    .unwrap()
-                    .then(|| [0; 3].map(|_| r.read_double().unwrap()))
-            }),
+                (r.read_var_int().unwrap() == entity_id).then(|| r.read_lp_vec3().unwrap())
+            });
+            if push.is_some() {
+                Some(push)
+            } else if packets.iter().any(|p| framed_packet_id(p) == explode) {
+                Some(None)
+            } else {
+                None
+            }
+        }
         _ => None,
     })
     .await
@@ -587,12 +593,17 @@ async fn blast_protection_softens_explosion_pushes_and_flying_creative_players_i
     let ratio = length(resisted_push) / length(plain_push);
     assert!((ratio - 0.4).abs() < 0.05, "ratio {ratio}");
     assert!(plain_push[0] > 0.0 && resisted_push[0] < 0.0);
-    let sent = explosion_push(&mut resistant_events).await.unwrap();
-    assert!((length(sent) - length(resisted_push)).abs() < 1e-9);
+    let sent = explosion_push(&mut resistant_events, resistant.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent,
+        tuff_core::protocol::codec::lp_vec3_received(resisted_push)
+    );
 
     assert!(length(exploded_push(&mut flying_events).await) > 0.0);
     assert_eq!(
-        explosion_push(&mut flying_events).await,
+        explosion_push(&mut flying_events, flying.id).await,
         None,
         "flying creative players are not pushed"
     );

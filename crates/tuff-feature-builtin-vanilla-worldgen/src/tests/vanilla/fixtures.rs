@@ -128,7 +128,7 @@ pub(super) const KEPT_KEYS: [&str; 9] = [
     "xPos",
     "yPos",
     "zPos",
-    "Status",
+    "status",
     "sections",
     "Heightmaps",
     "structures",
@@ -202,7 +202,8 @@ pub fn load(variant: &str, dimension: &str, pos: ChunkPos) -> (Chunk, Compound) 
         .get_compound(&key(dimension, pos))
         .unwrap_or_else(|| panic!("no {variant} {dimension} chunk {pos:?} in the fixture"))
         .clone();
-    let Decoded::Chunk(chunk, _) = chunk_nbt::decode(root.clone(), pos, shape(dimension)).unwrap()
+    let Decoded::Chunk(chunk, _) = chunk_nbt::decode(root.clone(), pos, shape(dimension))
+        .unwrap_or_else(|e| panic!("{variant} {dimension} {pos:?}: {e:?}"))
     else {
         panic!("{variant} {dimension} {pos:?} holds no terrain");
     };
@@ -227,7 +228,7 @@ fn trim_worldgen_fixture() {
             let root = read_root(&source, pos)
                 .unwrap_or_else(|| panic!("vanilla did not save {variant} {dimension} {pos:?}"));
             assert_eq!(
-                root.get_str("Status"),
+                root.get_str("status"),
                 Some("minecraft:full"),
                 "{variant} {dimension} {pos:?}"
             );
@@ -264,7 +265,7 @@ fn trim_worldgen_fixture() {
                 let root = read_root(&source, pos)
                     .unwrap_or_else(|| panic!("vanilla did not save {dimension} {pos:?}"));
                 let mut kept = Compound::new();
-                for key in ["DataVersion", "Status", "structures"] {
+                for key in ["DataVersion", "status", "structures"] {
                     if let Some(value) = root.get(key) {
                         kept.insert(key, value.clone());
                     }
@@ -377,7 +378,7 @@ pub fn diff(ours: &ProtoChunk, theirs: &Chunk, limit: usize) -> (usize, usize, V
     for qy in (shape.min_y >> 2)..((shape.min_y + shape.height) >> 2) {
         for qz in 0..4 {
             for qx in 0..4 {
-                let a = ours.biome(qx, qy, qz);
+                let a = ours.block_biome(qx * 4, qy * 4, qz * 4);
                 let b = theirs.biome(qx * 4, qy * 4, qz * 4);
                 if a != b {
                     biomes += 1;

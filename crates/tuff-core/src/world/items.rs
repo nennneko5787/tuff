@@ -818,7 +818,10 @@ mod tests {
         assert!(!first.burned, "the first tick is silent");
         assert_eq!(item.base.fire, 300);
         let second = crate::world::entity::base_tick(&mut item, &mut changed, false, &lava);
-        assert!(second.destroyed && second.burned, "the destroying hit sizzles");
+        assert!(
+            second.destroyed && second.burned,
+            "the destroying hit sizzles"
+        );
     }
 
     #[tuff_core::watchdog]
@@ -828,11 +831,17 @@ mod tests {
         let mut changed = false;
         let mut dirt = item([0.5, 64.2, 0.5], [0.0; 3]);
         let first = crate::world::entity::base_tick(&mut dirt, &mut changed, false, &lava);
-        assert!(!first.destroyed && !first.burned, "the first tick is silent");
+        assert!(
+            !first.destroyed && !first.burned,
+            "the first tick is silent"
+        );
         assert!(changed, "the fire flag is sent");
         assert_eq!(dirt.base.fire, 300);
         let second = crate::world::entity::base_tick(&mut dirt, &mut changed, false, &lava);
-        assert!(second.destroyed && second.burned, "the destroying hit sizzles");
+        assert!(
+            second.destroyed && second.burned,
+            "the destroying hit sizzles"
+        );
 
         let mut ingot = ItemEntity::new(
             2,

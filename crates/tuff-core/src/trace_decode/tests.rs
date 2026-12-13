@@ -894,12 +894,11 @@ fn world_packets_round_trip() {
             center: [0.0; 3],
             radius: 4.0,
             block_count: 3,
-            knockback: Some([0.1, 0.2, 0.3]),
-            particle: 1,
-            sound: 1,
+            particle: Some(1),
+            sound: Some(1),
             block_particles: &[(1, 1.0, 1.0, 1)],
         }),
-        &["knockback: [0.1, 0.2, 0.3]", "show: true"],
+        &["particle: minecraft:", "sound: minecraft:"],
     );
     has(
         &play(&Particles {
@@ -1280,6 +1279,7 @@ fn login_finished_decodes_through_the_schema() {
             &cfg::LoginSuccess {
                 profile: &profile,
                 session_id: 6,
+                options: 2,
             },
         ),
         &["LoginFinished { uuid: ", "name: \"Alex\", properties: []"],

@@ -561,6 +561,33 @@ impl Linker {
                     cell_y,
                 }
             }
+            "minecraft:upscale" => {
+                let o = obj(value, &["input", "x", "y", "z"], kind)?;
+                let cell = |name: &str| -> Result<(i32, String)> {
+                    let axis = obj(o.req(name)?, &["cell_size", "mode"], "upscale axis")?;
+                    Ok((axis.i32("cell_size")?, axis.str("mode")?.to_owned()))
+                };
+                let (x, x_mode) = cell("x")?;
+                let (y, y_mode) = cell("y")?;
+                let (z, z_mode) = cell("z")?;
+                if x_mode != "interpolate_linear"
+                    || y_mode != "interpolate_linear"
+                    || z_mode != "interpolate_linear"
+                {
+                    return Err("upscale modes other than interpolate_linear are unmodeled".into());
+                }
+                if x != z {
+                    return Err("upscale with different x/z cell sizes is unmodeled".into());
+                }
+                if x <= 0 || y <= 0 {
+                    return Err("cell sizes are positive".into());
+                }
+                DensityFunction::Interpolated {
+                    input: self.child(o.req("input")?)?,
+                    cell_xz: x,
+                    cell_y: y,
+                }
+            }
             "minecraft:slice" => {
                 let o = obj(value, &["axis", "coordinate", "input"], kind)?;
                 DensityFunction::Slice {
@@ -803,7 +830,6 @@ impl Linker {
             value,
             &[
                 "noise",
-                "default_block",
                 "default_fluid",
                 "noise_router",
                 "material_rule",
@@ -887,18 +913,22 @@ impl Linker {
         if height <= 0 || height % 16 != 0 || min_y % 16 != 0 {
             return Err("noise min_y and height must be multiples of 16".into());
         }
+        let material_rule = leak(self.material_rule(o.req("material_rule")?)?);
+        let default_block = material_rule
+            .fallback_block()
+            .ok_or("material rule has no unconditional block")?;
         Ok(NoiseSettings {
             name: Box::leak(id.to_owned().into_boxed_str()),
             min_y,
             height,
             sea_level: o.i32("sea_level")?,
-            default_block: block_state(o.req("default_block")?)?,
+            default_block,
             default_fluid: block_state(o.req("default_fluid")?)?,
             legacy_random_source: o.bool("legacy_random_source")?,
             disable_mob_generation: o.bool("disable_mob_generation")?,
             router,
             aquifers,
-            material_rule: leak(self.material_rule(o.req("material_rule")?)?),
+            material_rule,
             spawn_target: targets.leak(),
         })
     }

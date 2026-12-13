@@ -67,9 +67,7 @@ pub fn write_nbt_file(path: &Path, root: Compound) -> io::Result<()> {
             raw.len()
         )));
     }
-    let bytes = Compression::Gzip
-        .compress(raw)
-        .map_err(io::Error::other)?;
+    let bytes = Compression::Gzip.compress(raw).map_err(io::Error::other)?;
     safe_replace(path, &bytes)
 }
 

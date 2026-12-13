@@ -12,11 +12,13 @@
 #
 # Needs the tuff-vanilla-data build cache (any `cargo build` creates it).
 # VANILLA_CACHE_DIR and VANILLA_JAVA override its location and the JVM;
-# KEEP_WORK=1 keeps the worlds and vanilla's logs for inspection.
+# WORLDGEN_WORK reuses an existing work directory, WORLDGEN_VARIANTS limits
+# the variants regenerated, and KEEP_WORK=1 keeps the worlds and vanilla's
+# logs for inspection.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-version=26.3
+version=26.4
 cache=${VANILLA_CACHE_DIR:-$root/target/vanilla}
 jar="$cache/$version/server.jar"
 inner="$cache/$version/work/versions/$version/server-$version.jar"
@@ -25,11 +27,17 @@ java=${VANILLA_JAVA:-$(find "$cache/java" -path '*/bin/java' -type f 2>/dev/null
 [[ -x "$java" ]] || { echo "no JVM found; set VANILLA_JAVA" >&2; exit 1; }
 
 classpath=$(find "$cache/$version/work/libraries" -name '*.jar' | sort | paste -sd: -)
-work=$(mktemp -d)
-if [[ -z "${KEEP_WORK:-}" ]]; then
-    trap 'rm -rf "$work"' EXIT
+if [[ -n "${WORLDGEN_WORK:-}" ]]; then
+    work=$WORLDGEN_WORK
+    mkdir -p "$work"
+    echo "reusing $work"
 else
-    echo "keeping $work"
+    work=$(mktemp -d)
+    if [[ -z "${KEEP_WORK:-}" ]]; then
+        trap 'rm -rf "$work"' EXIT
+    else
+        echo "keeping $work"
+    fi
 fi
 
 # Keep in sync with CENTERS in src/worldgen/tests/vanilla.rs. Ticking is
@@ -103,8 +111,9 @@ commands() {
     echo "forceload add 1616 -1408"
 }
 
-for variant in noise surface carvers full; do
+for variant in ${WORLDGEN_VARIANTS:-noise surface carvers full}; do
     dir="$work/$variant"
+    rm -rf "$dir"
     mkdir -p "$dir/world/datapacks"
     echo "eula=true" > "$dir/eula.txt"
     structures=false
@@ -118,7 +127,9 @@ for variant in noise surface carvers full; do
     cat > "$dir/server.properties" <<PROPS
 level-name=world
 level-seed=1
+max-tick-time=-1
 online-mode=false
+pause-when-empty-seconds=0
 server-port=0
 enable-status=false
 management-server-enabled=false
@@ -149,5 +160,5 @@ done
 
 cd "$root"
 MC_WORLDGEN_FIXTURE_WORK="$work" \
-    cargo test --quiet --lib -- --ignored --exact worldgen::tests::vanilla::trim_worldgen_fixture
+    cargo test -p tuff-feature-builtin-vanilla-worldgen --quiet --lib -- --ignored --exact tests::vanilla::fixtures::trim_worldgen_fixture
 echo "wrote tests/fixtures/worldgen/vanilla/*.nbt"

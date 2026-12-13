@@ -70,7 +70,7 @@ async fn running_regions(world: &TestWorld) -> usize {
 
 fn is_full(dir: &Path, pos: ChunkPos) -> bool {
     stored_chunk(dir, pos, false)
-        .and_then(|root| root.get("Status").and_then(Tag::as_str).map(str::to_owned))
+        .and_then(|root| root.get("status").and_then(Tag::as_str).map(str::to_owned))
         .is_some_and(|status| status == "minecraft:full")
 }
 

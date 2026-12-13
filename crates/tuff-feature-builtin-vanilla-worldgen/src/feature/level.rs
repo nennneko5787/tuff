@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tuff_vanilla_data::worldgen::VerticalAnchor;
 use tuff_vanilla_data::{Block, BlockState};
 
-use crate::biome_zoom::zoom;
+use crate::biome_zoom::upscaled;
 use crate::generator::NoiseGenerator;
 use crate::proto::{HeightmapKind, ProtoChunk, ScheduledTick};
 use crate::surface::GenContext;
@@ -359,10 +359,17 @@ impl<'g> Region<'g> {
         biomes[(qy * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
     }
 
-    /// The biome at a block, through the zoom.
+    /// The biome at a block: the chunk's upscaled per-block grid where it
+    /// is loaded, otherwise the zoomed quart source.
     pub fn biome(&mut self, pos: BlockPos) -> u16 {
-        let [qx, qy, qz] = zoom(self.zoom_seed, pos.x, pos.y, pos.z);
-        self.noise_biome(qx, qy, qz)
+        let (cx, cz) = (pos.x >> 4, pos.z >> 4);
+        if let Some(chunk) = self.chunk(cx, cz) {
+            return chunk.block_biome(pos.x & 15, pos.y, pos.z & 15);
+        }
+        let seed = self.zoom_seed;
+        upscaled(seed, pos.x, pos.y, pos.z, |qx, qy, qz| {
+            self.noise_biome(qx, qy, qz)
+        })
     }
 
     /// Whether any block entity data waits at `pos`.

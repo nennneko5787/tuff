@@ -103,6 +103,7 @@ pub async fn create(
                         entities: EntityWrite::Clear,
                         pois: EntityWrite::Clear,
                         ticket: None,
+                        encoded_ok: true,
                     }),
                     _ => None,
                 })

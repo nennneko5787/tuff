@@ -1,6 +1,7 @@
 //! The noise-based chunk generator: biomes, then terrain density with
 //! aquifers, then material rules (surface), then carvers.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::beardifier::Beardifier;
@@ -20,7 +21,7 @@ use crate::surface::{GenContext, MaterialSystem};
 use tuff_core::world::generator::DisabledStages;
 use tuff_item::random::WorldgenRandom;
 use tuff_vanilla_data::{Block, BlockState};
-use tuff_world_model::chunk::ChunkShape;
+use tuff_world_model::chunk::{BIOME_VOLUME, ChunkShape};
 use tuff_world_model::pos::ChunkPos;
 
 /// Which stages run; the stage-by-stage tests stop early.
@@ -190,6 +191,7 @@ impl NoiseGenerator {
 
     fn generate_flat(&self, flat: &FlatTerrain, pos: ChunkPos, shape: ChunkShape) -> ProtoChunk {
         let mut chunk = ProtoChunk::new(pos, shape);
+        chunk.zoom_seed = Some(self.zoom_seed);
         self.fill_biomes(&mut chunk);
         let air = tuff_vanilla_data::Block::Air.default_state();
         for (i, state) in flat.layers.iter().enumerate().take(shape.height as usize) {
@@ -222,6 +224,61 @@ impl NoiseGenerator {
     pub fn fill_biomes(&self, chunk: &mut ProtoChunk) {
         let biomes = self.chunk_biomes(chunk.pos, chunk.shape);
         chunk.set_biomes(biomes.to_vec());
+        let block_biomes = self.upscaled_biomes(chunk.pos, chunk.shape);
+        chunk.set_block_biomes(block_biomes);
+    }
+
+    /// 26.4's full-chunk biome grid: quart biomes are copied where a
+    /// 2x2x2 quart block is uniform and looked up through the zoom at the
+    /// edges, as `CachedChunkBiomeResolver` does.
+    fn upscaled_biomes(&self, pos: ChunkPos, shape: ChunkShape) -> Vec<u16> {
+        let min_qy = shape.min_y >> 2;
+        let max_qy = min_qy + shape.height / 4 - 1;
+        let mut columns: HashMap<(i32, i32), Arc<[u16]>> = HashMap::new();
+        let mut raw = |qx: i32, qy: i32, qz: i32| -> u16 {
+            let (cx, cz) = (qx.div_euclid(4), qz.div_euclid(4));
+            let column = columns
+                .entry((cx, cz))
+                .or_insert_with(|| self.chunk_biomes(ChunkPos::new(cx, cz), shape));
+            let qy = qy.clamp(min_qy, max_qy) - min_qy;
+            column[(qy * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
+        };
+        let cell = |coord: i32| ((coord + 2) >> 2).min(4);
+        let base_qx = pos.x << 2;
+        let base_qz = pos.z << 2;
+        let mut out = vec![0u16; shape.sections() * BIOME_VOLUME];
+        for section in 0..shape.sections() {
+            let base_y = shape.min_y + section as i32 * 16;
+            for y in 0..16 {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let (cx, cy, cz) = (cell(x), cell(y), cell(z));
+                        let (quart_x, quart_y, quart_z) =
+                            (base_qx + cx - 1, (base_y >> 2) + cy - 1, base_qz + cz - 1);
+                        let biome = raw(quart_x, quart_y, quart_z);
+                        let uniform = (0..=1).all(|dy| {
+                            (0..=1).all(|dz| {
+                                (0..=1).all(|dx| {
+                                    raw(quart_x + dx, quart_y + dy, quart_z + dz) == biome
+                                })
+                            })
+                        });
+                        out[section * BIOME_VOLUME + (y << 8 | z << 4 | x) as usize] = if uniform {
+                            biome
+                        } else {
+                            let [qx, qy, qz] = crate::biome_zoom::zoom(
+                                self.zoom_seed,
+                                (pos.x << 4) + x,
+                                base_y + y,
+                                (pos.z << 4) + z,
+                            );
+                            raw(qx, qy, qz)
+                        };
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The biomes of a chunk column the way a new chunk is filled, indexed
@@ -482,6 +539,7 @@ impl NoiseGenerator {
         }
         let stages = stages.without(self.disabled);
         let mut chunk = ProtoChunk::new(pos, shape);
+        chunk.zoom_seed = Some(self.zoom_seed);
         self.fill_biomes(&mut chunk);
         let Some(volume) = self.noise_volume(pos, shape) else {
             return chunk;

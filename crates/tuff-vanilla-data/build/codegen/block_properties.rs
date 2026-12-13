@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
 
 use super::{array_body, registries};
 use crate::input::Input;
@@ -22,8 +23,9 @@ struct Info {
     outline: usize,
 }
 
-/// A block's sound events plus volume and pitch, as Rust literals.
-type SoundLiteral = ([String; 5], String, String);
+/// A block's sound events plus volume and pitch, as Rust literals. Sound
+/// sets are data-driven in 26.4 and may omit individual events.
+type SoundLiteral = ([Option<String>; 5], String, String);
 
 struct Toggle {
     open: String,
@@ -91,6 +93,65 @@ pub fn generate(input: &Input) -> Result<String> {
             .map(|variant| format!("crate::registry::SoundEvent::{variant}"))
             .with_context(|| format!("block properties: unknown sound {name}"))
     };
+    // Block sound sets are now a data-driven registry rather than a Java
+    // enum, so the dumper only records which set each block uses.
+    let mut sound_sets: BTreeMap<String, SoundLiteral> = BTreeMap::new();
+    for (path, json) in &input.data_json {
+        let Some((namespace, rest)) = path.split_once('/') else {
+            continue;
+        };
+        let Some(name) = rest.strip_prefix("block_sound_set/") else {
+            continue;
+        };
+        let Some(name) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let object = json
+            .as_object()
+            .with_context(|| format!("block properties: {path} is not an object"))?;
+        let event = |field: &str| -> Result<Option<String>> {
+            match object.get(field) {
+                None => Ok(None),
+                Some(Value::String(name)) => sound_variant(name).map(Some),
+                Some(Value::Object(sound)) => sound
+                    .get("sound_id")
+                    .and_then(Value::as_str)
+                    .with_context(|| format!("block properties: {field} has no sound_id in {path}"))
+                    .and_then(sound_variant)
+                    .map(Some),
+                Some(_) => bail!("block properties: bad {field} in {path}"),
+            }
+        };
+        let literal = (
+            [
+                event("break_sound")?,
+                event("step_sound")?,
+                event("place_sound")?,
+                event("hit_sound")?,
+                event("fall_sound")?,
+            ],
+            f32_literal(
+                &object
+                    .get("volume")
+                    .map_or("1".to_string(), Value::to_string),
+            )?,
+            f32_literal(
+                &object
+                    .get("pitch")
+                    .map_or("1".to_string(), Value::to_string),
+            )?,
+        );
+        sound_sets.insert(format!("{namespace}:{name}"), literal);
+    }
+    ensure!(
+        !sound_sets.is_empty(),
+        "block properties: no block sound sets in the data pack"
+    );
+    let empty_sound_set: SoundLiteral = (
+        [None, None, None, None, None],
+        "1.0".to_string(),
+        "1.0".to_string(),
+    );
     let block_slot = |name: &str| -> Result<usize> {
         block_index
             .get(name)
@@ -136,13 +197,7 @@ pub fn generate(input: &Input) -> Result<String> {
                     sturdy,
                     flags,
                     full_faces,
-                    break_sound,
-                    step_sound,
-                    place_sound,
-                    hit_sound,
-                    fall_sound,
-                    volume,
-                    pitch,
+                    sound_set,
                     boxes,
                     outline,
                 ] = values.as_slice()
@@ -181,16 +236,15 @@ pub fn generate(input: &Input) -> Result<String> {
                     full_faces < 1 << 14,
                     "block properties: bad full faces in {line:?}"
                 );
-                let events = [break_sound, step_sound, place_sound, hit_sound, fall_sound]
-                    .map(|name| sound_variant(name));
-                let [a, b, c, d, e] = events;
                 let sound = intern(
                     &mut sounds,
-                    (
-                        [a?, b?, c?, d?, e?],
-                        f32_literal(volume)?,
-                        f32_literal(pitch)?,
-                    ),
+                    if *sound_set == "-" {
+                        empty_sound_set.clone()
+                    } else {
+                        sound_sets.get(*sound_set).cloned().with_context(|| {
+                            format!("block properties: unknown block sound set {sound_set}")
+                        })?
+                    },
                 );
                 let shape = intern(&mut shapes, shape_literal(boxes)?);
                 let outline = intern(&mut shapes, shape_literal(outline)?);
@@ -636,9 +690,18 @@ pub fn generate(input: &Input) -> Result<String> {
         sounds
             .iter()
             .map(|([brk, step, place, hit, fall], volume, pitch)| {
+                let event = |sound: &Option<String>| match sound {
+                    Some(sound) => format!("Some({sound})"),
+                    None => "None".to_string(),
+                };
                 format!(
-                    "SoundType {{ break_sound: {brk}, step_sound: {step}, place_sound: {place}, \
-                 hit_sound: {hit}, fall_sound: {fall}, volume: {volume}, pitch: {pitch} }}"
+                    "SoundType {{ break_sound: {}, step_sound: {}, place_sound: {}, \
+                 hit_sound: {}, fall_sound: {}, volume: {volume}, pitch: {pitch} }}",
+                    event(brk),
+                    event(step),
+                    event(place),
+                    event(hit),
+                    event(fall),
                 )
             }),
     );

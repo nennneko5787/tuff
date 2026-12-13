@@ -55,7 +55,7 @@ async fn property_override_wins_and_is_not_written_back() {
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(saved.contains("enable-code-of-conduct=true"), "{saved}");
     assert!(!saved.contains("enable-code-of-conduct=false"), "{saved}");
-    assert!(saved.contains("white-list=true"), "{saved}");
+    assert!(saved.contains("white-list=false"), "{saved}");
 }
 
 #[tuff_core::watchdog]

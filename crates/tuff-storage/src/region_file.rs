@@ -636,10 +636,7 @@ mod tests {
         write_header_intent(&header_intent_path(&path), &header).unwrap();
         drop(region);
 
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.seek(std::io::SeekFrom::Start(0)).unwrap();
         file.write_all(&[0u8; SECTOR_BYTES]).unwrap();
         file.flush().unwrap();

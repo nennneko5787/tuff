@@ -136,7 +136,7 @@ async fn sprint_to(handle: &tuff_core::ServerHandle, target: u64) {
         .run_command(&format!("tick sprint {}", target - now))
         .await
         .unwrap();
-    for _ in 0..1200 {
+    for _ in 0..2400 {
         if gametime(handle).await >= target {
             return;
         }

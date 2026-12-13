@@ -95,9 +95,7 @@ pub enum IoResult {
 
 /// Reads are tried more than once: a transient I/O error must not make a
 /// chunk look unreadable and be regenerated in its place.
-fn read_retrying<T>(
-    mut read: impl FnMut() -> io::Result<Option<T>>,
-) -> io::Result<Option<T>> {
+fn read_retrying<T>(mut read: impl FnMut() -> io::Result<Option<T>>) -> io::Result<Option<T>> {
     let mut last = None;
     for _ in 0..3 {
         match read() {

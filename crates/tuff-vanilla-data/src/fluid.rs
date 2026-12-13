@@ -265,7 +265,7 @@ mod tests {
         assert_eq!(water.fluid_state().amount(), 8);
         let level_3 = water.with_level(3).unwrap();
         let state = level_3.fluid_state();
-        assert_eq!((state.fluid(), state.amount()), (Fluid::FlowingWater, 5));
+        assert_eq!((state.fluid(), state.amount()), (Fluid::Water, 5));
         assert_eq!(state.block(), level_3);
         let falling = water.with_level(8).unwrap().fluid_state();
         assert!(falling.is_falling() && falling.amount() == 8);
@@ -287,7 +287,7 @@ mod tests {
         assert!(fast_lava("minecraft:the_nether"));
         assert_eq!((lava.tick_delay(false), lava.tick_delay(true)), (30, 10));
         assert_eq!((lava.drop_off(false), lava.drop_off(true)), (2, 1));
-        let water = Fluid::FlowingWater.rules().unwrap();
+        let water = Fluid::Water.rules().unwrap();
         assert_eq!(
             (
                 water.tick_delay(false),
@@ -296,7 +296,7 @@ mod tests {
             ),
             (5, 1, 4)
         );
-        assert!(Fluid::FlowingLava.is_same(Fluid::Lava));
+        assert!(Fluid::Lava.is_same(Fluid::Lava));
         assert!(!Fluid::Water.is_same(Fluid::Lava));
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let slab = Block::OakSlab.default_state();
         assert!(slab.is_liquid_container());
         assert!(slab.can_place_liquid(Fluid::Water));
-        assert!(!slab.can_place_liquid(Fluid::FlowingWater));
+        assert!(!slab.can_place_liquid(Fluid::Lava));
         assert!(!slab.can_place_liquid(Fluid::Lava));
         let placed = slab.place_liquid(Fluid::Water).unwrap();
         assert_eq!(placed.result.waterlogged(), Some(true));
@@ -333,12 +333,12 @@ mod tests {
     #[test]
     fn water_only_gives_way_downward_to_other_fluids() {
         let water = FluidState::flowing(Fluid::Water, 3, false);
-        assert!(water.can_be_replaced_with(Fluid::FlowingLava, Facing::Down, false));
-        assert!(!water.can_be_replaced_with(Fluid::FlowingLava, Facing::North, false));
-        assert!(!water.can_be_replaced_with(Fluid::FlowingWater, Facing::Down, false));
+        assert!(water.can_be_replaced_with(Fluid::Lava, Facing::Down, false));
+        assert!(!water.can_be_replaced_with(Fluid::Lava, Facing::North, false));
+        assert!(!water.can_be_replaced_with(Fluid::Water, Facing::Down, false));
         let low_lava = FluidState::flowing(Fluid::Lava, 3, false);
-        assert!(!low_lava.can_be_replaced_with(Fluid::FlowingWater, Facing::North, false));
-        assert!(low_lava.can_be_replaced_with(Fluid::FlowingWater, Facing::North, true));
+        assert!(!low_lava.can_be_replaced_with(Fluid::Water, Facing::North, false));
+        assert!(low_lava.can_be_replaced_with(Fluid::Water, Facing::North, true));
         assert!(FluidState::EMPTY.can_be_replaced_with(Fluid::Water, Facing::Up, false));
     }
 }

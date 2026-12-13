@@ -19,7 +19,12 @@ pub struct Parameter {
 
 impl Parameter {
     fn gap_to(self, value: i64) -> i64 {
-        (value - self.max).max(self.min - value).max(0)
+        let above = value - self.max + 1;
+        if above > 0 {
+            above
+        } else {
+            (self.min - value).max(0)
+        }
     }
 
     fn mid(self) -> i64 {
@@ -361,13 +366,13 @@ mod pin_tests {
     }
 
     const PINNED: [u64; 7] = [
-        9740342691846239749,
+        17275046560424436343,
         493863343914977578,
-        14745946379425117631,
-        8134416716992816044,
+        7906798175554415435,
+        495518957381376134,
         2287932734527865717,
-        9076571855136584038,
-        2033625951727882412,
+        9559217425252668559,
+        17688465035975713163,
     ];
 
     #[tuff_core::watchdog]

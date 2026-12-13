@@ -12,7 +12,7 @@ use tuff_vanilla_data::{
 
 #[test]
 fn version_matches_build_target() {
-    assert_eq!(version::NAME, "26.3");
+    assert_eq!(version::NAME, "26.4");
     const { assert!(version::PROTOCOL_VERSION > 0) };
     const { assert!(version::DATA_VERSION > 0) };
 }

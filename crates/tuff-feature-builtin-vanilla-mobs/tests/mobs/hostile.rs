@@ -1392,13 +1392,13 @@ async fn endermen_in_the_end_stay_dry_while_the_overworld_rains() {
     world.ticks(5).await;
     let wet = mobs(&overworld, EntityType::Enderman).await;
     assert!(
-        mob_health(&overworld, wet[0].id).await < 20.0,
+        mob_health(&overworld, wet[0].id).await < 40.0,
         "rain hurts an enderman under the overworld sky"
     );
     let dry = mobs(&end, EntityType::Enderman).await;
     assert_eq!(
         mob_health(&end, dry[0].id).await,
-        20.0,
+        40.0,
         "the overworld's rain does not fall in the End"
     );
     world.shutdown().await;

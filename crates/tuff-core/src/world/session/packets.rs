@@ -390,8 +390,8 @@ impl PlayerSession {
             Serverbound::UseItem { off_hand, sequence } => {
                 if self.custom_use_item(off_hand, sequence).await
                     || self.place_on_water(off_hand, sequence).await
-                    || self.use_bucket(off_hand, sequence).await
                     || self.place_boat(off_hand, sequence).await
+                    || self.use_bucket(off_hand, sequence).await
                 {
                     return;
                 }

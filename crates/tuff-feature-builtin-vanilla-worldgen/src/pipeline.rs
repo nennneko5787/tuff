@@ -1450,7 +1450,7 @@ fn decode_reads(
         .into_iter()
         .filter_map(|result| match result {
             IoResult::Read { pos, blocks, .. } => Some((pos, blocks)),
-            IoResult::Written(_) | IoResult::Removed { .. } => None,
+            IoResult::Written { .. } | IoResult::Removed { .. } => None,
         })
         .map(|(pos, blocks)| {
             let saved = match blocks {

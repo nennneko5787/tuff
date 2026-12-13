@@ -24,14 +24,15 @@ struct Info {
     outline: u16,
 }
 
-/// The sounds a block makes and the volume and pitch they play at.
+/// The sounds a block makes and the volume and pitch they play at. Sound
+/// sets are data-driven and may leave individual events out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundType {
-    pub break_sound: SoundEvent,
-    pub step_sound: SoundEvent,
-    pub place_sound: SoundEvent,
-    pub hit_sound: SoundEvent,
-    pub fall_sound: SoundEvent,
+    pub break_sound: Option<SoundEvent>,
+    pub step_sound: Option<SoundEvent>,
+    pub place_sound: Option<SoundEvent>,
+    pub hit_sound: Option<SoundEvent>,
+    pub fall_sound: Option<SoundEvent>,
     pub volume: f32,
     pub pitch: f32,
 }
@@ -608,10 +609,12 @@ impl BlockState {
         &SOUNDS[self.info().sound as usize]
     }
 
-    /// The sound, volume and pitch of placing this state.
-    pub fn place_sound(self) -> (SoundEvent, f32, f32) {
+    /// The sound, volume and pitch of placing this state, if it has one.
+    pub fn place_sound(self) -> Option<(SoundEvent, f32, f32)> {
         let sound = self.sound_type();
-        (sound.place_sound, sound.volume, sound.pitch)
+        sound
+            .place_sound
+            .map(|place| (place, sound.volume, sound.pitch))
     }
 
     /// Whether a fluid flowing or poured in simply replaces this state
@@ -1029,8 +1032,8 @@ mod tests {
     #[test]
     fn blocks_carry_their_sound_types_and_interactions() {
         let stone = Block::Stone.default_state().sound_type();
-        assert_eq!(stone.break_sound, SoundEvent::BlockStoneBreak);
-        assert_eq!(stone.hit_sound, SoundEvent::BlockStoneHit);
+        assert_eq!(stone.break_sound, Some(SoundEvent::BlockStoneBreak));
+        assert_eq!(stone.hit_sound, Some(SoundEvent::BlockStoneHit));
         let door = Block::OakDoor.toggle().unwrap();
         assert_eq!(door.open_sound, SoundEvent::BlockWoodenDoorOpen);
         assert!(door.opens_by_hand);
