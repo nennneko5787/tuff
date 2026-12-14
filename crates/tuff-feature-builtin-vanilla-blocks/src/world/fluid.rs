@@ -45,9 +45,6 @@ fn blocks_flow(block: Block) -> bool {
     tuff_datapack::tags::is(tuff_vanilla_data::tag::block::key::BLOCKS_FLUID_FLOW, block)
 }
 
-/// Mushrooms need darkness unless their ground makes up for it.
-const MUSHROOM_MAX_BRIGHTNESS: u8 = 12;
-
 fn get(world: &(impl FluidWorld + ?Sized), pos: BlockPos) -> BlockState {
     world.block(pos).unwrap_or(UNLOADED)
 }
@@ -193,17 +190,6 @@ pub fn post_process(world: &mut (impl FluidWorld + ?Sized), pos: BlockPos) -> Op
         return None;
     }
     let level = |p: BlockPos| world.block(p).unwrap_or(Block::Air.default_state());
-    if state.block().kind() == tuff_vanilla_data::BlockKind::Mushroom
-        && !tuff_datapack::tags::is(
-            tuff_vanilla_data::tag::block::key::OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
-            level(down(pos)).block(),
-        )
-        && world
-            .raw_brightness(pos)
-            .is_some_and(|b| b > MUSHROOM_MAX_BRIGHTNESS)
-    {
-        return Some(AIR);
-    }
     let shaped = placement::UPDATE_ORDER
         .into_iter()
         .fold(state, |current, direction| {

@@ -13,7 +13,7 @@ use crate::aquifer::{Aquifer, AquiferSamplers, FluidPicker, NoiseAquifer};
 use crate::biome_source::BiomeSource;
 use crate::biome_zoom::{SampledBiomes, StoredBiomes, obfuscate_seed};
 use crate::cache::ChunkCache;
-use crate::carver::{CarvingMask, carvable, is_grassy};
+use crate::carver::{CarvingMask, carvable};
 use crate::density::{Context, DensityVolume};
 use crate::proto::{HeightmapKind, ProtoChunk};
 use crate::state::RandomState;
@@ -559,6 +559,7 @@ impl NoiseGenerator {
             None => Aquifer::Disabled(self.picker),
         };
         self.fill_noise(&mut ctx, &mut aquifer, &volume, &mut chunk);
+        let water_heights = stages.carvers.then(|| Self::surface_water_heights(&chunk));
         let mut stored = StoredBiomes::new(self, shape, pos, self.chunk_biomes(pos, shape));
         let span = GenContext {
             min_y: self.span.min_y.max(shape.min_y),
@@ -574,7 +575,13 @@ impl NoiseGenerator {
             stages.surface,
         );
         if stages.carvers {
-            self.carve(&mut ctx, span, &mut aquifer, &mut chunk);
+            self.carve(
+                &mut ctx,
+                span,
+                &mut aquifer,
+                &mut chunk,
+                &water_heights.unwrap(),
+            );
         }
         chunk.finish_terrain();
         chunk
@@ -611,12 +618,60 @@ impl NoiseGenerator {
         out
     }
 
+    /// The fluid surface height the material rule sees under the first
+    /// solid block of each column, from the noise terrain before material
+    /// rules or carvers add water. This is the height vanilla's per-column
+    /// `fluidHeight` has at a topmost carved surface.
+    fn surface_water_heights(chunk: &ProtoChunk) -> [i32; 256] {
+        let mut out = [i32::MIN; 256];
+        let min = chunk.shape.min_y;
+        let max = min + chunk.shape.height;
+        for x in 0..16 {
+            for z in 0..16 {
+                let mut height = i32::MIN;
+                let mut at = max - 1;
+                while at >= min {
+                    let state = chunk.get(x, at, z);
+                    if tuff_world_model::chunk::is_air(state) {
+                        height = i32::MIN;
+                    } else if !state.fluid_state().is_empty() {
+                        if height == i32::MIN {
+                            height = at + 1;
+                        }
+                    } else {
+                        out[(z * 16 + x) as usize] = height;
+                        break;
+                    }
+                    at -= 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Solid blocks from `y` down to the next air or fluid, as vanilla's
+    /// stone-depth conditions count them.
+    fn solid_below_depth(chunk: &ProtoChunk, x: i32, y: i32, z: i32) -> i32 {
+        let mut depth = 0;
+        let mut at = y;
+        while at >= chunk.shape.min_y {
+            let state = chunk.get(x, at, z);
+            if tuff_world_model::chunk::is_air(state) || !state.fluid_state().is_empty() {
+                break;
+            }
+            depth += 1;
+            at -= 1;
+        }
+        depth
+    }
+
     fn carve(
         &self,
         ctx: &mut Context,
         span: GenContext,
         aquifer: &mut Aquifer,
         chunk: &mut ProtoChunk,
+        water_heights: &[i32; 256],
     ) {
         let pos = chunk.pos;
         let max_y = span.min_y + span.height - 1 - 7;
@@ -647,35 +702,49 @@ impl NoiseGenerator {
             cell: crate::biome_zoom::ZoomCell::empty(),
         };
         for (x, z, bottom, top) in mask.runs() {
-            let mut has_grass = false;
             let (wx, wz) = (chunk.min_x() + x, chunk.min_z() + z);
+            let exposed = !chunk.get(x, top + 1, z).is_solid();
+            let below_y = bottom - 1;
+            // Both are read before carving: vanilla's material rule sees the
+            // noise column, so water the carver itself fills does not count.
+            let water_height = water_heights[(z * 16 + x) as usize];
+            let stone_below = Self::solid_below_depth(chunk, x, below_y, z);
+            let mut carved = false;
             let mut y = top;
             while y >= bottom {
                 let state = chunk.get(x, y, z);
                 if carvable(state) {
-                    if is_grassy(state) {
-                        has_grass = true;
-                    }
+                    carved = true;
                     if let Some(new) = aquifer.compute_substance(ctx, wx, y, wz, 0.0) {
                         chunk.set(x, y, z, new);
                         let fluid = matches!(new.block(), Block::Water | Block::Lava);
                         if aquifer.should_schedule_fluid_update() && fluid {
                             chunk.post_processing.push((wx, y, wz));
                         }
-                        if has_grass
-                            && chunk.get(x, y - 1, z).block() == Block::Dirt
-                            && let Some(top) = point_rules
-                                .get_or_insert_with(|| self.surface.point_rules(span))
-                                .top_material(ctx, &mut biomes, chunk, wx, y - 1, wz, fluid)
-                        {
-                            chunk.set(x, y - 1, z, top);
-                            if matches!(top.block(), Block::Water | Block::Lava) {
-                                chunk.post_processing.push((wx, y - 1, wz));
-                            }
-                        }
                     }
                 }
                 y -= 1;
+            }
+            if exposed && carved {
+                if chunk.get(x, below_y, z).block() == Block::Dirt
+                    && let Some(top) = point_rules
+                        .get_or_insert_with(|| self.surface.point_rules(span))
+                        .top_material(
+                            ctx,
+                            &mut biomes,
+                            chunk,
+                            wx,
+                            below_y,
+                            wz,
+                            water_height,
+                            stone_below,
+                        )
+                {
+                    chunk.set(x, below_y, z, top);
+                    if matches!(top.block(), Block::Water | Block::Lava) {
+                        chunk.post_processing.push((wx, below_y, wz));
+                    }
+                }
             }
         }
         if let Some(rules) = point_rules {

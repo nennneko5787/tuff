@@ -1037,7 +1037,8 @@ impl PointRules<'_> {
         x: i32,
         y: i32,
         z: i32,
-        under_fluid: bool,
+        water_height: i32,
+        stone_below: i32,
     ) -> Option<BlockState> {
         let volume = DensityVolume::blocks([1, 1, 1], [x, y, z]);
         self.rules.reposition(volume);
@@ -1049,8 +1050,7 @@ impl PointRules<'_> {
             gradient(chunk, lx, lz, true),
             gradient(chunk, lx, lz, false),
         );
-        self.rules
-            .update_y(1, 1, if under_fluid { y + 1 } else { i32::MIN }, y);
+        self.rules.update_y(1, stone_below, water_height, y);
         self.rules.apply(ctx, biomes, &mut self.compiled)
     }
 

@@ -892,13 +892,7 @@ pub fn can_survive(state: BlockState, pos: BlockPos, level: Level) -> bool {
         BlockKind::Plant | BlockKind::FlowerBed | BlockKind::SeaPickle | BlockKind::Seagrass => {
             on_ground()
         }
-        BlockKind::Mushroom => {
-            on_ground()
-                || tuff_datapack::tags::is(
-                    tags::key::OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
-                    below().block(),
-                )
-        }
+        BlockKind::Mushroom => supported(pos, Facing::Down, Support::Full, level),
         BlockKind::Propagule => match state.hanging() {
             Some(true) => tuff_datapack::tags::is(
                 tags::key::SUPPORTS_HANGING_MANGROVE_PROPAGULE,

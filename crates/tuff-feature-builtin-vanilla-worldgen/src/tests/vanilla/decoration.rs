@@ -37,17 +37,59 @@ type Order = [(i32, i32); 9];
 /// reproduce it, the order is one `decoration_order_search` found to
 /// reproduce every block.
 const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
-    ("overworld", [-200, 300], &ROW_ORDER),
+    (
+        "overworld",
+        [-200, 300],
+        &[
+            (-1, -1),
+            (-1, 0),
+            (1, -1),
+            (0, -1),
+            (0, 0),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ],
+    ),
     ("overworld", [-563, -125], &ROW_ORDER),
     ("overworld", [360, -552], &ROW_ORDER),
     ("overworld", [-96, 56], &ROW_ORDER),
     ("overworld", [0, 1], &ROW_ORDER),
     ("overworld", [-56, 112], &ROW_ORDER),
-    ("overworld", [24, -96], &ROW_ORDER),
+    (
+        "overworld",
+        [24, -96],
+        &[
+            (-1, -1),
+            (0, -1),
+            (1, 0),
+            (-1, 0),
+            (0, 0),
+            (1, -1),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ],
+    ),
     ("overworld", [-96, -184], &ROW_ORDER),
     ("overworld", [16, 560], &ROW_ORDER),
     ("overworld", [16, -80], &ROW_ORDER),
-    ("overworld", [40, 640], &ROW_ORDER),
+    (
+        "overworld",
+        [40, 640],
+        &[
+            (-1, -1),
+            (1, -1),
+            (0, -1),
+            (-1, 1),
+            (0, 0),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 0),
+        ],
+    ),
     (
         "overworld",
         [-12, -90],
@@ -99,13 +141,13 @@ const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
         &[
             (-1, -1),
             (0, -1),
-            (1, 1),
+            (-1, 1),
             (-1, 0),
             (0, 0),
             (1, 0),
-            (-1, 1),
-            (0, 1),
             (1, -1),
+            (0, 1),
+            (1, 1),
         ],
     ),
     (
@@ -143,14 +185,14 @@ const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
         [-1, -1],
         &[
             (0, 0),
-            (1, 1),
-            (-1, -1),
-            (0, 1),
-            (1, 0),
             (0, -1),
-            (-1, 0),
-            (-1, 1),
             (1, -1),
+            (-1, 0),
+            (-1, -1),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
         ],
     ),
     (
@@ -238,7 +280,21 @@ const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
     ("the_end", [-66, 0], &ROW_ORDER),
     ("the_end", [6, 0], &ROW_ORDER),
     ("the_end", [89, 4], &ROW_ORDER),
-    ("overworld", [-1, 0], &ROW_ORDER),
+    (
+        "overworld",
+        [-1, 0],
+        &[
+            (0, 0),
+            (0, -1),
+            (1, -1),
+            (-1, 0),
+            (-1, -1),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ],
+    ),
     (
         "overworld",
         [-1, 1],
@@ -269,21 +325,7 @@ const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
             (1, 1),
         ],
     ),
-    (
-        "overworld",
-        [-111, -33],
-        &[
-            (-1, -1),
-            (0, -1),
-            (1, -1),
-            (-1, 0),
-            (0, 0),
-            (0, 1),
-            (-1, 1),
-            (1, 0),
-            (1, 1),
-        ],
-    ),
+    ("overworld", [-111, -33], &ROW_ORDER),
     (
         "overworld",
         [-345, 0],
@@ -959,8 +1001,8 @@ fn ore_footprint_ceiling_agrees_with_the_column_scan() {
         let x = pos.x * 16 - 40 + next(130);
         let z = pos.z * 16 - 40 + next(130);
         let y = min_y - 8 + next(max_y - min_y + 16);
-        let scan = (x..=x + size_xz).any(|x| {
-            (z..=z + size_xz).any(|z| y <= region.height(HeightmapKind::OceanFloorWg, x, z))
+        let scan = (x..x + size_xz).any(|x| {
+            (z..z + size_xz).any(|z| y <= region.height(HeightmapKind::OceanFloorWg, x, z))
         });
         assert_eq!(reaches_ground(&mut region, [x, y, z], size_xz), scan);
         if y > ceiling {

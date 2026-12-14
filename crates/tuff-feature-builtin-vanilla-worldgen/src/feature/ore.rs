@@ -82,11 +82,10 @@ fn skip_air_check(random: &mut WorldgenRandom, discard: f32) -> bool {
 
 struct Ore(OreConfig);
 
-/// The box a blob may touch: its low corner, horizontal and vertical span.
+/// The box a blob may touch: its low corner and horizontal span.
 struct Footprint {
     corner: [i32; 3],
     across: i32,
-    tall: i32,
 }
 
 /// A ball of the blob: its centre and radius; a radius of zero marks a
@@ -109,7 +108,6 @@ impl Ore {
                 origin.z - margin - swell,
             ],
             across: 2 * (margin + swell),
-            tall: 2 * (2 + swell),
         }
     }
 
@@ -134,24 +132,28 @@ impl Ore {
 
 /// Drops every ball that a later or earlier one fully contains, comparing
 /// pairs in order so a dropped ball no longer swallows others.
-fn drop_swallowed(balls: &mut [Ball]) {
-    for i in 0..balls.len() {
+fn drop_swallowed(balls: &mut [Ball], step_dist: f64, max_radius: f64) {
+    for i in 0..balls.len().saturating_sub(1) {
+        if balls[i].radius <= 0.0 {
+            continue;
+        }
         for j in i + 1..balls.len() {
-            let (a, b) = (balls[i], balls[j]);
-            if a.radius <= 0.0 {
-                break;
-            }
-            if b.radius <= 0.0 {
+            let other = balls[j].radius;
+            if other <= 0.0 {
                 continue;
             }
-            let gap: f64 = (0..3)
-                .map(|k| a.centre[k] - b.centre[k])
-                .map(|d| d * d)
-                .fold(0.0, |s, d| s + d);
-            let dr = a.radius - b.radius;
-            if dr * dr > gap {
-                let loser = if dr > 0.0 { j } else { i };
-                balls[loser].radius = 0.0;
+            let dist = (j - i) as f64 * step_dist;
+            let dr = balls[i].radius - other;
+            if dr * dr > dist * dist {
+                if dr > 0.0 {
+                    balls[j].radius = 0.0;
+                } else {
+                    balls[i].radius = 0.0;
+                    break;
+                }
+            }
+            if dist > max_radius {
+                break;
             }
         }
     }
@@ -168,16 +170,19 @@ impl Feature for Ore {
         }
         let half_length = (self.0.size as f32 / 8.0) as f64;
         let (dx, dz) = (
-            (heading as f64).sin() * half_length,
-            (heading as f64).cos() * half_length,
+            libm::sin(heading as f64) * half_length,
+            libm::cos(heading as f64) * half_length,
         );
         let (ox, oz) = (origin.x as f64, origin.z as f64);
-        let mut balls = self.balls(
-            ctx.random,
-            [ox + dx, from_y, oz + dz],
-            [ox - dx, to_y, oz - dz],
-        );
-        drop_swallowed(&mut balls);
+        let from = [ox + dx, from_y, oz + dz];
+        let to = [ox - dx, to_y, oz - dz];
+        let mut balls = self.balls(ctx.random, from, to);
+        let step_dist =
+            ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2) + (to[2] - from[2]).powi(2))
+                .sqrt()
+                / self.0.size as f64;
+        let max_radius = balls.iter().map(|b| b.radius).fold(0.0, f64::max);
+        drop_swallowed(&mut balls, step_dist, max_radius);
         self.fill(ctx, &balls, &footprint)
     }
 }
@@ -195,8 +200,8 @@ pub(crate) fn reaches_ground(
     {
         return false;
     }
-    for x in x_start..=x_start + size_xz {
-        for z in z_start..=z_start + size_xz {
+    for x in x_start..x_start + size_xz {
+        for z in z_start..z_start + size_xz {
             if y_start <= level.height(HeightmapKind::OceanFloorWg, x, z) {
                 return true;
             }
@@ -207,20 +212,57 @@ pub(crate) fn reaches_ground(
 
 impl Ore {
     fn fill(&self, ctx: &mut PlaceContext, balls: &[Ball], footprint: &Footprint) -> bool {
-        let mut any = false;
-        let mut visited = Visited::new(footprint.across, footprint.tall);
-        let build = (ctx.level.min_y(), ctx.level.max_y());
+        let [x_start, _, z_start] = footprint.corner;
+        let across = footprint.across;
+        let grid_max_x = x_start + across - 1;
+        let grid_max_z = z_start + across - 1;
+        let mut column_min = vec![i32::MAX; (across * across) as usize];
+        let mut column_max = vec![i32::MIN; (across * across) as usize];
+        let (min_y, max_y) = (ctx.level.min_y(), ctx.level.max_y());
         for ball in balls.iter().filter(|b| b.radius > 0.0) {
-            let [x, y, z] = ball.centre;
-            walk_sphere(
-                [x, y, z, ball.radius],
-                footprint.corner,
-                build,
-                &mut visited,
-                &mut |x, y, z| {
+            let [xx, yy, zz] = ball.centre;
+            let r = ball.radius;
+            let r_sq = r * r;
+            let x_min = ((xx - r).floor() as i32).max(x_start);
+            let z_min = ((zz - r).floor() as i32).max(z_start);
+            let x_max = ((xx + r).floor() as i32).clamp(x_min, grid_max_x);
+            let z_max = ((zz + r).floor() as i32).clamp(z_min, grid_max_z);
+            for x in x_min..=x_max {
+                let dx = x as f64 + 0.5 - xx;
+                let after_x = r_sq - dx * dx;
+                if after_x <= 0.0 {
+                    continue;
+                }
+                for z in z_min..=z_max {
+                    let dz = z as f64 + 0.5 - zz;
+                    let after_z = after_x - dz * dz;
+                    if after_z <= 0.0 {
+                        continue;
+                    }
+                    let half = after_z.sqrt();
+                    let low = ((yy - 0.5 - half).floor() as i32 + 1).max(min_y);
+                    let high = ((yy - 0.5 + half).ceil() as i32 - 1).min(max_y);
+                    if low > high {
+                        continue;
+                    }
+                    let index = ((x - x_start) * across + (z - z_start)) as usize;
+                    column_min[index] = column_min[index].min(low);
+                    column_max[index] = column_max[index].max(high);
+                }
+            }
+        }
+        let mut any = false;
+        for x in x_start..=grid_max_x {
+            for z in z_start..=grid_max_z {
+                let index = ((x - x_start) * across + (z - z_start)) as usize;
+                let low = column_min[index];
+                if low == i32::MAX {
+                    continue;
+                }
+                for y in low..=column_max[index] {
                     let pos = BlockPos::new(x, y, z);
                     if !ctx.level.is_within_write_zone(pos) {
-                        return;
+                        continue;
                     }
                     let found = ctx.level.block(pos);
                     let hit = self.0.targets.iter().find(|(test, _)| {
@@ -230,112 +272,10 @@ impl Ore {
                         ctx.level.set_block_raw(pos, ore);
                         any = true;
                     }
-                },
-            );
+                }
+            }
         }
         any
-    }
-}
-
-/// The cells of a blob already handed out, as one z bitmask per (x, y)
-/// row; sizes whose rows do not fit a word fall back to a flag per cell.
-enum Visited {
-    Rows {
-        rows: Vec<u64>,
-        width: usize,
-    },
-    Cells {
-        flags: Vec<bool>,
-        size_xz: i32,
-        size_y: i32,
-    },
-}
-
-impl Visited {
-    fn new(size_xz: i32, size_y: i32) -> Self {
-        if size_xz < 63 {
-            let width = size_xz as usize + 1;
-            Self::Rows {
-                rows: vec![0; width * (size_y as usize + 1)],
-                width,
-            }
-        } else {
-            Self::Cells {
-                flags: vec![false; (size_xz * size_y * size_xz) as usize],
-                size_xz,
-                size_y,
-            }
-        }
-    }
-}
-
-/// Calls `visit` for every cell of the sphere `[x, y, z, radius]` inside
-/// the build height that no earlier sphere of the blob visited, in x, y,
-/// then ascending z order.
-fn walk_sphere(
-    [xx, yy, zz, r]: [f64; 4],
-    [x_start, y_start, z_start]: [i32; 3],
-    (min_y, max_y): (i32, i32),
-    visited: &mut Visited,
-    visit: &mut impl FnMut(i32, i32, i32),
-) {
-    let x_min = ((xx - r).floor() as i32).max(x_start);
-    let y_min = ((yy - r).floor() as i32).max(y_start);
-    let z_min = ((zz - r).floor() as i32).max(z_start);
-    let x_max = ((xx + r).floor() as i32).max(x_min);
-    let y_max = ((yy + r).floor() as i32).max(y_min);
-    let z_max = ((zz + r).floor() as i32).max(z_min);
-    for x in x_min..=x_max {
-        let xd = (x as f64 + 0.5 - xx) / r;
-        if xd * xd >= 1.0 {
-            continue;
-        }
-        for y in y_min..=y_max {
-            let yd = (y as f64 + 0.5 - yy) / r;
-            if xd * xd + yd * yd >= 1.0 || y < min_y || y > max_y {
-                continue;
-            }
-            match visited {
-                Visited::Rows { rows, width } => {
-                    let c = xd * xd + yd * yd;
-                    let mut mask = 0u64;
-                    for z in z_min..=z_max {
-                        let zd = (z as f64 + 0.5 - zz) / r;
-                        let v = c + zd * zd;
-                        mask |= ((v < 1.0 || v.is_nan()) as u64) << (z - z_start);
-                    }
-                    let row = &mut rows[(x - x_start) as usize + (y - y_start) as usize * *width];
-                    let mut fresh = mask & !*row;
-                    *row |= fresh;
-                    while fresh != 0 {
-                        let bit = fresh.trailing_zeros() as i32;
-                        fresh &= fresh - 1;
-                        visit(x, y, z_start + bit);
-                    }
-                }
-                Visited::Cells {
-                    flags,
-                    size_xz,
-                    size_y,
-                } => {
-                    for z in z_min..=z_max {
-                        let zd = (z as f64 + 0.5 - zz) / r;
-                        if xd * xd + yd * yd + zd * zd >= 1.0 {
-                            continue;
-                        }
-                        let index = ((x - x_start)
-                            + (y - y_start) * *size_xz
-                            + (z - z_start) * *size_xz * *size_y)
-                            as usize;
-                        if flags[index] {
-                            continue;
-                        }
-                        flags[index] = true;
-                        visit(x, y, z);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -367,125 +307,5 @@ impl Feature for ScatteredOre {
             }
         }
         true
-    }
-}
-
-#[cfg(test)]
-mod walk_tests {
-    use super::*;
-
-    struct Lcg(u64);
-
-    impl Lcg {
-        fn unit(&mut self) -> f64 {
-            self.0 = self
-                .0
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (self.0 >> 11) as f64 / (1u64 << 53) as f64
-        }
-    }
-
-    fn reference(
-        spheres: &[[f64; 4]],
-        [x_start, y_start, z_start]: [i32; 3],
-        size_xz: i32,
-        size_y: i32,
-        (min_y, max_y): (i32, i32),
-    ) -> Vec<(i32, i32, i32)> {
-        let mut tested = vec![false; (size_xz * size_y * size_xz) as usize];
-        let mut out = Vec::new();
-        for &[xx, yy, zz, r] in spheres {
-            let x_min = ((xx - r).floor() as i32).max(x_start);
-            let y_min = ((yy - r).floor() as i32).max(y_start);
-            let z_min = ((zz - r).floor() as i32).max(z_start);
-            let x_max = ((xx + r).floor() as i32).max(x_min);
-            let y_max = ((yy + r).floor() as i32).max(y_min);
-            let z_max = ((zz + r).floor() as i32).max(z_min);
-            for x in x_min..=x_max {
-                let xd = (x as f64 + 0.5 - xx) / r;
-                if xd * xd >= 1.0 {
-                    continue;
-                }
-                for y in y_min..=y_max {
-                    let yd = (y as f64 + 0.5 - yy) / r;
-                    if xd * xd + yd * yd >= 1.0 {
-                        continue;
-                    }
-                    for z in z_min..=z_max {
-                        let zd = (z as f64 + 0.5 - zz) / r;
-                        if xd * xd + yd * yd + zd * zd >= 1.0 || y < min_y || y > max_y {
-                            continue;
-                        }
-                        let index = ((x - x_start)
-                            + (y - y_start) * size_xz
-                            + (z - z_start) * size_xz * size_y)
-                            as usize;
-                        if tested[index] {
-                            continue;
-                        }
-                        tested[index] = true;
-                        out.push((x, y, z));
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    #[tuff_core::watchdog]
-    #[test]
-    fn row_masks_visit_the_same_cells_in_the_same_order() {
-        let mut rng = Lcg(3);
-        for round in 0..600 {
-            let size = [1, 2, 8, 17, 33, 64, 200][round % 7];
-            let spread = size as f32 / 8.0;
-            let max_radius = ((size as f32 / 16.0 * 2.0 + 1.0) / 2.0).ceil() as i32;
-            let spread_ceil = spread.ceil() as i32;
-            let size_xz = 2 * (spread_ceil + max_radius);
-            let size_y = 2 * (2 + max_radius);
-            let origin = [
-                (rng.unit() * 4000.0 - 2000.0) as i32,
-                (rng.unit() * 400.0 - 200.0) as i32,
-                (rng.unit() * 4000.0 - 2000.0) as i32,
-            ];
-            let start = [
-                origin[0] - spread_ceil - max_radius,
-                origin[1] - 2 - max_radius,
-                origin[2] - spread_ceil - max_radius,
-            ];
-            let dir = rng.unit() * std::f64::consts::PI;
-            let (sin, cos) = (dir.sin(), dir.cos());
-            let y_span = [-64, 320];
-            let spheres: Vec<[f64; 4]> = (0..size.min(64))
-                .map(|i| {
-                    let step = i as f64 / size as f64;
-                    let r =
-                        (((step * std::f64::consts::PI).sin() + 1.0) * rng.unit() * size as f64
-                            / 16.0
-                            + 1.0)
-                            / 2.0;
-                    [
-                        origin[0] as f64 + sin * spread as f64 * (1.0 - 2.0 * step),
-                        origin[1] as f64 + (rng.unit() * 3.0 - 2.0) * (1.0 - step),
-                        origin[2] as f64 + cos * spread as f64 * (1.0 - 2.0 * step),
-                        r,
-                    ]
-                })
-                .collect();
-            let range = (
-                y_span[0] + (round as i32 % 3) * 40,
-                y_span[1] - (round as i32 % 2) * 300,
-            );
-            let expected = reference(&spheres, start, size_xz, size_y, range);
-            let mut got = Vec::new();
-            let mut visited = Visited::new(size_xz, size_y);
-            for &sphere in &spheres {
-                walk_sphere(sphere, start, range, &mut visited, &mut |x, y, z| {
-                    got.push((x, y, z))
-                });
-            }
-            assert_eq!(got, expected, "size {size} round {round}");
-        }
     }
 }

@@ -79,18 +79,7 @@ impl<'g> Region<'g> {
     }
 
     /// Whether `state` can stay at `pos` while the window is generated.
-    /// Light is not known yet, so a dimension with sky light reads as full
-    /// daylight: mushrooms only take to ground that overrides it.
     pub fn can_survive(&self, state: BlockState, pos: BlockPos) -> bool {
-        if self.generator.is_some_and(|g| g.sky_light)
-            && state.block().kind() == tuff_vanilla_data::BlockKind::Mushroom
-        {
-            let below = self.block(BlockPos::new(pos.x, pos.y - 1, pos.z)).block();
-            return tuff_datapack::tags::is(
-                tuff_vanilla_data::tag::block::key::OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT,
-                below,
-            );
-        }
         tuff_vanilla_common::placement::can_survive(state, pos, &|p| self.block(p))
     }
 

@@ -350,49 +350,53 @@ fn leaf_distance(state: BlockState) -> Option<i32> {
 fn update_leaves(g: &mut Grow, bounds: &Bounds) -> Voxels {
     let mut shape = Voxels::new(bounds);
     let local = |p: BlockPos| [p.x - bounds.min.x, p.y - bounds.min.y, p.z - bounds.min.z];
-    for pos in g.decorations.iter().chain(g.roots.iter()) {
+    for pos in g
+        .trunks
+        .iter()
+        .chain(g.decorations.iter())
+        .chain(g.roots.iter())
+    {
         if bounds.contains(pos) {
             shape.fill(local(pos));
         }
     }
-    let mut to_check: Vec<PosSet> = (0..7).map(|_| PosSet::new()).collect();
-    for pos in g.trunks.iter() {
-        to_check[0].insert(pos);
-    }
-    let mut smallest = 0usize;
-    loop {
-        if smallest >= 7 {
-            return shape;
+    let mut current: Vec<BlockPos> = g.trunks.iter().collect();
+    let mut next = Vec::new();
+    let mut distance = 0i32;
+    while !current.is_empty() || !next.is_empty() {
+        if current.is_empty() {
+            current = std::mem::take(&mut next);
+            distance += 1;
         }
-        let Some(pos) = to_check[smallest].pop_first() else {
-            smallest += 1;
-            continue;
-        };
-        if !bounds.contains(pos) {
-            continue;
-        }
-        if smallest != 0 {
-            let state = g.block(pos);
-            let state = state
-                .with("distance", &smallest.to_string())
-                .unwrap_or(state);
-            g.level.set_block_flags(pos, state, false);
-        }
-        shape.fill(local(pos));
+        let pos = current.pop().expect("non-empty layer");
+        let neighbour_distance = distance + 1;
         for direction in DIRECTIONS {
             let neighbour = step(pos, direction);
             if !bounds.contains(neighbour) || shape.is_full(local(neighbour)) {
                 continue;
             }
-            if let Some(distance) = leaf_distance(g.block(neighbour)) {
-                let new = distance.min(smallest as i32 + 1);
-                if new < 7 {
-                    to_check[new as usize].insert(neighbour);
-                    smallest = smallest.min(new as usize);
+            let state = g.block(neighbour);
+            let Some(existing) = leaf_distance(state) else {
+                continue;
+            };
+            if existing >= neighbour_distance {
+                let updated = state
+                    .with("distance", &neighbour_distance.to_string())
+                    .unwrap_or(state);
+                g.level.set_block_flags(neighbour, updated, false);
+                shape.fill(local(neighbour));
+                if neighbour_distance + 1 < 7 {
+                    next.push(neighbour);
                 }
             }
         }
     }
+    for pos in g.foliage.iter() {
+        if bounds.contains(pos) {
+            shape.fill(local(pos));
+        }
+    }
+    shape
 }
 
 /// Lets the blocks on both sides of every outer face of `shape` react to

@@ -519,9 +519,9 @@ impl Cluster {
         density: f32,
     ) {
         let inside = |state: BlockState| self.can_place_at(state);
-        let Some(base_column) =
-            Column::scan(ctx.level, pos, self.search_range, inside, |s| !inside(s))
-        else {
+        let Some(base_column) = Column::scan(ctx.level, pos, self.search_range, inside, |s| {
+            !is_empty_or_water(s)
+        }) else {
             return;
         };
         let filtered = self.filter_placement_column(base_column);
@@ -641,7 +641,7 @@ impl Cluster {
 
 impl Feature for Cluster {
     fn place(&self, ctx: &mut PlaceContext, origin: BlockPos) -> bool {
-        if !self.can_place_at(ctx.level.block(origin)) {
+        if !is_empty_or_water(ctx.level.block(origin)) {
             return false;
         }
         let height = self.height.sample(ctx.random);

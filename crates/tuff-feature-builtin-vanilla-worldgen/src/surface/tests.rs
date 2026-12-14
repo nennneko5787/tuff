@@ -196,13 +196,24 @@ fn reused_lazy_point_rules_match_fresh_eager_ones() {
                     _ => -64 + (next(&mut state) % 384) as i32,
                 };
                 let fluid = next(&mut state).is_multiple_of(3);
+                let water_height = if fluid { y + 1 } else { i32::MIN };
                 let mut biomes = Scatter(state);
-                let got = reused.top_material(&mut ctx, &mut biomes, &chunk, x, y, z, fluid);
+                let got =
+                    reused.top_material(&mut ctx, &mut biomes, &chunk, x, y, z, water_height, 1);
                 let mut fresh_ctx = Context::builder().caches().build();
                 let mut fresh = generator.surface.point_rules(span);
                 fresh.lazy = false;
                 let mut biomes = Scatter(state);
-                let want = fresh.top_material(&mut fresh_ctx, &mut biomes, &chunk, x, y, z, fluid);
+                let want = fresh.top_material(
+                    &mut fresh_ctx,
+                    &mut biomes,
+                    &chunk,
+                    x,
+                    y,
+                    z,
+                    water_height,
+                    1,
+                );
                 fresh.release(&mut fresh_ctx);
                 assert_eq!(got, want, "seed {seed} at {x} {y} {z}");
                 ore_hits += got.is_some_and(|s| {

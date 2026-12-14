@@ -89,7 +89,7 @@ fn rewritten_features_place_pinned_blocks() {
     let expected: [(&str, u64); 6] = [
         ("minecraft:amethyst_geode", 5291054439585021944),
         ("minecraft:monster_room", 3473142329169846670),
-        ("minecraft:ore_diamond_large", 12575551113095520475),
+        ("minecraft:ore_diamond_large", 9164067272215850335),
         ("minecraft:ore_diamond_buried", 13745993744394160245),
         ("minecraft:ore_gravel", 297947149152243787),
         ("minecraft:large_dripstone", 10763873010297655344),
