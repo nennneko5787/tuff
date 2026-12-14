@@ -80,14 +80,14 @@ const DECORATED_EXACT: [(&str, [i32; 2], &Order); 72] = [
         [40, 640],
         &[
             (-1, -1),
-            (1, -1),
-            (0, -1),
+            (-1, 0),
             (-1, 1),
+            (0, -1),
             (0, 0),
+            (0, 1),
+            (1, -1),
             (1, 0),
             (1, 1),
-            (0, 1),
-            (-1, 0),
         ],
     ),
     (
@@ -628,7 +628,6 @@ pub(super) fn decorated_exact(dimension: &str, pos: ChunkPos) -> ProtoChunk {
 /// is decorated in the chunk's known order.
 #[tuff_core::watchdog]
 #[test]
-#[ignore = "26.4 feature/structure exactness still differs in some chunks"]
 fn full_chunks_match_vanilla() {
     let _watchdog = tuff_core::watchdog::arm(tuff_core::watchdog::DEFAULT);
     let kept = kept("full");

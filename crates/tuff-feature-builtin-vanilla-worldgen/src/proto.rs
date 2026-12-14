@@ -11,7 +11,7 @@ use crate::structure::{References, StructureStart};
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::{
-    BIOME_VOLUME, Chunk, ChunkShape, QUART_BIOME_VOLUME, Section, collapse_quart_biomes, plains,
+    BIOME_VOLUME, Chunk, ChunkShape, QUART_BIOME_VOLUME, Section, collapse_quart_biomes,
 };
 use tuff_world_model::pos::ChunkPos;
 
@@ -550,10 +550,11 @@ impl ProtoChunk {
     /// The biome at chunk-local `x`/`z` and absolute `y`, after the
     /// block-resolution upscale 26.4 applies to a full chunk.
     pub fn block_biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        // `ChunkAccess.getBiome` clamps y into the chunk, so biome checks
+        // for feature origins above or below the build height see the
+        // nearest section instead of a fallback biome.
+        let y = y.clamp(self.shape.min_y, self.shape.min_y + self.shape.height - 1);
         if let Some(grid) = &self.block_biomes {
-            if !self.shape.contains_y(y) {
-                return plains();
-            }
             let section = ((y - self.shape.min_y) >> 4) as usize;
             let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
             return grid[section * BIOME_VOLUME + index];

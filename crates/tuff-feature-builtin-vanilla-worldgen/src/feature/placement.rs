@@ -366,12 +366,14 @@ impl Placement {
                 let height = y.sample(ctx.random);
                 let width = xz.sample(ctx.random);
                 let length = xz.sample(ctx.random);
-                for x in 0..=width {
-                    for dy in 0..=height {
-                        for z in 0..=length {
-                            let x_edge = x == 0 || x == width;
-                            let y_edge = dy == 0 || dy == height;
-                            let z_edge = z == 0 || z == length;
+                // A vanilla cuboid spans `size` blocks: `0..size`, with
+                // the far face at `size - 1`.
+                for x in 0..width {
+                    let x_edge = x == 0 || x == width - 1;
+                    for dy in 0..height {
+                        let y_edge = dy == 0 || dy == height - 1;
+                        for z in 0..length {
+                            let z_edge = z == 0 || z == length - 1;
                             let keep = (*edges || !x_edge || !y_edge)
                                 && (*edges || !z_edge || !y_edge)
                                 && (*edges || !x_edge || !z_edge)
