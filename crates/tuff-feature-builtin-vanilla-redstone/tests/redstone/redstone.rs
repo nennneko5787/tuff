@@ -1085,6 +1085,65 @@ async fn a_dispenser_shoots_a_snowball() {
 
 #[tuff_core::watchdog]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn brittle_ice_cracks_under_a_walking_player_until_it_breaks() {
+    let dir = TestDir::new();
+    let b = bench(dir.path(), &[ChunkPos::new(5, 5)], (82, 90), (84, 88)).await;
+    let pos = at(86, 1, 86);
+    set(&b.region, &[(pos, "minecraft:brittle_ice[age=0]")]).await;
+    b.world.ticks(1).await;
+    for expected in ["1", "2", "3"] {
+        let RegionRequest::Player(mut walk) =
+            update(&b.player, 1, [86.5, f64::from(FLOOR_Y + 2), 86.5])
+        else {
+            unreachable!()
+        };
+        walk.grounded = true;
+        b.region.request(RegionRequest::Player(walk)).await;
+        b.world.ticks(1).await;
+        assert_eq!(state(&b.region, pos).await.get("age"), Some(expected));
+        b.world.ticks(26).await;
+    }
+    let RegionRequest::Player(mut walk) =
+        update(&b.player, 2, [86.5, f64::from(FLOOR_Y + 2), 86.5])
+    else {
+        unreachable!()
+    };
+    walk.grounded = true;
+    b.region.request(RegionRequest::Player(walk)).await;
+    b.world.ticks(1).await;
+    assert!(
+        tuff_world_model::chunk::is_air(state(&b.region, pos).await),
+        "the last crack breaks it"
+    );
+    b.world.shutdown().await;
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispenser_shoots_an_ice_ball() {
+    let dir = TestDir::new();
+    let (mut b, _, button) = dispenser_bench(
+        dir.path(),
+        vec![ItemStack::mint(Item::IceBall, 4, MintReason::Test)],
+    )
+    .await;
+    click(&mut b, button, 2).await;
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        b.world.ticks(1).await;
+        seen.extend(entity_kinds(&b.region).await);
+    }
+    assert!(
+        seen.iter().any(|(kind, position)| {
+            *kind == tuff_vanilla_data::registry::EntityType::IceBall && position[0] > 86.0
+        }),
+        "an ice ball flies east: {seen:?}"
+    );
+    b.world.shutdown().await;
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dispenser_puts_a_helmet_on_the_player_in_front() {
     let dir = TestDir::new();
     let (mut b, dispenser, button) = dispenser_bench(

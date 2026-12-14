@@ -194,6 +194,7 @@ const ZOMBIES: &[EntityType] = &[
     EntityType::Husk,
     EntityType::Drowned,
     EntityType::ZombieVillager,
+    EntityType::Frostbite,
 ];
 const ILLAGERS: &[EntityType] = &[
     EntityType::Evoker,

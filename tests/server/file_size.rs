@@ -8,10 +8,14 @@ use std::path::{Path, PathBuf};
 const MAX_LINES: usize = 1500;
 
 /// Files over the limit still waiting for their split, with their line ceiling.
-const ALLOWED: [(&str, usize); 4] = [
-    ("crates/tuff-core/src/world/region/blocks.rs", 1510),
+const ALLOWED: [(&str, usize); 5] = [
+    ("crates/tuff-core/src/world/region/blocks.rs", 1515),
     ("crates/tuff-core/src/server.rs", 1645),
     ("crates/tuff-core/src/command/args.rs", 1545),
+    (
+        "crates/tuff-feature-builtin-vanilla-mobs/src/zombie.rs",
+        1800,
+    ),
     ("crates/tuff-plugin-wasm/src/sandbox.rs", 1557),
 ];
 

@@ -22,6 +22,7 @@ pub const MAX_DAMAGE: i32 = 40;
 
 const LEVEL_EVENT_DRIPSTONE_LAND: i32 = 1045;
 const LEVEL_EVENT_SULFUR_SPIKE_LAND: i32 = 1052;
+const LEVEL_EVENT_ICICLE_LAND: i32 = 1055;
 
 pub fn is_speleothem(block: Block) -> bool {
     tuff_datapack::tags::is(tags::key::SPELEOTHEMS, block)
@@ -118,11 +119,19 @@ pub fn placement(
         .into_iter()
         .find(|tip| valid_placement(block, pos, *tip, level))?;
     let thickness = thickness(block, pos, tip, !sneaking, level);
-    block
+    let state = block
         .default_state()
         .with_vertical_direction(vertical(tip))?
         .with_thickness(thickness)?
-        .with_waterlogged(waterlogged)
+        .with_waterlogged(waterlogged)?;
+    if block == Block::Icicle {
+        let above = level(BlockPos::new(pos.x, pos.y + 1, pos.z));
+        let below = level(BlockPos::new(pos.x, pos.y - 1, pos.z));
+        let start = (is_stalactite(state) && above.block() != block)
+            || (pointing(state, Facing::Up) && below.block() != block);
+        return state.with("attached", if start { "true" } else { "false" });
+    }
+    Some(state)
 }
 
 /// The shape `state` takes when its neighbour in `direction` changes. A
@@ -203,6 +212,7 @@ pub fn landing_event(block: Block) -> Option<i32> {
     match block {
         Block::PointedDripstone => Some(LEVEL_EVENT_DRIPSTONE_LAND),
         Block::SulfurSpike => Some(LEVEL_EVENT_SULFUR_SPIKE_LAND),
+        Block::Icicle => Some(LEVEL_EVENT_ICICLE_LAND),
         _ => None,
     }
 }

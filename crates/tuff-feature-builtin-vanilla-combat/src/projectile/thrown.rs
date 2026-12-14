@@ -33,6 +33,7 @@ const DATA_ITEM: u8 = 8;
 const BREAK_EVENT: i8 = 3;
 /// A snowball's damage to blazes; everything else takes none.
 const SNOWBALL_BLAZE_DAMAGE: f32 = 3.0;
+const ICE_BALL_DAMAGE_FACTOR: f32 = 1.3;
 const ENDERMITE_CHANCE: f32 = 0.05;
 const PEARL_DAMAGE: f32 = 5.0;
 const CHICK_AGE: i32 = -24000;
@@ -132,12 +133,14 @@ impl Thrown {
             return;
         }
         if let Some(target) = hit {
-            let damage =
-                if self.base.kind == EntityType::Snowball && target.kind == EntityType::Blaze {
-                    SNOWBALL_BLAZE_DAMAGE
-                } else {
-                    0.0
-                };
+            let damage = match self.base.kind {
+                EntityType::IceBall => {
+                    let speed = self.base.velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
+                    (speed * f64::from(ICE_BALL_DAMAGE_FACTOR)).ceil() as f32
+                }
+                EntityType::Snowball if target.kind == EntityType::Blaze => SNOWBALL_BLAZE_DAMAGE,
+                _ => 0.0,
+            };
             let mut hit = EntityHit::new(damage, &damage_type::THROWN);
             hit.attacker = self.owner.culprit(cx);
             tuff_core::world::projectile::landed(
@@ -157,6 +160,20 @@ impl Thrown {
         match self.base.kind {
             EntityType::Egg => self.hatch(cx),
             EntityType::EnderPearl => self.teleport_owner(from, cx),
+            EntityType::IceBall => {
+                if !self.base.silent {
+                    let pitch = 0.4 / (cx.rng.r#gen::<f32>() * 0.4 + 0.8);
+                    let sound = framed(&play::Sound {
+                        sound_event: SoundEvent::EntityIceBallBreak.id(),
+                        category: play::sound_category::NEUTRAL,
+                        position: self.base.position,
+                        volume: 0.5,
+                        pitch,
+                        seed: cx.rng.r#gen(),
+                    });
+                    cx.effects.push(Effect::ChunkPackets(packets([sound])));
+                }
+            }
             _ => {}
         }
         self.event(cx);
@@ -387,6 +404,7 @@ impl RegionEntity for Thrown {
 pub fn load(base: EntityBase, nbt: &mut Compound) -> Option<Box<dyn RegionEntity>> {
     let default = match base.kind {
         EntityType::Snowball => Item::Snowball,
+        EntityType::IceBall => Item::IceBall,
         EntityType::Egg => Item::Egg,
         EntityType::SplashPotion => Item::SplashPotion,
         EntityType::LingeringPotion => Item::LingeringPotion,

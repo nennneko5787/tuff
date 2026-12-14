@@ -953,12 +953,16 @@ impl<S: Species> Mob<S> {
         ]
         .map(|slot| core.equipment.get(slot).map(|stack| stack.item()));
         let can_freeze = freezing::can_freeze(core.kind(), false, armor.iter().map(Option::as_ref));
+        let effect = core.effects.has(MobEffect::Freezing);
         let before = core.base.ticks_frozen;
         if inside.thaws {
             core.base.ticks_frozen = 0;
         }
-        core.base.ticks_frozen =
-            freezing::step(core.base.ticks_frozen, inside.powder_snow, can_freeze);
+        core.base.ticks_frozen = freezing::step(
+            core.base.ticks_frozen,
+            inside.powder_snow || effect,
+            can_freeze,
+        );
         if core.base.ticks_frozen != before {
             core.changed(play::metadata::TICKS_FROZEN);
         }
@@ -977,11 +981,12 @@ impl<S: Species> Mob<S> {
             slowdown,
         );
         if core.is_alive() && freezing::hurts(core.tick_count, core.base.ticks_frozen, can_freeze) {
-            self.hurt_by(
-                &Damage::of(&damage_type::FREEZE),
-                freezing::FREEZE_DAMAGE,
-                cx,
-            );
+            let amount = if effect {
+                freezing::EFFECT_FREEZE_DAMAGE
+            } else {
+                freezing::FREEZE_DAMAGE
+            };
+            self.hurt_by(&Damage::of(&damage_type::FREEZE), amount, cx);
         }
         if let Some(pos) = inside.powder_snow_at {
             self.inside_powder_snow(pos, cx);

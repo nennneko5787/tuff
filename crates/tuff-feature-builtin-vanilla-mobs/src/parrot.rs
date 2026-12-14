@@ -83,6 +83,7 @@ fn imitation(kind: EntityType) -> Option<Option<SoundEvent>> {
         EntityType::EnderDragon => S::EntityParrotImitateEnderDragon,
         EntityType::Endermite => S::EntityParrotImitateEndermite,
         EntityType::Evoker => S::EntityParrotImitateEvoker,
+        EntityType::Frostbite => S::EntityParrotImitateFrostbite,
         EntityType::Ghast => S::EntityParrotImitateGhast,
         EntityType::HappyGhast => return Some(None),
         EntityType::Guardian => S::EntityParrotImitateGuardian,

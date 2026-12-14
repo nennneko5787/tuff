@@ -14,6 +14,8 @@ pub const HURT_INTERVAL: u64 = 40;
 pub const FREEZE_DAMAGE: f32 = 1.0;
 /// How much damage from freezing multiplies for types it hurts extra.
 pub const EXTRA_HURT_MULTIPLIER: f32 = 5.0;
+/// Freezing damage while the freezing effect is active.
+pub const EFFECT_FREEZE_DAMAGE: f32 = 1.5;
 /// Movement speed lost per fully frozen fraction, standing on something.
 pub const SLOWDOWN: f64 = -0.05;
 pub const SLOWDOWN_MODIFIER: &str = "minecraft:powder_snow";
@@ -32,15 +34,21 @@ pub fn can_freeze<'a>(
 ) -> bool {
     !spectator
         && !tuff_datapack::tags::is(tag::entity_type::key::IMMUNE_TO_FREEZING, kind)
-        && !armor
-            .into_iter()
-            .flatten()
-            .any(|item| tuff_datapack::tags::is(tag::item::key::FREEZE_IMMUNE_WEARABLES, *item))
+        && !wearing_freeze_immune(armor)
 }
 
-/// Frozen ticks after one tick, from `ticks`.
-pub fn step(ticks: i32, in_powder_snow: bool, can_freeze: bool) -> i32 {
-    if in_powder_snow && can_freeze {
+/// Whether any worn item is in the freeze-immune wearables tag.
+pub fn wearing_freeze_immune<'a>(armor: impl IntoIterator<Item = Option<&'a Item>>) -> bool {
+    armor
+        .into_iter()
+        .flatten()
+        .any(|item| tuff_datapack::tags::is(tag::item::key::FREEZE_IMMUNE_WEARABLES, *item))
+}
+
+/// Frozen ticks after one tick, from `ticks`; `freezing` is powder snow or
+/// the freezing effect.
+pub fn step(ticks: i32, freezing: bool, can_freeze: bool) -> i32 {
+    if freezing && can_freeze {
         (ticks + 1).min(TICKS_TO_FREEZE)
     } else {
         (ticks - 2).max(0)

@@ -197,13 +197,21 @@ impl PlayerSession {
         if inside.thaws || self.surroundings.in_fire.is_some() {
             self.body.ticks_frozen = 0;
         }
-        self.body.ticks_frozen =
-            freezing::step(self.body.ticks_frozen, inside.powder_snow, can_freeze);
+        let effect = self.body.effects.has(MobEffect::Freezing);
+        self.body.ticks_frozen = freezing::step(
+            self.body.ticks_frozen,
+            inside.powder_snow || effect,
+            can_freeze,
+        );
         if freezing::hurts(self.tick, self.body.ticks_frozen, can_freeze)
             && self.shared.rule_bool("freeze_damage")
         {
-            self.damage(freezing::FREEZE_DAMAGE, &damage_type::FREEZE, None)
-                .await;
+            let amount = if effect {
+                freezing::EFFECT_FREEZE_DAMAGE
+            } else {
+                freezing::FREEZE_DAMAGE
+            };
+            self.damage(amount, &damage_type::FREEZE, None).await;
         }
         if let Some(pos) = inside.powder_snow_at {
             self.inside_powder_snow(pos).await;

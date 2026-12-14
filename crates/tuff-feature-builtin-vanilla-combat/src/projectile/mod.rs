@@ -90,6 +90,7 @@ pub fn register(registry: &mut tuff_core::world::entity::Registry) {
     registry.register(EntityType::SpectralArrow, arrow::load);
     registry.register(EntityType::Trident, arrow::load);
     registry.register(EntityType::Snowball, thrown::load);
+    registry.register(EntityType::IceBall, thrown::load);
     registry.register(EntityType::Egg, thrown::load);
     registry.register(EntityType::EnderPearl, thrown::load);
     registry.register(EntityType::SplashPotion, thrown::load);
@@ -107,6 +108,7 @@ pub fn register(registry: &mut tuff_core::world::entity::Registry) {
         EntityType::SpectralArrow,
         EntityType::Trident,
         EntityType::Snowball,
+        EntityType::IceBall,
         EntityType::Egg,
         EntityType::EnderPearl,
         EntityType::SplashPotion,
@@ -148,6 +150,7 @@ mod layout_tests {
         );
         for kind in [
             EntityType::Snowball,
+            EntityType::IceBall,
             EntityType::Egg,
             EntityType::EnderPearl,
         ] {
@@ -212,6 +215,11 @@ mod launch_tests {
             Shot::Thrown {
                 kind: EntityType::Snowball,
                 item: ItemStack::mint(Item::Snowball, 1, MintReason::Test),
+                velocity,
+            },
+            Shot::Thrown {
+                kind: EntityType::IceBall,
+                item: ItemStack::mint(Item::IceBall, 1, MintReason::Test),
                 velocity,
             },
             Shot::Firework {

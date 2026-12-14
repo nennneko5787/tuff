@@ -620,6 +620,10 @@ impl ItemUseExt for PlayerSession {
                 SoundEvent::EntitySnowballThrow,
                 play::sound_category::NEUTRAL,
             ),
+            EntityType::IceBall => (
+                SoundEvent::EntityIceBallThrow,
+                play::sound_category::PLAYERS,
+            ),
             EntityType::Egg => (SoundEvent::EntityEggThrow, play::sound_category::NEUTRAL),
             EntityType::SplashPotion => (
                 SoundEvent::EntitySplashPotionThrow,

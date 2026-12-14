@@ -16,7 +16,12 @@ pub fn register(behaviours: &mut Behaviours) {
 
 fn ice_tick(level: &mut dyn GrowthLevel, pos: BlockPos, state: BlockState) {
     if level.block_light(pos) as i32 > 11 - state.light_dampening() as i32 {
-        melt(level, pos);
+        if state.block() == Block::BrittleIce {
+            // Brittle ice is not ice that turns to water: it cracks apart.
+            level.destroy(pos, false);
+        } else {
+            melt(level, pos);
+        }
     }
 }
 
@@ -235,6 +240,19 @@ mod tests {
         }
         assert_eq!(level.state(pos).block(), Block::WaterCauldron);
         assert_eq!(level.state(pos).level(), Some(3));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn brittle_ice_melts_away_instead_of_turning_to_water() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(0, 64, 0);
+        level.put(pos, Block::BrittleIce.default_state());
+        level.light = (0, 12);
+        level.run(ice_tick, pos);
+        assert!(is_air(level.state(pos)), "{:?}", level.state(pos));
+        assert_eq!(level.destroyed[0].0, pos);
+        assert!(!level.destroyed[0].2, "brittle ice drops nothing");
     }
 
     #[tuff_core::watchdog]

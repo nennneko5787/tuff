@@ -475,6 +475,58 @@ async fn rocket_bursts_hurt_what_the_next_region_holds() {
     world.shutdown().await;
 }
 
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ice_ball_hits_for_two_and_breaks_into_item_particles() {
+    let dir = TestDir::new();
+    let world = TestWorld::start(dir.path());
+    let chunk = ChunkPos::new(0, 0);
+    let region = world.region(chunk.region()).await;
+    place_blocks(&world, &region, pen(0, 10)).await;
+    summon(
+        &region,
+        EntityType::Cow,
+        Compound::new().with("NoAI", true),
+        [5.5, f64::from(SKY) + 1.0, 5.5],
+    )
+    .await;
+    world.ticks(2).await;
+    let (player, mut events) = PlayerHandle::new(1000);
+    subscribe(&region, &player, &mut events, &[chunk]).await;
+    let mut ball = Thrown::new(
+        EntityType::IceBall,
+        world.shared.next_entity_id(),
+        [1.5, f64::from(SKY) + 1.5, 5.5],
+        [1.5, 0.0, 0.0],
+        ItemStack::mint(Item::IceBall, 1, MintReason::Test),
+        owner(&player),
+    );
+    ball.base.no_gravity = true;
+    region
+        .request(RegionRequest::SpawnEntity(Box::new(ball)))
+        .await;
+    let health = |found: &[crate::world::messages::EntitySnapshot]| -> Option<f32> {
+        found
+            .iter()
+            .find(|s| s.kind == EntityType::Cow)
+            .and_then(|s| s.nbt.as_ref()?.get_float("Health"))
+    };
+    let mut hurt = None;
+    for _ in 0..20 {
+        world.ticks(1).await;
+        let (reply, answer) = oneshot::channel();
+        region
+            .request(RegionRequest::EntitiesWithData { reply })
+            .await;
+        hurt = health(&answer.await.unwrap());
+        if hurt.is_some_and(|h| h < 10.0) {
+            break;
+        }
+    }
+    assert_eq!(hurt, Some(8.0), "an ice ball hits for two");
+    world.shutdown().await;
+}
+
 fn session(world: &TestWorld, id: i32) -> PlayerSession {
     let (session, outbound) = session_with_outbound(world, id);
     std::mem::forget(outbound);

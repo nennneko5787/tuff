@@ -974,6 +974,11 @@ impl MobCore {
     pub fn can_be_affected(&self, effect: tuff_vanilla_data::registry::MobEffect) -> bool {
         use tuff_vanilla_data::registry::{EntityType, MobEffect};
         let kind = self.kind();
+        if effect == MobEffect::Freezing
+            && tuff_core::world::entity_in_tag(kind, "immune_to_freezing")
+        {
+            return false;
+        }
         if tuff_core::world::entity_in_tag(kind, "immune_to_infested") {
             return effect != MobEffect::Infested;
         }

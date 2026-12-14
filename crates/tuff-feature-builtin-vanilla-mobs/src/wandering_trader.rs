@@ -399,6 +399,7 @@ const ZOMBIES: &[EntityType] = &[
     EntityType::Drowned,
     EntityType::ZombieVillager,
     EntityType::ZombifiedPiglin,
+    EntityType::Frostbite,
 ];
 
 impl Species for WanderingTrader {

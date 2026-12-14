@@ -775,7 +775,10 @@ impl RegionActor {
             let stack = ItemStack::mint_with(item, 1, &components, MintReason::Creative);
             self.drop_items(pos, vec![stack]);
         }
-        if !matches!(mode, BreakMode::Creative) && state.is_ice() {
+        if !matches!(mode, BreakMode::Creative)
+            && state.is_ice()
+            && state.block() != Block::BrittleIce
+        {
             self.melt_broken_ice(pos, tool);
         }
         let tool_damage = match mode {

@@ -5,21 +5,22 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::Item;
 use tuff_vanilla_data::item::{EquipmentSlot, ModifierOperation};
-use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
+use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 
 use super::Mob;
 use super::attack::MeleeAttack;
 use super::door::BreakDoor;
-use super::goal::GoalSelector;
+use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{LookAtPlayer, RandomLookAround, RandomStroll};
 use super::monster::{self, LocalDifficulty};
-use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer};
+use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer, TargetView};
 use super::{Damage, MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::entity::{
-    Effect, EntityBase, EntityHit, TickContext, take_bool, take_number,
+    Culprit, Effect, EntityBase, EntityHit, TickContext, take_bool, take_number,
 };
 use tuff_core::world::player::Difficulty;
+use tuff_core::world::projectile::{self, Launch, Owner, Shot, shot_velocity};
 use tuff_item::item::{ItemStack, MintReason};
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
@@ -40,6 +41,7 @@ pub const ZOMBIE_ALERTS: &[EntityType] = &[
     EntityType::Husk,
     EntityType::Drowned,
     EntityType::ZombieVillager,
+    EntityType::Frostbite,
 ];
 
 /// The villagers zombies hunt.
@@ -60,12 +62,17 @@ pub const INFECTING: &[EntityType] = &[
     EntityType::Drowned,
     EntityType::ZombieVillager,
     EntityType::ZombifiedPiglin,
+    EntityType::Frostbite,
 ];
 
 const DROWN_AFFLICTION_TICKS: i32 = 600;
 const DROWN_CONVERSION_TICKS: i32 = 300;
+const FREEZING_AFFLICTION_TICKS: i32 = 140;
+const FROSTBITE_CONVERSION_TICKS: i32 = 300;
 const ZOMBIE_TO_DROWNED: i32 = 1040;
 const HUSK_TO_ZOMBIE: i32 = 1041;
+const ZOMBIE_TO_FROSTBITE: i32 = 1056;
+const FROSTBITE_TO_ZOMBIE: i32 = 1057;
 const RANDOM_SPAWN_BONUS_ID: &str = "minecraft:random_spawn_bonus";
 const ZOMBIE_SPAWN_BONUS_ID: &str = "minecraft:zombie_random_spawn_bonus";
 const LEADER_BONUS_ID: &str = "minecraft:leader_zombie_bonus";
@@ -79,7 +86,9 @@ pub struct Zombie {
     can_break_doors: bool,
     in_water_time: i32,
     conversion: Option<i32>,
+    freezing_time: i32,
     frostbite_conversion: bool,
+    frostbite_time: i32,
 }
 
 impl MobCore {
@@ -191,6 +200,23 @@ fn husk_hook(
 }
 
 const HUSK_HUNGER_TICKS: i64 = 140;
+const FROSTBITE_FREEZING_TICKS: i64 = 60;
+
+/// A frostbite's hit also chills: freezing for three seconds.
+fn frostbite_hook(
+    mob: &MobCore,
+    target: &super::target::TargetView,
+    hit: &mut EntityHit,
+    cx: &mut TickContext,
+) {
+    ignite_hook(mob, target, hit, cx);
+    hit.effects
+        .push(tuff_core::world::effects::ActiveEffect::timed(
+            MobEffect::Freezing,
+            FROSTBITE_FREEZING_TICKS,
+            0,
+        ));
+}
 
 impl MobCore {
     /// A zombie's baby state: smaller, and half again as fast.
@@ -211,7 +237,32 @@ impl Zombie {
     }
 
     fn converts_in_water(core: &MobCore) -> bool {
-        matches!(core.kind(), EntityType::Zombie | EntityType::Husk)
+        matches!(
+            core.kind(),
+            EntityType::Zombie | EntityType::Husk | EntityType::Frostbite
+        )
+    }
+
+    fn converts_when_freezing(core: &MobCore) -> bool {
+        matches!(
+            core.kind(),
+            EntityType::Zombie | EntityType::Husk | EntityType::Drowned
+        )
+    }
+
+    fn wearing_freeze_immune(core: &MobCore) -> bool {
+        let armor = [
+            EquipmentSlot::Head,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Feet,
+        ]
+        .map(|slot| core.equipment.get(slot).map(|stack| stack.item()));
+        tuff_core::world::freezing::wearing_freeze_immune(armor.iter().map(Option::as_ref))
+    }
+
+    fn freeze_afflicted(core: &MobCore) -> bool {
+        core.body.in_powder_snow && !Self::wearing_freeze_immune(core)
     }
 
     /// Random bonuses every zombie spawn gets, and sometimes a leader's.
@@ -263,11 +314,30 @@ impl Zombie {
     }
 
     fn convert_in_water(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        let (kind, event) = if core.kind() == EntityType::Husk {
-            (EntityType::Zombie, HUSK_TO_ZOMBIE)
-        } else {
-            (EntityType::Drowned, ZOMBIE_TO_DROWNED)
+        let (kind, event) = match core.kind() {
+            EntityType::Husk => (EntityType::Zombie, HUSK_TO_ZOMBIE),
+            EntityType::Frostbite => (EntityType::Zombie, FROSTBITE_TO_ZOMBIE),
+            _ => (EntityType::Drowned, ZOMBIE_TO_DROWNED),
         };
+        self.finish_conversion(core, kind, event, cx);
+    }
+
+    fn convert_in_freezing(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        let (kind, event) = match core.kind() {
+            EntityType::Husk => (EntityType::Zombie, HUSK_TO_ZOMBIE),
+            EntityType::Drowned => (EntityType::Zombie, ZOMBIE_TO_FROSTBITE),
+            _ => (EntityType::Frostbite, ZOMBIE_TO_FROSTBITE),
+        };
+        self.finish_conversion(core, kind, event, cx);
+    }
+
+    fn finish_conversion(
+        &mut self,
+        core: &mut MobCore,
+        kind: EntityType,
+        event: i32,
+        cx: &mut TickContext,
+    ) {
         let mut converted: Mob<Zombie> = super::convert(core, kind, true, cx);
         converted.core.can_pick_up_loot = core.can_pick_up_loot;
         if core.is_baby() {
@@ -284,13 +354,23 @@ impl Zombie {
         core.discarded = true;
     }
 
-    /// The conversion clock: submerged long enough, a zombie shakes for
-    /// fifteen seconds and then becomes a drowned (a husk, a zombie).
+    /// The conversion clocks: submerged long enough, a zombie shakes for
+    /// fifteen seconds and then becomes a drowned (a husk, a zombie);
+    /// freezing in powder snow for seven seconds starts a fifteen-second
+    /// turn into a frostbite (or back into a zombie).
     pub fn tick_conversion(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        if !Self::converts_in_water(core) || !core.is_alive() || core.no_ai || core.body.first_tick
-        {
+        if !core.is_alive() || core.no_ai || core.body.first_tick {
             return;
         }
+        if Self::converts_in_water(core) {
+            self.tick_water_conversion(core, cx);
+        }
+        if Self::converts_when_freezing(core) {
+            self.tick_freezing_conversion(core, cx);
+        }
+    }
+
+    fn tick_water_conversion(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if core.body.eyes_in_water {
             if let Some(left) = &mut self.conversion {
                 *left -= 1;
@@ -308,6 +388,29 @@ impl Zombie {
             self.in_water_time = -1;
             if self.conversion.take().is_some() {
                 core.changed(DROWNED_CONVERSION);
+            }
+        }
+    }
+
+    fn tick_freezing_conversion(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        if Self::freeze_afflicted(core) {
+            if self.frostbite_conversion {
+                self.frostbite_time -= 1;
+                if self.frostbite_time < 0 {
+                    self.convert_in_freezing(core, cx);
+                }
+            } else {
+                self.freezing_time += 1;
+                if self.freezing_time >= FREEZING_AFFLICTION_TICKS {
+                    self.frostbite_conversion = true;
+                    self.frostbite_time = FROSTBITE_CONVERSION_TICKS;
+                    core.changed(FROSTBITE_CONVERSION);
+                }
+            }
+        } else {
+            self.freezing_time = -1;
+            if std::mem::take(&mut self.frostbite_conversion) {
+                core.changed(FROSTBITE_CONVERSION);
             }
         }
     }
@@ -424,6 +527,174 @@ fn reinforcement_rule_holds(
     )
 }
 
+const FROSTBITE_RANGE_SQ: f64 = 16.0 * 16.0;
+const FROSTBITE_MELEE_RANGE_SQ: f64 = 9.0;
+const FROSTBITE_RANGED_RANGE_SQ: f64 = 25.0;
+const ICE_BALL_SHOT_POWER: f32 = 1.6;
+const ICE_BALL_TRAJECTORY_CORRECTION: f64 = 0.12;
+
+/// A frostbite holding an ice ball: throws at a target between melee reach
+/// and sixteen blocks, close enough to see, on the difficulty's interval.
+#[derive(Debug)]
+struct IceBallAttack {
+    until_attack: i32,
+    see_time: i32,
+    ranging: bool,
+}
+
+impl IceBallAttack {
+    fn new() -> Self {
+        Self {
+            until_attack: -1,
+            see_time: 0,
+            ranging: false,
+        }
+    }
+
+    fn holds_ice_ball(mob: &MobCore) -> bool {
+        mob.equipment
+            .main_hand()
+            .is_some_and(|stack| stack.item() == Item::IceBall)
+    }
+
+    fn should_range(&self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if !Self::holds_ice_ball(mob) {
+            return false;
+        }
+        let Some(target) = mob.target_view(cx) else {
+            return false;
+        };
+        if !target.alive {
+            return false;
+        }
+        let distance = mob.distance_sq(target.position);
+        if distance > FROSTBITE_RANGE_SQ {
+            return false;
+        }
+        let threshold = if self.ranging {
+            FROSTBITE_MELEE_RANGE_SQ
+        } else {
+            FROSTBITE_RANGED_RANGE_SQ
+        };
+        distance >= threshold
+            || (distance >= FROSTBITE_MELEE_RANGE_SQ && mob.navigation.cant_reach_since.is_some())
+    }
+
+    fn interval(cx: &mut TickContext) -> i32 {
+        let (min, max) = match *cx.shared.difficulty.borrow() {
+            Difficulty::Peaceful | Difficulty::Normal => (20, 40),
+            Difficulty::Easy => (60, 60),
+            Difficulty::Hard => (15, 30),
+        };
+        cx.rng.gen_range(min..=max)
+    }
+
+    fn throw(mob: &MobCore, target: &TargetView, cx: &mut TickContext) {
+        let eye = mob.eye_position();
+        let start = [
+            mob.base.position[0],
+            eye[1] - 0.100_000_001_490_116_12,
+            mob.base.position[2],
+        ];
+        let height = target.bounds[4] - target.bounds[1];
+        let dx = target.position[0] - mob.base.position[0];
+        let dy = target.position[1] + height / 3.0 - start[1];
+        let dz = target.position[2] - mob.base.position[2];
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        let difficulty = cx.shared.difficulty.borrow().id();
+        let uncertainty = 14.0 - f32::from(difficulty) * 4.0;
+        let velocity = shot_velocity(
+            [dx, dy + horizontal * ICE_BALL_TRAJECTORY_CORRECTION, dz],
+            ICE_BALL_SHOT_POWER,
+            uncertainty,
+            cx.rng,
+        );
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "item a mob spawns, wears or throws (throw)"
+        )]
+        let item = mob
+            .equipment
+            .main_hand()
+            .filter(|stack| stack.item() == Item::IceBall)
+            .map(|held| ItemStack::mint_like(held, 1, MintReason::EntityDrop))
+            .unwrap_or_else(|| ItemStack::mint(Item::IceBall, 1, MintReason::EntityDrop));
+        let owner = Owner::of(Culprit::entity(&mob.base), None);
+        projectile::launch(
+            Launch {
+                id: cx.shared.next_entity_id(),
+                position: start,
+                owner,
+                shot: Shot::Thrown {
+                    kind: EntityType::IceBall,
+                    item,
+                    velocity,
+                },
+            },
+            cx,
+        );
+        let pitch = 0.4 / (cx.rng.r#gen::<f32>() * 0.4 + 0.8);
+        mob.sound(SoundEvent::EntityFrostbiteThrow, 1.0, pitch, cx);
+        mob.swing(cx);
+    }
+}
+
+impl Goal for IceBallAttack {
+    fn flags(&self) -> Flags {
+        Flags::MOVE | Flags::LOOK
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.should_range(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.should_range(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        self.ranging = true;
+        self.see_time = 0;
+        self.until_attack = -1;
+        mob.set_aggressive(true);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        self.ranging = false;
+        self.see_time = 0;
+        self.until_attack = -1;
+        mob.navigation.stop();
+        mob.set_aggressive(false);
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some(target) = mob.target_view(cx) else {
+            return;
+        };
+        let sees = mob.has_line_of_sight(&target, cx);
+        self.see_time = if sees { self.see_time + 1 } else { 0 };
+        if mob.distance_sq(target.position) > FROSTBITE_RANGE_SQ || self.see_time < 5 {
+            mob.move_to_entity(target.position, 1.0, cx);
+        } else {
+            mob.navigation.stop();
+        }
+        mob.look.set_look_at(target.eye, 30.0, 30.0);
+        self.until_attack -= 1;
+        if self.until_attack == 0 {
+            if sees {
+                Self::throw(mob, &target, cx);
+                self.until_attack = Self::interval(cx);
+            }
+        } else if self.until_attack < 0 {
+            self.until_attack = Self::interval(cx);
+        }
+    }
+}
+
 impl Species for Zombie {
     fn create(_rng: &mut StdRng) -> Self {
         Self::default()
@@ -433,11 +704,14 @@ impl Species for Zombie {
         core.make_monster();
         core.attack_hook = Some(if core.kind() == EntityType::Husk {
             husk_hook
+        } else if core.kind() == EntityType::Frostbite {
+            frostbite_hook
         } else {
             ignite_hook
         });
         let mut goals = GoalSelector::default();
         let drowned = core.kind() == EntityType::Drowned;
+        let frostbite = core.kind() == EntityType::Frostbite;
         goals.add(3, NearestAttackableEntity::new(VILLAGER_PREY, false));
         goals.add(
             3,
@@ -469,13 +743,19 @@ impl Species for Zombie {
         } else {
             goals.add(1, HurtByTarget::new(&[]).alerting(ZOMBIE_ALERTS));
             goals.add(2, NearestAttackablePlayer::new(true));
-            goals.add(2, super::spear::SpearUse::standard());
-            goals.add(3, MeleeAttack::zombie(1.0, false));
-            goals.add(
-                6,
-                super::village_walk::MoveThroughVillage::new(1.0, true, 4),
-            );
-            goals.add(7, RandomStroll::water_avoiding(1.0));
+            if frostbite {
+                goals.add(1, IceBallAttack::new());
+                goals.add(2, MeleeAttack::zombie(1.0, false).with_interval(|_| 30));
+                goals.add(3, RandomStroll::with_interval(1.0, 120));
+            } else {
+                goals.add(2, super::spear::SpearUse::standard());
+                goals.add(3, MeleeAttack::zombie(1.0, false));
+                goals.add(
+                    6,
+                    super::village_walk::MoveThroughVillage::new(1.0, true, 4),
+                );
+                goals.add(7, RandomStroll::water_avoiding(1.0));
+            }
         }
         goals.add(4, AttackTurtleEgg::new());
         goals.add(8, LookAtPlayer::new(8.0));
@@ -493,6 +773,12 @@ impl Species for Zombie {
         let converting = take_number(nbt, "DrownedConversionTime").map_or(-1, |v| v as i32);
         if converting != -1 {
             self.conversion = Some(converting);
+        }
+        self.freezing_time = take_number(nbt, "FreezingTime").map_or(0, |v| v as i32);
+        let frostbite = take_number(nbt, "FrostbiteConversionTime").map_or(-1, |v| v as i32);
+        if frostbite != -1 {
+            self.frostbite_conversion = true;
+            self.frostbite_time = frostbite;
         }
     }
 
@@ -530,6 +816,22 @@ impl Species for Zombie {
             },
         );
         out.insert("DrownedConversionTime", self.conversion.unwrap_or(-1));
+        out.insert(
+            "FreezingTime",
+            if Self::freeze_afflicted(core) {
+                self.freezing_time
+            } else {
+                -1
+            },
+        );
+        out.insert(
+            "FrostbiteConversionTime",
+            if self.frostbite_conversion {
+                self.frostbite_time
+            } else {
+                -1
+            },
+        );
     }
 
     fn metadata(&self, core: &MobCore) -> Vec<(u8, MetadataValue)> {
@@ -548,6 +850,14 @@ impl Species for Zombie {
     }
 
     fn sounds(&self, core: &MobCore) -> MobSounds {
+        if core.kind() == EntityType::Frostbite {
+            return monster::sounds(
+                SoundEvent::EntityFrostbiteAmbient,
+                SoundEvent::EntityFrostbiteHurt,
+                SoundEvent::EntityFrostbiteDeath,
+                Some(SoundEvent::EntityFrostbiteStep),
+            );
+        }
         if core.kind() == EntityType::Husk {
             return monster::sounds(
                 SoundEvent::EntityHuskAmbient,
@@ -713,7 +1023,7 @@ impl Zombie {
         }
         let can_break = cx.rng.r#gen::<f32>() < special * 0.1;
         self.set_can_break_doors(core, can_break);
-        if core.kind() != EntityType::Drowned {
+        if !matches!(core.kind(), EntityType::Drowned | EntityType::Frostbite) {
             core.populate_spawn_armor(difficulty, cx.rng);
         }
         if core.kind() == EntityType::Drowned {
@@ -747,6 +1057,17 @@ impl Zombie {
                     Some(ItemStack::mint(Item::NautilusShell, 1, MintReason::Spawn)),
                 );
                 core.equipment.set_drop_chance(EquipmentSlot::Offhand, 2.0);
+            }
+        } else if core.kind() == EntityType::Frostbite {
+            if cx.rng.r#gen::<f32>() > 0.75 {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "item a mob spawns, wears or throws (setup_spawn)"
+                )]
+                core.equipment.set(
+                    EquipmentSlot::Mainhand,
+                    Some(ItemStack::mint(Item::IceBall, 1, MintReason::Spawn)),
+                );
             }
         } else {
             let hard = difficulty.base == Difficulty::Hard;
@@ -786,6 +1107,7 @@ pub fn register(registry: &mut tuff_core::world::entity::Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::SeedableRng;
 
     #[tuff_core::watchdog]
     #[test]
@@ -1130,6 +1452,150 @@ mod tests {
             .clone();
         assert_eq!(modifier.get_str("id"), Some("example:boost"));
         assert_eq!(modifier.get_str("operation"), Some("add_multiplied_total"));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_frostbite_spawns_with_an_ice_ball_a_quarter_of_the_time_and_no_armor() {
+        crate::tests::with_context(|_core, cx| {
+            let mut with_ball = 0;
+            let mut with_armor = 0;
+            for seed in 0..1000 {
+                *cx.rng = StdRng::seed_from_u64(seed);
+                let base = EntityBase::new(EntityType::Frostbite, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+                let mut core = MobCore::new(base);
+                let mut zombie = Zombie::default();
+                zombie.setup_spawn(&mut core, cx, false);
+                if core
+                    .equipment
+                    .main_hand()
+                    .is_some_and(|stack| stack.item() == Item::IceBall)
+                {
+                    with_ball += 1;
+                }
+                if [
+                    EquipmentSlot::Chest,
+                    EquipmentSlot::Legs,
+                    EquipmentSlot::Feet,
+                ]
+                .iter()
+                .any(|slot| core.equipment.get(*slot).is_some())
+                {
+                    with_armor += 1;
+                }
+            }
+            assert!((200..=300).contains(&with_ball), "{with_ball}");
+            assert_eq!(with_armor, 0);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_frostbite_hit_freezes_for_three_seconds() {
+        crate::tests::with_context(|_core, cx| {
+            let base = EntityBase::new(EntityType::Frostbite, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+            let core = MobCore::new(base);
+            let target = TargetView {
+                id: 2,
+                uuid: 2,
+                kind: EntityType::Player,
+                position: [0.5, 64.0, 2.5],
+                bounds: [0.0, 64.0, 2.0, 1.0, 65.8, 3.0],
+                eye: [0.5, 65.62, 2.5],
+                alive: true,
+                creative: false,
+                invulnerable: false,
+                in_water: false,
+                seen_as_enemy: true,
+                owner: None,
+            };
+            let mut hit = EntityHit::new(1.0, &tuff_vanilla_data::damage_type::MOB_ATTACK);
+            frostbite_hook(&core, &target, &mut hit, cx);
+            assert!(hit.effects.iter().any(|effect| {
+                effect.effect == MobEffect::Freezing && effect.duration == FROSTBITE_FREEZING_TICKS
+            }));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_zombie_in_powder_snow_slowly_turns_into_a_frostbite() {
+        crate::tests::with_context(|_core, cx| {
+            let base = EntityBase::new(EntityType::Zombie, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+            let mut core = MobCore::new(base);
+            core.body.first_tick = false;
+            core.body.in_powder_snow = true;
+            let mut zombie = Zombie::default();
+            for _ in 0..FREEZING_AFFLICTION_TICKS {
+                zombie.tick_conversion(&mut core, cx);
+            }
+            assert!(zombie.frostbite_conversion);
+            for _ in 0..=FROSTBITE_CONVERSION_TICKS {
+                zombie.tick_conversion(&mut core, cx);
+                if core.discarded {
+                    break;
+                }
+            }
+            assert!(cx.effects.iter().any(|effect| {
+                matches!(effect, Effect::Spawn(entity) if entity.base().kind == EntityType::Frostbite)
+            }));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_frostbite_with_an_ice_ball_throws_one() {
+        crate::tests::with_context(|_core, cx| {
+            let base = EntityBase::new(EntityType::Frostbite, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+            let mut core = MobCore::new(base);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "item a mob spawns, wears or throws (test)"
+            )]
+            core.equipment.set(
+                EquipmentSlot::Mainhand,
+                Some(ItemStack::mint(Item::IceBall, 1, MintReason::Test)),
+            );
+            let target = TargetView {
+                id: 2,
+                uuid: 2,
+                kind: EntityType::Player,
+                position: [0.5, 64.0, 10.5],
+                bounds: [0.0, 64.0, 10.0, 1.0, 65.8, 11.0],
+                eye: [0.5, 65.62, 10.5],
+                alive: true,
+                creative: false,
+                invulnerable: false,
+                in_water: false,
+                seen_as_enemy: true,
+                owner: None,
+            };
+            IceBallAttack::throw(&core, &target, cx);
+            assert!(cx.effects.iter().any(|effect| {
+                matches!(effect, Effect::Spawn(entity) if entity.base().kind == EntityType::IceBall)
+            }));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_frostbite_in_water_turns_back_into_a_zombie() {
+        crate::tests::with_context(|_core, cx| {
+            let base = EntityBase::new(EntityType::Frostbite, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+            let mut core = MobCore::new(base);
+            core.body.first_tick = false;
+            core.body.eyes_in_water = true;
+            let mut zombie = Zombie::default();
+            for _ in 0..=DROWN_AFFLICTION_TICKS + DROWN_CONVERSION_TICKS {
+                zombie.tick_conversion(&mut core, cx);
+                if core.discarded {
+                    break;
+                }
+            }
+            assert!(cx.effects.iter().any(|effect| {
+                matches!(effect, Effect::Spawn(entity) if entity.base().kind == EntityType::Zombie)
+            }));
+        });
     }
 }
 

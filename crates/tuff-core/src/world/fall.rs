@@ -52,11 +52,15 @@ pub fn impact(on: Option<BlockState>, distance: f64, suppressing_bounce: bool) -
         Block::HayBlock | Block::HoneyBlock => Some(plain(distance, SOFT_LANDING)),
         Block::SlimeBlock if suppressing_bounce => Some(plain(distance, 1.0)),
         Block::SlimeBlock | Block::PowderSnow => None,
-        Block::PointedDripstone if is_stalagmite_tip(state) => Some(Impact {
-            distance: distance + STALAGMITE_EXTRA_DISTANCE,
-            multiplier: STALAGMITE_MULTIPLIER,
-            kind: &damage_type::STALAGMITE,
-        }),
+        Block::PointedDripstone | Block::SulfurSpike | Block::Icicle
+            if is_stalagmite_tip(state) =>
+        {
+            Some(Impact {
+                distance: distance + STALAGMITE_EXTRA_DISTANCE,
+                multiplier: STALAGMITE_MULTIPLIER,
+                kind: &damage_type::STALAGMITE,
+            })
+        }
         block => {
             let reduction = block.movement().fall_distance_reduction;
             Some(plain(distance * (1.0 - reduction) as f64, 1.0))
@@ -259,6 +263,12 @@ mod tests {
         assert_eq!(hanging.damage(3.0, 1.0), -1);
         let base = impact(Some(dripstone("up", "base")), 2.0, false).unwrap();
         assert_eq!(base.kind.message_id, damage_type::FALL.message_id);
+        let icicle: BlockState = "minecraft:icicle[vertical_direction=up,thickness=tip,waterlogged=false,attached=false]"
+            .parse()
+            .unwrap();
+        let icicle = impact(Some(icicle), 2.0, false).unwrap();
+        assert_eq!(icicle.kind.message_id, damage_type::STALAGMITE.message_id);
+        assert_eq!(icicle.damage(3.0, 1.0), 3);
     }
 
     #[tuff_core::watchdog]

@@ -483,6 +483,7 @@ impl Pickup {
 pub fn thrown_kind(item: Item) -> Option<EntityType> {
     Some(match item {
         Item::Snowball => EntityType::Snowball,
+        Item::IceBall => EntityType::IceBall,
         Item::Egg | Item::BlueEgg | Item::BrownEgg => EntityType::Egg,
         Item::EnderPearl => EntityType::EnderPearl,
         Item::SplashPotion => EntityType::SplashPotion,

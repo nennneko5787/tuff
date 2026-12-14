@@ -4,6 +4,7 @@
 
 use tuff_vanilla_data::block::{Facing, Thickness, VerticalDirection};
 use tuff_vanilla_data::fluid::Fluid;
+use tuff_vanilla_data::tag;
 use tuff_vanilla_data::{Block, BlockState};
 
 use super::{Behaviours, GrowthLevel, GrowthLevelExt, above, below};
@@ -37,13 +38,21 @@ pub fn register(behaviours: &mut Behaviours) {
 fn grows_on(block: Block) -> Block {
     if block == Block::SulfurSpike {
         Block::Sulfur
+    } else if block == Block::Icicle {
+        Block::PackedIce
     } else {
         Block::DripstoneBlock
     }
 }
 
 fn max_growth_length(block: Block) -> i32 {
-    if block == Block::SulfurSpike { 2 } else { 7 }
+    if block == Block::SulfurSpike {
+        2
+    } else if block == Block::Icicle {
+        4
+    } else {
+        7
+    }
 }
 
 fn is_tip(state: BlockState, include_merged: bool) -> bool {
@@ -56,6 +65,23 @@ fn is_tip(state: BlockState, include_merged: bool) -> bool {
 
 fn is_stalactite_start(level: &dyn GrowthLevel, state: BlockState, pos: BlockPos) -> bool {
     speleothem::is_stalactite(state) && level.state(above(pos)).block() != state.block()
+}
+
+fn is_stalagmite_start(level: &dyn GrowthLevel, state: BlockState, pos: BlockPos) -> bool {
+    speleothem::tip(state) == Some(Facing::Up) && level.state(below(pos)).block() != state.block()
+}
+
+fn melts_icicle(block: Block) -> bool {
+    tuff_datapack::tags::is(tag::block::key::MELTS_ICICLE_ABOVE, block)
+}
+
+/// Whether an icicle here is too warm: water evaporates, the block light is
+/// over four, or magma sits just below it.
+fn icicle_would_melt(level: &dyn GrowthLevel, pos: BlockPos) -> bool {
+    level.water_evaporates()
+        || level.block_light(pos) > 4
+        || melts_icicle(level.state(below(pos)).block())
+        || melts_icicle(level.state(below(below(pos))).block())
 }
 
 fn is_free_hanging_stalactite(state: BlockState) -> bool {
@@ -117,6 +143,9 @@ fn can_grow(level: &dyn GrowthLevel, block: Block, pos: BlockPos) -> bool {
     if level.state(above(pos)).block() != grows_on(block) {
         return false;
     }
+    if block == Block::Icicle {
+        return !icicle_would_melt(level, pos) && speleothem::is_stalactite(level.state(pos));
+    }
     if block != Block::PointedDripstone {
         return true;
     }
@@ -161,7 +190,7 @@ fn create(
 fn grow(level: &mut dyn GrowthLevel, block: Block, from: BlockPos, direction: Facing) {
     let target = step(from, direction);
     let existing = level.state(target);
-    if is_unmerged_tip(existing, block, direction.opposite()) {
+    if is_unmerged_tip(existing, block, direction.opposite()) && block != Block::Icicle {
         let (stalactite, stalagmite) = if speleothem::tip(existing) == Some(Facing::Up) {
             (above(target), target)
         } else {
@@ -199,6 +228,23 @@ fn grow_stalagmite_below(level: &mut dyn GrowthLevel, block: Block, above_stalag
 }
 
 fn random_tick(level: &mut dyn GrowthLevel, pos: BlockPos, state: BlockState) {
+    let block = state.block();
+    if block == Block::Icicle {
+        let start =
+            is_stalactite_start(level, state, pos) || is_stalagmite_start(level, state, pos);
+        if !start && icicle_would_melt(level, pos) {
+            if !is_tip(state, true) || is_air(level.state(below(pos))) {
+                level.schedule_tick(pos, block, 0);
+            } else {
+                level.destroy(pos, true);
+            }
+            return;
+        }
+        if level.random_float() < GROWTH_CHANCE && is_stalactite_start(level, state, pos) {
+            grow_if_possible(level, state, pos);
+        }
+        return;
+    }
     let drip_roll = level.random_float();
     drip_from(level, state, pos, drip_roll);
     if level.random_float() < GROWTH_CHANCE && is_stalactite_start(level, state, pos) {
@@ -218,7 +264,9 @@ fn grow_if_possible(level: &mut dyn GrowthLevel, start: BlockState, pos: BlockPo
     if !is_free_hanging_stalactite(tip) || !can_tip_grow(level, tip, tip_pos) {
         return;
     }
-    if level.random_bool() {
+    if block == Block::Icicle {
+        grow(level, block, tip_pos, Facing::Down);
+    } else if level.random_bool() {
         grow(level, block, tip_pos, Facing::Down);
     } else {
         grow_stalagmite_below(level, block, tip_pos);
@@ -492,5 +540,81 @@ mod tests {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
         assert_eq!(hash, 18083993614891149595, "{joined}");
+    }
+
+    fn icicle(tip: VerticalDirection, thickness: Thickness) -> BlockState {
+        Block::Icicle
+            .default_state()
+            .with_vertical_direction(tip)
+            .and_then(|state| state.with_thickness(thickness))
+            .unwrap()
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn icicles_grow_down_under_packed_ice_without_stalagmites() {
+        let mut level = TestLevel::new();
+        let ceiling = BlockPos::new(0, 70, 0);
+        let start = below(ceiling);
+        level.put(ceiling, Block::PackedIce.default_state());
+        level.put(start, icicle(VerticalDirection::Down, Thickness::Tip));
+        for _ in 0..200_000 {
+            level.run(random_tick, start);
+        }
+        let grown = level.count(Block::Icicle);
+        assert!((2..=5).contains(&grown), "grew {grown} icicles");
+        for state in level.blocks.values().filter(|s| s.block() == Block::Icicle) {
+            assert_eq!(
+                speleothem::tip(*state),
+                Some(Facing::Down),
+                "icicles only grow down"
+            );
+        }
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn an_icicle_over_magma_melts_and_falls() {
+        let mut level = TestLevel::new();
+        let ceiling = BlockPos::new(0, 70, 0);
+        let start = below(ceiling);
+        let tip = below(start);
+        level.put(ceiling, Block::PackedIce.default_state());
+        level.put(start, icicle(VerticalDirection::Down, Thickness::Base));
+        level.put(tip, icicle(VerticalDirection::Down, Thickness::Tip));
+        level.put(BlockPos::new(0, 66, 0), Block::MagmaBlock.default_state());
+        level.run(random_tick, tip);
+        assert!(
+            level.ticks.iter().any(|(pos, block, delay)| {
+                *pos == tip && *block == Block::Icicle && *delay == 0
+            }),
+            "{:?}",
+            level.ticks
+        );
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn placed_icicles_record_whether_they_start_a_column() {
+        let pos = BlockPos::new(0, 64, 0);
+        let level = |at: BlockPos| {
+            if at.y == 65 {
+                Block::PackedIce.default_state()
+            } else {
+                Block::Air.default_state()
+            }
+        };
+        let start = speleothem::placement(Block::Icicle, pos, -1.0, false, false, &level).unwrap();
+        assert_eq!(start.get("attached"), Some("true"));
+        let below_state = |at: BlockPos| {
+            if at.y == 65 {
+                icicle(VerticalDirection::Down, Thickness::Tip)
+            } else {
+                Block::Air.default_state()
+            }
+        };
+        let tip =
+            speleothem::placement(Block::Icicle, pos, -1.0, false, false, &below_state).unwrap();
+        assert_eq!(tip.get("attached"), Some("false"));
     }
 }

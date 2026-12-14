@@ -485,6 +485,56 @@ async fn drowned_with_tridents_throw_them() {
 
 #[tuff_core::watchdog]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn frostbites_throw_ice_balls() {
+    let dir = TestDir::new();
+    let world = TestWorld::start(dir.path());
+    let chunk = ChunkPos::new(0, 0);
+    let region = world.region(chunk.region()).await;
+    let (player, mut events) = PlayerHandle::new(1000);
+    subscribe(&region, &player, &mut events, &[chunk]).await;
+    place_blocks(&world, &region, roofed_pen(2, 13)).await;
+    let ice_ball = tuff_item::item::ItemPicture::new(Item::IceBall, 1).to_nbt();
+    summon(
+        &region,
+        EntityType::Frostbite,
+        Compound::new().with("equipment", Compound::new().with("mainhand", ice_ball)),
+        [3.5, f64::from(SKY) + 1.0, 3.5],
+    )
+    .await;
+    region
+        .request(player_at(
+            &player,
+            [10.5, f64::from(SKY) + 1.0, 10.5],
+            PlayerLooks::default(),
+        ))
+        .await;
+    let hit = next_hit(&world, &mut events, 600).await;
+    assert_eq!(hit.kind.name, "minecraft:thrown");
+    assert_eq!(hit.projectile, Some(EntityType::IceBall));
+    assert_eq!(hit.amount, 2.0);
+    world.shutdown().await;
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn players_throw_ice_balls() {
+    let dir = TestDir::new();
+    let world = TestWorld::start(dir.path());
+    let region = world.region(ChunkPos::new(0, 0).region()).await;
+    let mut player = session(&world, 1000);
+    player.stand_at([4.5, 151.0, 6.5], true);
+    player.inventory_mut().set_slot(
+        Inventory::hotbar_slot(0),
+        Some(ItemStack::mint(Item::IceBall, 1, MintReason::Test)),
+    );
+    player.handle_packet(use_item()).await;
+    count_of(&world, &region, EntityType::IceBall, 1).await;
+    assert!(player.inventory().hand(false).is_none(), "it was thrown");
+    world.shutdown().await;
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn players_throw_tridents_held_back_long_enough() {
     let dir = TestDir::new();
     let world = TestWorld::start(dir.path());

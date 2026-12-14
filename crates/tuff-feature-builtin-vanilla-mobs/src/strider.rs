@@ -197,16 +197,17 @@ impl Species for Strider {
                 clippy::disallowed_methods,
                 reason = "item a mob spawns, wears or throws (finalize_spawn)"
             )]
+            let fungus_stack = ItemStack::mint(Item::WarpedFungusOnAStick, 1, MintReason::Spawn);
+            let fungus = fungus_stack.to_storage();
+            // The copy in the passenger's saved data stands for the stack
+            // now; the live one leaves memory with this function.
+            tuff_item::item::conservation::release(fungus_stack);
             core.base.passengers.push(
                 tuff_nbt::Compound::new()
                     .with("id", EntityType::ZombifiedPiglin.name())
                     .with(
                         "equipment",
-                        tuff_nbt::Compound::new().with(
-                            "mainhand",
-                            ItemStack::mint(Item::WarpedFungusOnAStick, 1, MintReason::Spawn)
-                                .to_storage(),
-                        ),
+                        tuff_nbt::Compound::new().with("mainhand", fungus),
                     )
                     .with(tuff_core::world::entity::FINALIZE_SPAWN, true),
             );
