@@ -41,6 +41,28 @@ Pass `--opt` to build with the `release-opt` profile (fat LTO, one codegen
 unit). The server runs faster, but the build takes several times longer
 and needs more memory, so leave it off on small hosts.
 
+## Faster iteration
+
+`cargo test --workspace` links every test binary, including the large
+`tuff-tests` integration suite. While working on one crate, build only it:
+
+    cargo check -p tuff-feature-builtin-vanilla-worldgen
+    cargo test -p tuff-feature-builtin-vanilla-worldgen
+
+The `test` profile deliberately drops DWARF (`debug = 0`) and uses
+`split-debuginfo = "unpacked"` to keep test links fast and small; `cargo
+build` still emits line tables. To get line tables back for a test run:
+
+    CARGO_PROFILE_TEST_DEBUG=line-tables-only cargo test -p my-crate
+
+On a low-memory machine, cap the compiler jobs instead of letting several
+large links run at once:
+
+    CARGO_BUILD_JOBS=2 cargo test --workspace
+
+Run the full workspace before pushing; prefer `cargo check` and
+single-crate tests while iterating.
+
 Other flags: `--prefix DIR` installs somewhere other than
 `./tuff-server`, `--no-update` skips the `git pull`, `--dry-run` prints
 the steps without running them, and `--help` lists everything.
