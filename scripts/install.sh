@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds tuff from source on this machine and installs the binary.
 # Usage: install.sh [--accept-eula] [--prefix DIR] [--jobs N] [--clean]
-#                   [--opt] [--target TRIPLE] [--no-update] [--dry-run] [--help]
+#                   [--opt] [--native] [--target TRIPLE] [--no-update]
+#                   [--dry-run] [--help]
 # The build downloads the official Minecraft server jar and generates data from
 # it, so the Minecraft EULA must be accepted first. Release binaries are not
 # distributed.
@@ -15,6 +16,7 @@ PROFILE=release
 UPDATE=1
 TARGET=
 ACCEPT=0
+NATIVE=0
 [ "${TUFF_ACCEPT_MOJANG_EULA:-}" = 1 ] && ACCEPT=1
 
 usage() {
@@ -28,6 +30,8 @@ Flags:
   --clean         delete target/ after installing
   --opt           build with the release-opt profile (fat LTO, one codegen
                   unit): faster server, much slower build and more RAM
+  --native        build for this machine's CPU (`RUSTFLAGS=-C target-cpu=native`);
+                  faster server, but the binary will not run on older CPUs
   --target TRIPLE cross-build for another target (needs zig and cargo-zigbuild),
                   e.g. aarch64-unknown-linux-musl for a static ARM binary
   --no-update     skip git pull when run inside a git checkout
@@ -46,6 +50,7 @@ while [ $# -gt 0 ]; do
         --jobs=*) JOBS=${1#*=} ;;
         --clean) CLEAN=1 ;;
         --opt) PROFILE=release-opt ;;
+        --native) NATIVE=1 ;;
         --target) [ $# -ge 2 ] || die "--target needs a value"; TARGET=$2; shift ;;
         --target=*) TARGET=${1#*=} ;;
         --no-update) UPDATE=0 ;;
@@ -58,6 +63,14 @@ done
 
 if [ -n "$JOBS" ]; then
     case "$JOBS" in ''|*[!0-9]*|0) die "--jobs must be a positive integer" ;; esac
+fi
+
+if [ "$NATIVE" = 1 ] && [ -n "$TARGET" ]; then
+    die "--native cannot be combined with --target"
+fi
+if [ "$NATIVE" = 1 ]; then
+    RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=native"
+    export RUSTFLAGS
 fi
 
 step() { echo "==> $*"; }

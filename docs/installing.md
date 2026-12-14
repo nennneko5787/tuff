@@ -41,6 +41,11 @@ Pass `--opt` to build with the `release-opt` profile (fat LTO, one codegen
 unit). The server runs faster, but the build takes several times longer
 and needs more memory, so leave it off on small hosts.
 
+Pass `--native` (optionally with `--opt`) to compile for this machine's
+CPU with `-C target-cpu=native`. That can speed up world generation and
+the tick noticeably, but the resulting binary will not run on older CPUs;
+it cannot be combined with `--target`.
+
 ## Faster iteration
 
 `cargo test --workspace` links every test binary, including the large
