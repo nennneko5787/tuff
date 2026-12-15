@@ -36,7 +36,7 @@ struct Vanilla {
 impl Vanilla {
     fn start() -> Self {
         let cache = cache_dir();
-        let jar = cache.join("26.3/server.jar");
+        let jar = cache.join("26.4/server.jar");
         let java = std::env::var_os("VANILLA_JAVA")
             .map(PathBuf::from)
             .unwrap_or_else(|| cache.join("java/java-runtime-epsilon/bin/java"));

@@ -350,7 +350,7 @@ Blocks are move-only like item stacks: a block exists once, in the world,
 inside a moving piston, inside an entity, or as its drops. The three
 `tuff.blocks.*Duplication` switches re-enable vanilla's own glitches
 through one named, counted door each; with a switch off, the glitch cannot
-happen. Tripwire hook duplication does not exist in 26.3 and has no switch.
+happen. Tripwire hook duplication does not exist in vanilla and has no switch.
 
 A block a piston is moving still stands in its old place while the
 destinations are written (vanilla clears the old places afterwards), so

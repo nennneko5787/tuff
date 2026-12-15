@@ -20,7 +20,7 @@ pub struct Design {
     /// Also count the kinds on the End's spawn platform (key `end:<id>`).
     pub end: bool,
     pub kinds: &'static [&'static str],
-    /// Counts that vanilla 26.3 reaches after the run, by id; `primed_tnt`
+    /// Counts vanilla reaches after the run, by id; `primed_tnt`
     /// is the primed TNT entities. Verified by `vanilla_dupers.rs`.
     pub vanilla: &'static [(&'static str, u32)],
     /// When set, standing blocks of each kind are also counted per slab

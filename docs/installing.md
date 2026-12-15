@@ -9,7 +9,7 @@ The script builds the server and installs the binary at
 accounts add `--offline` and `server-ip=127.0.0.1`, or see "Offline mode
 and proxies"), set `white-list=false` in `server.properties` or add
 players with `whitelist add <name>` on the console, then join
-`localhost:25565` with a 26.3 client.
+`localhost:25565` with a 26.4 client.
 
 ## The Minecraft EULA
 

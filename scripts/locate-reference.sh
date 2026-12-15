@@ -11,7 +11,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 . "$root/scripts/lib/timeout.sh"
-version=26.3
+version=26.4
 cache=${VANILLA_CACHE_DIR:-$root/target/vanilla}
 jar="$cache/$version/server.jar"
 java=${VANILLA_JAVA:-$(find "$cache/java" -path '*/bin/java' -type f 2>/dev/null | head -n 1)}

@@ -1,6 +1,6 @@
 # Introduction
 
-A Minecraft Java Edition server written in Rust, for game version 26.3.
+A Minecraft Java Edition server written in Rust, for game version 26.4.
 The vanilla game runs as a set of plugins on an inert core, and external
 plugins are sandboxed WebAssembly modules. See `CONTRIBUTING.md` for
 development guidelines.
@@ -8,7 +8,7 @@ development guidelines.
 
 ## Support
 
-The 0.1 alpha series is a drop-in survival server for 26.3 with
+The 0.1 alpha series is a drop-in survival server for 26.4 with
 sandboxed WASM plugins. Release notes are on the
 [blog](https://tuff.bforward.me/blog).
 

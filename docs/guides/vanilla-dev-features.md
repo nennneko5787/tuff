@@ -1,13 +1,11 @@
 # Vanilla dev-only and debug features
 
 Catalog of the debugging, developer and diagnostic features built into the
-vanilla 26.3 server and client jars, how to switch each on with a stock jar,
+vanilla 26.4 server and client jars, how to switch each on with a stock jar,
 and what tuff can do with it. The /chase command is
 covered in [chase-side-by-side.md](chase-side-by-side.md) and only listed here.
 For a hands-on how-to (launcher setup, what tuff feeds today) see
-[debug-overlays.md](debug-overlays.md); where this catalog says tuff has no
-sender, that guide is current for pois, village sections, neighbor updates
-and game events.
+[debug-overlays.md](debug-overlays.md).
 
 ## How the gating works
 
@@ -49,11 +47,11 @@ debugging tuff, - no value.
 | Debug subscription protocol (values and events) | both | client `MC_DEBUG_ENABLED` plus per-renderer flags; sender must be op | yes (all feeds except raids; wire orientations need the redstone experiments pack) | R |
 | Pathfinding renderer + /debugpath | both | client `MC_DEBUG_PATHFINDING` | yes | R, P |
 | Structures renderer | both | client `MC_DEBUG_STRUCTURES` | yes | R, P |
-| Brain renderer | both | client `MC_DEBUG_BRAIN` | part (villagers only) | R |
+| Brain renderer | both | client `MC_DEBUG_BRAIN` | part (brain mobs; simplified memories/behaviors) | R |
 | POI renderer | both | client `MC_DEBUG_POI` | yes | R, P |
 | Village sections renderer | both | client `MC_DEBUG_VILLAGE_SECTIONS` | yes | R |
 | Bee and hive renderer | both | client `MC_DEBUG_BEES` | yes | R |
-| Raid renderer + /raid | both | client `MC_DEBUG_RAIDS` (command: dev commands) | no | R, P |
+| Raid renderer + /raid | both | client `MC_DEBUG_RAIDS` (command: dev commands) | part (`/raid` via feature flag; no raid subscription) | R, P |
 | Goal selector renderer | both | client `MC_DEBUG_GOAL_SELECTOR` | yes | R |
 | Breeze renderer | both | client `MC_DEBUG_BREEZE_MOB` | yes | R |
 | Game event listener renderer | both | client `MC_DEBUG_GAME_EVENT_LISTENERS` | yes | R |
@@ -65,14 +63,14 @@ debugging tuff, - no value.
 | F3 overlay, hotkeys, charts | client | default keys | n/a | D |
 | Server tick-time chart (F3+2) | both | default keys, op | yes | D |
 | /chase | both | `MC_DEBUG_CHASE_COMMAND` | yes (config flag) | see chase doc |
-| Dev commands: /raid /debugpath /debugmobspawning /warden_spawn_tracker /spawn_armor_trims /serverpack /debugconfig | server | `MC_DEBUG_DEV_COMMANDS` | no | P, D |
-| /test (gametest) | server | always on, op | yes | P |
+| Dev commands: /raid /debugpath /debugmobspawning /warden_spawn_tracker /spawn_armor_trims /serverpack /debugconfig | server | `MC_DEBUG_DEV_COMMANDS` | part (all but /spawn_armor_trims, each behind its own feature flag) | P, D |
+| /test (gametest) | server | always on, op | yes (no IDE-only export*) | P |
 | /test export, create-time extras | server | needs IDE/patch | no | - |
-| /debug start/stop/function | server | always on, op | no | D |
-| /jfr | server | always on when JFR available, owner level | no | D |
+| /debug start/stop/function | server | always on, op | yes | D |
+| /jfr | server | always on when JFR available, owner level | part (reports no flight recorder) | D |
 | `--jfrProfile`, `--tracy` | both | launch argument | n/a | D |
-| Gametest server entry point | server | alternate main class | n/a | P |
-| Server world and gen flags (DISABLE_*, DONT_SAVE_WORLD, ...) | server | server `MC_DEBUG_*` | n/a | P, D |
+| Gametest server entry point | server | alternate main class | yes (`tuff gametest`) | P |
+| Server world and gen flags (DISABLE_*, DONT_SAVE_WORLD, ...) | server | server `MC_DEBUG_*` | part (worldgen stage config keys) | P, D |
 | Network fake latency/jitter | server | `MC_DEBUG_FAKE_LATENCY_MS`, `..._JITTER_MS` | n/a | D |
 | Behavior flags (IGNORE_LOCAL_MOB_CAP, UNLOCK_ALL_TRADES, DISABLE_LIQUID_SPREADING, ...) | server | server `MC_DEBUG_*` | n/a | P |
 | Verbose logging flags (BLOCK_BREAK, VERBOSE_SERVER_EVENTS, ...) | both | `MC_DEBUG_*` | n/a | D |
@@ -110,31 +108,31 @@ under the IDE flag).
 
 Enable on a stock jar: start the vanilla client with
 `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_<RENDERER>=true`, join as an op. No server
-flag needed against a non-vanilla server because the server side is the part
-tuff would implement.
+flag is needed against a non-vanilla server because tuff implements the server
+side.
 
 Tuff status. The serverbound request is decoded (`crates/tuff-core/src/protocol/play/serverbound.rs`,
 `DebugSubscriptionRequest`, capped at 32 ids). Session handling
-(`crates/tuff-core/src/world/session/packets.rs`) acts only on the dedicated server
-tick time id and sends the debug sample packet (`crates/tuff-core/src/world/coordinator/tick.rs`).
-The `DebugBlockValue`, `DebugChunkValue`, `DebugEntityValue` and `DebugEvent`
-packet ids exist in the trace decoder only; there are no encoders. The
-registry id list exists in `tuff_vanilla_data::registry::DebugSubscription`. No
-parity item tracks this: the gizmos area marks everything not_applicable and
-the network areas do not call out the debug packets as missing.
+(`crates/tuff-core/src/world/session/packets.rs`) sends the requested id mask to
+the coordinator; the permission gate uses `tuff.debug.subscriptions` for the
+world feeds and `tuff.debug.tick_time` for the chart. The four clientbound
+packets (`DebugBlockValue`, `DebugChunkValue`, `DebugEntityValue`, `DebugEvent`)
+and their feeds live in `crates/tuff-core/src/world/debug_feeds.rs` and
+`crates/tuff-core/src/world/region/debug.rs`; every subscription is answered
+except `raids`, and `redstone_wire_orientations` only has data with the
+`redstone_experiments` pack. The tick-time chart is fed from
+`crates/tuff-core/src/world/coordinator/tick.rs`.
 
-How tuff could use it: this is the best lever. If tuff implements the
-operator gate, tracks per-player subscription sets, and writes the four value
-packets, a stock vanilla client with the flags above becomes a free visual
-inspector of tuff's internals (paths, structure boxes, POIs, raids, hives,
-neighbor update order). Compare side by side with a vanilla server running the
-same seed, using the same layout as the chase guide. Cost per renderer is small
-(one encoder plus one emit site), and the work is pure additive.
+A stock vanilla client with the flags above now renders tuff's internals
+(paths, structure boxes, POIs, hives, neighbor updates, ...). Compare side by
+side with a vanilla server running the same seed, using the layout in
+[debug-overlays.md](debug-overlays.md) and the known differences listed there.
 
 ## Server-driven renderers (each needs the subscription protocol)
 
-Common to all: client only flag, op required, tuff has no sender yet. Each
-renders overlays in the 3D world.
+Common to all: client only flag, op required, and a matching server feed.
+Tuff sends every subscription except `raids` (see [debug-overlays.md](debug-overlays.md)).
+Each renders overlays in the 3D world.
 
 ### Pathfinding (`MC_DEBUG_PATHFINDING`)
 Draws each mob's current navigation path as colored nodes and lines, with open
@@ -143,8 +141,8 @@ and closed sets and node labels, plus the max node distance. Subscription
 against vanilla for the same mob and target. The companion server command
 `/debugpath <to>` (dev commands) makes the executing mob compute a path to a
 position and reports "Path not found" or "Target not reached", which gives a
-deterministic trigger. Tuff: no mob pathfinding debug output; any navigation
-work in the mobs areas would benefit.
+deterministic trigger. Tuff: feeds `entity_paths` and implements `/debugpath`
+behind `tuff.features.debugpath-command.enabled = true`.
 
 ### Structures (`MC_DEBUG_STRUCTURES`)
 Draws structure start and piece bounding boxes in the world, with starts
@@ -153,56 +151,68 @@ high for worldgen. Instead of reading a structure placement table, you fly
 around and see where tuff thinks each structure and each piece is, next to
 vanilla's, for the same seed. Related server flag
 `MC_DEBUG_KEEP_JIGSAW_BLOCKS_DURING_STRUCTURE_GEN` leaves jigsaw blocks in
-generated structures, which makes piece connection errors visible.
+generated structures, which makes piece connection errors visible. Tuff:
+feeds `structures` from saved structure starts, with the terrain-adaptation box
+growth.
 
 ### Brains (`MC_DEBUG_BRAIN`)
 Floating text over villagers and other brain mobs: name, profession, xp,
 health, current activity, memories, gossip, schedule, inventory, plus the
 route to a target. Subscription `brains`. Parity: villager behavior, sleep and
-work schedules, gossip, breeding. Needs a brain model in tuff to feed.
+work schedules, gossip, breeding. Tuff: feeds `brains` for the mobs that have a
+brain in vanilla (`brain_debug::has_brain`), built from shared mob state, goals
+and species memories; simplified compared with vanilla's full dump.
 
 ### Points of interest (`MC_DEBUG_POI`)
 Shows POI blocks (beds, job sites, bells) with ticket counts and the brain
 renderer's ownership. Subscription `pois`. Parity: POI registration, release,
 and job-site claiming; tuff has POI handling for villagers and bees, so this
-verifies it directly.
+verifies it directly. Tuff: feeds `pois`.
 
 ### Village sections (`MC_DEBUG_VILLAGE_SECTIONS`)
 Marks the 16-block sections that count as part of a village (for example
 sections near a POI). Subscription `village_sections`. Parity: raid and golem
-spawn conditions.
+spawn conditions. Tuff: feeds `village_sections`.
 
 ### Bees and hives (`MC_DEBUG_BEES`)
 Labels bees (state, goal, flower, hive, ticks) and hives (honey level, bee
 count, sedated). Subscriptions `bees`, `bee_hives`, and it also enables goal
-selectors. Parity: a good fit because tuff already has bee behavior work.
+selectors. Parity: a good fit because tuff already has bee behavior work. Tuff:
+feeds `bees` and `bee_hives`; travel ticks and blacklisted hives are not
+populated.
 
 ### Raids (`MC_DEBUG_RAIDS`)
 Draws raid center markers. Subscription `raids`. The raid logic also checks
-this flag on the server for extra logging. Pair with `/raid`.
+this flag on the server for extra logging. Pair with `/raid`. Tuff: no raid
+subscription yet (raid state is region-local); `/raid` is available behind
+`tuff.features.raid-command.enabled = true`.
 
 ### Goal selectors (`MC_DEBUG_GOAL_SELECTOR`)
 Lists each mob's active and queued goals with priority. Subscription
-`goal_selectors`. Parity: compare the goal sets mob by mob.
+`goal_selectors`. Parity: compare the goal sets mob by mob. Tuff: feeds
+`goal_selectors`; goal names are tuff's goal type names.
 
 ### Breeze (`MC_DEBUG_BREEZE_MOB`)
 Draws the breeze's target, jump and wind charge geometry. Subscription
-`breezes`. Narrow.
+`breezes`. Narrow. Tuff: feeds `breezes`.
 
 ### Game event listeners (`MC_DEBUG_GAME_EVENT_LISTENERS`)
 Draws each game event listener's radius around sculk sensors, wardens, and
 allays, and flashes game events as they are dispatched. Subscriptions
 `game_event_listeners`, `game_events` (60 tick expiry). Parity: vibration
-propagation, the hardest part of sculk behavior to verify blind.
+propagation, the hardest part of sculk behavior to verify blind. Tuff: feeds
+`game_event_listeners` (sculk block listeners and warden/allay entity
+listeners) and `game_events`.
 
 ### Neighbor updates (`MC_DEBUG_NEIGHBORSUPDATE`)
 Flashes a box at every position that received a neighbor update, with a count.
 Subscription `neighbor_updates` (200 tick expiry). Parity: very useful for
-redstone and block-update-order tests, which are otherwise silent.
+redstone and block-update-order tests, which are otherwise silent. Tuff: feeds
+`neighbor_updates`.
 
 ### Redstone wire orientation (`MC_DEBUG_EXPERIMENTAL_REDSTONEWIRE_UPDATE_ORDER`)
 Shows the update direction and order used by the experimental wire evaluator.
-Subscription `redstone_wire_orientations`. tuff runs the experimental
+Subscription `redstone_wire_orientations`. Tuff: runs the experimental
 evaluator (and carries orientations on neighbour updates) when the world has
 the `redstone_experiments` feature pack, and then sends each changed wire's
 orientation; without the pack the feed stays empty.
@@ -211,6 +221,8 @@ orientation; without the pack the feed stays empty.
 Highlights blocks an entity overlaps for inside-block effects (cobwebs, honey,
 berry bushes, powder snow) with a short expiry. Subscription
 `entity_block_intersections`. Parity: collision and inside-block handling.
+Tuff: feeds `entity_block_intersections` from current entity boxes, not swept
+movement.
 
 ## Client-side visualizers (no server support)
 
@@ -274,7 +286,8 @@ shape.
 
 ### /chase (`MC_DEBUG_CHASE_COMMAND`)
 Records and replays player movement between two server processes. See
-[chase-side-by-side.md](chase-side-by-side.md). Tuff: no.
+[chase-side-by-side.md](chase-side-by-side.md). Tuff: yes, behind
+`tuff.features.chase-command.enabled = true`.
 
 ### Dev commands (`MC_DEBUG_DEV_COMMANDS` or the IDE flag)
 All registered together when either gate is on. The first six need the
@@ -284,12 +297,13 @@ only on a dedicated server.
 - `/raid`: start (with omen level), stop, check, sound, spawnleader, setomen,
   glow. Builds and manipulates raids in the local village; reports the raid
   state. Parity value: high, gives a deterministic way to start a raid and
-  advance waves. Tuff: no raid command.
+  advance waves. Tuff: `tuff.features.raid-command.enabled = true`.
 - `/debugpath <to>`: makes the executing mob compute a path and reports
   success, partial or failure. Parity: high with the pathfinding renderer.
+  Tuff: `tuff.features.debugpath-command.enabled = true`.
 - `/debugmobspawning <category> <pos>`: forces a spawn attempt for a mob
   category at a position. Parity: medium, shows spawner rules for one cell.
-  Tuff: `tuff.features.debugmobspawning-command.enabled`.
+  Tuff: `tuff.features.debugmobspawning-command.enabled = true`.
 - `/warden_spawn_tracker clear | set <0-4>`: reads or sets the player's
   warden warning level and cooldown. Parity: medium, deterministic warden
   tests. Tuff: `tuff.features.warden-spawn-tracker-command.enabled`.
@@ -298,25 +312,35 @@ only on a dedicated server.
   only; no value for tuff beyond equipment sync, so tuff does not add it.
 - `/serverpack push|pop <uuid>`: pushes or pops server resource packs for
   testing pack handling. Parity: tuff has its own pack flow; medium-low.
-- `/debugconfig`: sends a player back to the configuration phase (vault
-  config reset and dialog variants) to test the config-phase re-entry. Parity:
-  high for the configuration state machine: re-entering config from play is a
-  hard client-visible transition tuff must handle.
+  Tuff: `tuff.features.serverpack-command.enabled = true`.
+- `/debugconfig`: sends a player back to the configuration phase, releases
+  them again, and has a `dialog` subcommand in 26.4 to show a dialog while in
+  configuration.
+  Parity: high for the configuration state machine: re-entering config from
+  play is a hard client-visible transition tuff must handle. Tuff: implements
+  `config <target>` and `unconfig <uuid>` behind
+  `tuff.features.debugconfig-command.enabled = true`; the 26.4 `dialog`
+  subcommand is not implemented yet.
 
-Tuff status: none of these exist in the command registry
-(`crates/tuff-feature-builtin-core-commands`); the registered vanilla commands are op, deop,
-whitelist, ban, banlist, pardon, stop and perf. The vanilla-parity commands
-area covers the standard commands. To use them for parity, run the dev
-commands on the vanilla side only; tuff only needs them if you want to drive
-the same scenario on tuff.
+Tuff status: every developer command here except `/spawn_armor_trims` exists,
+each as its own optional feature (off by default, enabled with
+`tuff.features.<id>-command.enabled = true`; see `src/features.rs` and
+`crates/tuff-feature-builtin-vanilla-commands` / `tuff-feature-builtin-vanilla-mobs`):
+`raid-command`, `debugpath-command`, `debugmobspawning-command`,
+`warden-spawn-tracker-command`, `serverpack-command` and `debugconfig-command`,
+plus the separate `chase-command`. `/spawn_armor_trims` is intentionally not
+implemented. The vanilla-side commands still work with `MC_DEBUG_DEV_COMMANDS`
+for parity runs.
 
 ### /test (gametest framework)
 Always registered, gamemaster level. Runs, locates, resets and clears
 structure-based tests in the world (run, runmultiple, runthese, runclosest,
-runthat, runfailed, locate, reset*, clear*, stop, pos, create). `export*`
-subcommands (writing a test structure back out) appear only with the IDE flag.
-Tuff: no. The parity area lists the framework; the value is the tests
-themselves.
+runthat, runfailed, verify, locate, reset*, clear*, stop, pos, create).
+`export*` subcommands (writing a test structure back out) appear only with the
+IDE flag. Tuff: yes (`crates/tuff-feature-builtin-vanilla-commands/src/gametest`):
+the runner, test environments, report writer and `/test` commands are
+implemented; `export*` is not. The parity area lists the framework; the value
+is the tests themselves.
 
 ### Gametest main
 A separate entry point, not the normal server main. It takes `--universe`,
@@ -326,19 +350,25 @@ The vanilla test instances are a ready-made behavioral spec (redstone, mob
 interactions, block behaviors) whose pass criteria could be reused as
 conformance scenarios against tuff, either by reading the test definitions or
 by replaying their setups. Launch with the server jar on the classpath and
-the gametest main class instead of the normal one.
+the gametest main class instead of the normal one. Tuff: `tuff gametest`
+(`src/gametest_cli.rs`) is the equivalent headless entry point, with the same
+options and a fresh flat creative world; it exits with the number of failed
+required tests.
 
 ### /debug start | stop | function
 Starts and stops the server tick profiler and writes a profile file; the
 `function` form traces a datapack function's executed commands to a file.
-Always available at admin level. Tuff: no; the function trace is useful for
-datapack parity but low priority.
+Always available at admin level. Tuff: yes; `/debug start|stop` tracks a
+tick-rate profiler and `/debug function` writes `debug-trace-*.txt` under the
+world parent's `debug` directory
+(`crates/tuff-feature-builtin-vanilla-commands/src/function.rs`).
 
 ### /jfr start | stop
 Starts a Java Flight Recorder capture and reports the file. Registered only if
 the JVM's recorder is available, and needs the owner level. Not useful for
 tuff directly (it profiles the vanilla JVM); useful when profiling vanilla for
-baseline numbers.
+baseline numbers. Tuff: registers `/jfr start|stop` for owners and answers with
+the no-flight-recorder failure messages (a native server has no JVM recorder).
 
 ## Launch arguments and hidden options
 
@@ -386,17 +416,20 @@ so they are parity tools: generate the same seed with a stage turned off on
 both servers and diff only that stage.
 
 - Generation stage toggles: `MC_DEBUG_DISABLE_SURFACE`, `..._CARVERS`,
-  `..._STRUCTURES`, `..._FEATURES`, `..._ORE_VEINS`, `..._BLENDING`,
-  `..._FLUID_GENERATION`, `..._AQUIFERS` (declared but unused in the server
-  code path searched), `..._BELOW_ZERO_RETROGENERATION` (datafixer).
+  `..._STRUCTURES`, `..._FEATURES`, `..._BLENDING`, `..._FLUID_GENERATION`,
+  `..._AQUIFERS`. 26.4 folded ore veins into the material rules, so the
+  separate `..._ORE_VEINS` flag is gone and `..._SURFACE` skips them too;
+  `..._AQUIFERS` is active in 26.4 (`NoiseChunk`), not just declared.
   Parity: high for worldgen. Each isolates one stage so a diff against tuff's
   output pins the broken stage. tuff has the matching switches as config keys
   (all off by default, applied on restart): `tuff.worldgen.debug.disableSurface`,
   `...disableCarvers`, `...disableStructures` (no structure starts, and
   locate finds nothing), `...disableFeatures` (no decoration, and locate
-  finds nothing), `...disableOreVeins`, `...disableBlending` (accepted but a
-  no-op: tuff never blends with old chunks) and `...disableFluidGeneration`
-  (aquifers and the sea fill become air).
+  finds nothing), `...disableOreVeins` (tuff's own switch for its
+  material-rule ore veins; 26.4 vanilla has no separate flag),
+  `...disableBlending` (accepted but a no-op: tuff never blends with old
+  chunks) and `...disableFluidGeneration` (aquifers and the sea fill become
+  air; tuff has no separate aquifers key).
 
   Running a matched pair: create two fresh worlds with the same seed and
   `level-type`. Start vanilla with the JVM flags before `-jar`, for example
@@ -410,9 +443,17 @@ both servers and diff only that stage.
 - `MC_DEBUG_ONLY_GENERATE_HALF_THE_WORLD` (with `MC_DEBUG_WORLD_RECREATE`):
   restricts generation to one half and moves the initial spawn; for speeding
   world recreation tests. Low.
-- `MC_DEBUG_AQUIFERS`, `MC_DEBUG_ORE_VEINS`, `MC_DEBUG_LARGE_DRIPSTONE`,
-  `MC_DEBUG_SCULK_CATALYST`: extra output or visualization hooks inside those
-  features. Medium for worldgen parity if you need the intermediate values.
+- `MC_DEBUG_LARGE_SPELEOTHEM` (renamed from `MC_DEBUG_LARGE_DRIPSTONE` in
+  26.4), `MC_DEBUG_SCULK_CATALYST`: extra output or visualization hooks inside
+  those features. Medium for worldgen parity if you need the intermediate
+  values. The old `MC_DEBUG_AQUIFERS` and `MC_DEBUG_ORE_VEINS` hooks are gone
+  in 26.4.
+- `MC_DEBUG_GENERATE_SQUARE_TERRAIN_WITHOUT_NOISE`: square terrain without
+  noise (`OverworldBiomeBuilder` / `BiomeSource`), a test aid; low value
+  unless isolating noise/climate.
+- `MC_DEBUG_FEATURE_COUNT`: counts placed features and is the client F3
+  feature-statistics dump key; useful for comparing feature placement counts
+  between vanilla and tuff.
 - `MC_DEBUG_ENABLE_FARLANDS`: restores the old noise precision edge so the
   Far Lands generate. Low.
 - `MC_DEBUG_DONT_SAVE_WORLD`: server never writes chunks or level data.
@@ -439,6 +480,7 @@ both servers and diff only that stage.
   vanilla's chunk ticket and send ordering and compare with tuff's. Pair with
   `MC_DEBUG_BLOCK_BREAK` (logs server ack of block breaking actions).
 - `MC_DEBUG_NAMED_RUNNABLES`, `MC_DEBUG_VERBOSE_COMMAND_ERRORS`,
+  `MC_DEBUG_COMMAND_STACK_TRACES` (include stack traces for command errors),
   `MC_DEBUG_SAVE_STRUCTURES_AS_SNBT`, `MC_DEBUG_STRUCTURE_EDIT_MODE`,
   `MC_DEBUG_VALIDATE_RESOURCE_PATH_CASE`, `MC_DEBUG_OPEN_INCOMPATIBLE_WORLDS`
   (open worlds from newer versions), `MC_DEBUG_ALLOW_LOW_SIM_DISTANCE`
@@ -447,47 +489,56 @@ both servers and diff only that stage.
   templates for comparing tuff's structure placement inputs.
 - `MC_DEBUG_CALCULATE_SOLID` (client): recomputes face-solid data, a
   consistency check for shape code.
+- `MC_DEBUG_DISABLE_RUNTIME_MONOMORPHIZATION`,
+  `MC_DEBUG_DUMP_RUNTIME_MONOMORPHIC_CLASSES`: JVM monomorphizer diagnostics;
+  no value for tuff (profile tuff with samply).
 
 Client-only presentation flags (UI narration, shuffle UI/model order, UI
 layering rectangles, cursor position, active text areas, subtitles debug,
 default skin override, panorama screenshot, social interaction and chat
-restrictions, telemetry, realms version check, GL log sync, onboarding screen,
-texture atlas dump, library load failure simulation): no value for tuff.
-`MC_DEBUG_DUMP_TEXTURE_ATLAS` and the F3+S dynamic texture dump are only for
-rendering work.
+restrictions, telemetry including `MC_DEBUG_FORCE_TELEMETRY` and
+`MC_DEBUG_DONT_SEND_TELEMETRY_TO_BACKEND`, realms version check, GL log sync,
+onboarding screen, texture atlas dump, library load failure simulation): no
+value for tuff. `MC_DEBUG_DUMP_TEXTURE_ATLAS` and the F3+S dynamic texture
+dump are only for rendering work.
 
 ## Recommended for tuff (ranked)
 
-1. Implement the debug subscription value and event packets (operator gate,
-   per-player subscription sets, encoders for block, chunk, entity and event
-   packets) and feed them first from structures, then neighbor updates, then
-   pathfinding and POIs. Highest leverage: a stock vanilla client with
-   `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_STRUCTURES=true` (and the others) shows
-   tuff's internal state with no new client code. Start with `structures` and
-   `neighbor_updates` since tuff already computes both.
+1. Debug subscriptions are implemented (all feeds except `raids`). The
+   remaining work is exporting raid state for the raid renderer, and richer
+   brain, bee and entity-block intersection details. A stock vanilla client
+   with `-DMC_DEBUG_ENABLED=true -DMC_DEBUG_STRUCTURES=true` (and the others)
+   now shows tuff's internal state with no new client code; use
+   [debug-overlays.md](debug-overlays.md) to compare side by side with vanilla.
 2. Use the existing client-side visualizers now (heightmap, light, collision,
    chunk borders, supporting blocks, hitboxes) when diffing chunk and light
    data against vanilla; free, needs no tuff change.
-3. Run the vanilla server with the worldgen stage flags
+3. Run the vanilla server with the 26.4 worldgen stage flags
    (`DISABLE_SURFACE`, `DISABLE_FEATURES`, `DISABLE_CARVERS`,
-   `DISABLE_STRUCTURES`, `DISABLE_ORE_VEINS`) and `MC_DEBUG_DONT_SAVE_WORLD`
-   to produce stage-isolated, repeatable reference output for worldgen
-   parity; mirror the stage switches in tuff behind a config for direct diffs.
+   `DISABLE_STRUCTURES`, `DISABLE_AQUIFERS`) and `MC_DEBUG_DONT_SAVE_WORLD`
+   to produce stage-isolated, repeatable reference output for worldgen parity;
+   tuff has matching `tuff.worldgen.debug.*` keys for direct diffs.
+   `DISABLE_SURFACE` also skips ore veins in 26.4; tuff's `disableOreVeins` has
+   no separate 26.4 vanilla counterpart.
 4. Use `MC_DEBUG_VERBOSE_SERVER_EVENTS` and `MC_DEBUG_BLOCK_BREAK` on vanilla
    to log chunk ticket, chunk send and block-break ack ordering, and compare
    with tuff's trace.
-5. Dev commands on the vanilla side with the dev command flag: `/raid`,
-   `/debugpath`, `/warden_spawn_tracker`, `/debugmobspawning` as deterministic
-   triggers when comparing behaviors against tuff.
-6. Gametest main: mine the built-in test instances as conformance scenarios
-   and, if worthwhile, port the pass conditions to tuff tests.
-7. `/debugconfig` on vanilla to watch the exact packet sequence for re-entering
-   configuration; implement the same transition in tuff (play to config) and
-   cover it with a protocol test.
+5. The developer commands exist on both sides now: on vanilla enable
+   `MC_DEBUG_DEV_COMMANDS`, on tuff set the matching
+   `tuff.features.<id>-command.enabled = true` flags. Use `/raid`,
+   `/debugpath`, `/warden_spawn_tracker` and `/debugmobspawning` as
+   deterministic triggers when comparing behaviors.
+6. Gametest main: `tuff gametest` implements the same entry point; mine the
+   built-in vanilla test instances as conformance scenarios and run them on
+   both.
+7. `/debugconfig`: tuff implements `config` and `unconfig`; 26.4 added the
+   `dialog` subcommand. Compare vanilla's packet sequence for re-entering
+   configuration and add `dialog` if needed.
 8. `--forceUpgrade` on tuff-written worlds as a vanilla acceptance check of
    region and chunk output.
 9. Chase side-by-side as already documented.
 
 Not worth tuff time: demo mode, fake latency (integrated server only), the
-presentation flags, `/spawn_armor_trims`, `/jfr`, Tracy and JFR launch args
-(these profile vanilla, not tuff; profile tuff with samply).
+presentation flags, `/spawn_armor_trims`, Tracy and JFR launch args (these
+profile vanilla, not tuff; profile tuff with samply). `/jfr` is stubbed with
+vanilla's no-recorder failure responses.

@@ -47,7 +47,7 @@ A handy set for tuff today:
 ### Official launcher
 
 1. Open the Minecraft Launcher, choose Installations.
-2. Hover the installation for 26.3 (or create one), click the three dots,
+2. Hover the installation for 26.4 (or create one), click the three dots,
    Edit.
 3. Click More options.
 4. In JVM arguments, append the flags separated by spaces after the existing
@@ -78,14 +78,16 @@ hook to `build_command` first.
 Region code answers every subscription (`crates/tuff-core/src/world/debug_feeds.rs`,
 `crates/tuff-core/src/world/region/debug.rs`) except `raids` (raid state is
 region-local, nothing world-wide to read); enabling that flag is harmless but
-draws nothing. `redstone_wire_orientations` only has data in a world with the
-`redstone_experiments` feature pack, where each wire the experimental
-evaluator changes reports the orientation it used.
+draws nothing. The `/raid` developer command itself is available behind
+`tuff.features.raid-command.enabled = true`. `redstone_wire_orientations` only
+has data in a world with the `redstone_experiments` feature pack, where each
+wire the experimental evaluator changes reports the orientation it used.
 
 Known differences from vanilla: goal names are tuff's goal type names; brains
-are sent for villagers only, with a few memories and no behaviors; bees report
-no travel ticks or blacklisted hives; entity-block intersections use the
-current box, not the swept movement.
+are sent for the mobs that have a brain in vanilla, but with tuff-derived
+memories and running goals rather than vanilla's full dump; bees report no
+travel ticks or blacklisted hives; entity-block intersections use the current
+box, not the swept movement.
 
 These draw only from data the client already has, so they work against tuff
 with no server support and without any -D flag: chunk borders (F3+G),
@@ -110,11 +112,12 @@ check of the chunk, light and heightmap data tuff sends.
    server also set `white-list=false` in `server.properties` or whitelist
    yourself.
 2. On the server console: `op <yourname>`.
-3. Launch the vanilla 26.3 client with a username to match, using the flags
+3. Launch the vanilla 26.4 client with a username to match, using the flags
    above, and join `localhost`.
 4. Press F3+2: the tick-time chart appears. Walk near a village or bed/job
    block for POI and village-section markers; place and break redstone
    components for neighbor update boxes; make a vibration (walk by a sculk
    sensor) for game events. F3+G shows chunk borders with no flags.
 5. If nothing draws, check in order: master flag set, per-renderer flag
-   spelled exactly, you are op, and the overlay is one of the four fed ones.
+   spelled exactly, you are op, and the overlay is one of the subscribed feeds
+   in the table (all except raids).

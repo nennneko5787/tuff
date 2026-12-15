@@ -6,7 +6,7 @@
   tuff
 </h1>
 
-A Minecraft Java Edition server written in Rust, for game version 26.3.
+A Minecraft Java Edition server written in Rust, for game version 26.4.
 The vanilla game runs as a set of plugins on an inert core, and external
 plugins are sandboxed WebAssembly modules.
 
@@ -30,7 +30,7 @@ accept the [Minecraft EULA](https://www.minecraft.net/eula) first (pass
 
 Run `./tuff` from `tuff-server/`, add players with `whitelist add <name>`
 on the console or set `white-list=false` in `server.properties`, then
-join `localhost:25565` with a 26.3 client. For offline-mode accounts,
+join `localhost:25565` with a 26.4 client. For offline-mode accounts,
 start it with `--offline` and set `server-ip=127.0.0.1`.
 
 To build and run from the checkout instead:
