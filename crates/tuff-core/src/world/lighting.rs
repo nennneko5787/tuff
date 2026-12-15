@@ -8,8 +8,6 @@
 //! blocks, and a halo chunk is 16 wide, so nothing beyond the halo can reach
 //! the region.
 
-use std::collections::{HashMap, HashSet};
-
 use tuff_vanilla_data::BlockState;
 
 use tuff_world_model::chunk::{Chunk, ChunkShape};
@@ -17,7 +15,7 @@ use tuff_world_model::light::{
     ChunkLight, ChunkSource, LevelLight, LightChunk, Pos, SkyLightSources,
     has_different_light_properties,
 };
-use tuff_world_model::pos::ChunkPos;
+use tuff_world_model::pos::{ChunkMap, ChunkPos, ChunkSet};
 
 pub enum LightOp {
     /// A chunk became available (or was replaced). `owned` chunks belong to
@@ -55,7 +53,7 @@ struct Column {
     owned: bool,
 }
 
-struct Chunks(HashMap<ChunkPos, Column>);
+struct Chunks(ChunkMap<Column>);
 
 impl ChunkSource for Chunks {
     fn chunk(&self, pos: ChunkPos) -> Option<LightChunk<'_>> {
@@ -75,7 +73,7 @@ impl Lighting {
     pub fn new(shape: ChunkShape, has_sky_light: bool) -> Self {
         Self {
             engine: LevelLight::new(shape, has_sky_light),
-            chunks: Chunks(HashMap::new()),
+            chunks: Chunks(ChunkMap::default()),
         }
     }
 
@@ -135,7 +133,7 @@ impl Lighting {
             }
         }
 
-        let new: HashSet<ChunkPos> = added.iter().copied().collect();
+        let new: ChunkSet = added.iter().copied().collect();
         for &pos in &added {
             self.engine.propagate_light_sources(&self.chunks, pos);
         }
@@ -156,7 +154,7 @@ impl Lighting {
         self.engine.run_light_updates(&self.chunks);
 
         let shape = self.shape();
-        let mut masks: HashMap<ChunkPos, (u64, u64)> = self
+        let mut masks: ChunkMap<(u64, u64)> = self
             .engine
             .take_changed_sections()
             .into_iter()

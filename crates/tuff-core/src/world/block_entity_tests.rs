@@ -236,7 +236,7 @@ fn unmodeled_kinds_and_out_of_range_slots_are_left_alone() {
         .with("z", 0);
     let (typed, raw) = split([sign.clone(), Compound::new().with("id", "minecraft:bell")]);
     assert!(typed.is_empty());
-    assert_eq!(raw, HashMap::from([(BlockPos::default(), sign)]));
+    assert_eq!(raw, [(BlockPos::default(), sign)].into_iter().collect());
     let hopper = Compound::new()
         .with("id", "minecraft:hopper")
         .with("x", 1)

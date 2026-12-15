@@ -142,7 +142,11 @@ impl RegionActor {
             return;
         }
         self.offer_ground_pickups();
-        for (id, tracked) in &mut self.ents.entities {
+        let items: Vec<i32> = self.ents.entities.ids_of(EntityType::Item).collect();
+        for id in items {
+            let Some(tracked) = self.ents.entities.get_mut(&id) else {
+                continue;
+            };
             let Some(item) = tracked.entity.downcast_mut::<ItemEntity>() else {
                 continue;
             };
@@ -168,7 +172,7 @@ impl RegionActor {
                     offer,
                 });
                 collector.handle.send(PlayerEvent::OfferItem {
-                    item: *id,
+                    item: id,
                     offer,
                     stack: tuff_item::item::ItemSnapshot::of(&item.stack),
                     region: self.handle.clone(),

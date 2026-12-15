@@ -1,4 +1,5 @@
 use super::*;
+use tuff_world_model::pos::FastMap;
 
 /// Arrows stuck in a living entity, which work loose one at a time, the
 /// faster the more there are.
@@ -194,7 +195,7 @@ pub(super) const GRID_REACH: f64 = 1.5;
 /// always-scanned list.
 #[derive(Debug, Default)]
 pub struct EntityGrid {
-    pub(super) cells: HashMap<(i32, i32), Vec<u32>>,
+    pub(super) cells: FastMap<(i32, i32), Vec<u32>>,
     pub(super) wide: Vec<u32>,
     pub(super) placed: Vec<Option<(i32, i32)>>,
 }
@@ -259,17 +260,35 @@ impl EntityGrid {
         let cell = |v: f64| (v / GRID_CELL).floor() as i32;
         let (x0, x1) = (cell(bounds[0] - GRID_REACH), cell(bounds[3] + GRID_REACH));
         let (z0, z1) = (cell(bounds[2] - GRID_REACH), cell(bounds[5] + GRID_REACH));
-        let mut out = self.wide.clone();
+        let mut single: Option<&[u32]> = if self.wide.is_empty() {
+            None
+        } else {
+            Some(&self.wide)
+        };
+        let mut many = false;
+        let mut out = Vec::new();
         for x in x0..=x1 {
             for z in z0..=z1 {
-                if let Some(list) = self.cells.get(&(x, z)) {
+                let Some(list) = self.cells.get(&(x, z)) else {
+                    continue;
+                };
+                if many {
                     out.extend_from_slice(list);
+                } else if let Some(previous) = single.take() {
+                    out.reserve(previous.len() + list.len());
+                    out.extend_from_slice(previous);
+                    out.extend_from_slice(list);
+                    many = true;
+                } else {
+                    single = Some(list);
                 }
             }
         }
-        // Each list is ascending and they are disjoint, so the stable
-        // sort only merges runs.
-        out.sort();
+        if !many {
+            return single.map_or_else(Vec::new, <[u32]>::to_vec);
+        }
+        // Each list is ascending; the sort merges the handful of runs.
+        out.sort_unstable();
         out
     }
 }
@@ -299,14 +318,40 @@ impl<'a> TickContext<'a> {
         let cell = |v: f64| (v / GRID_CELL).floor() as i32;
         let (x0, x1) = (cell(bounds[0] - GRID_REACH), cell(bounds[3] + GRID_REACH));
         let (z0, z1) = (cell(bounds[2] - GRID_REACH), cell(bounds[5] + GRID_REACH));
-        let mut lists: Vec<&[u32]> = vec![&grid.wide];
+        // Most queries touch a handful of cells; keep their list pointers
+        // on the stack and only spill to the heap for unusually huge bounds.
+        let mut inline: [&[u32]; 25] = [&[]; 25];
+        let mut inline_len = 0usize;
+        let mut overflow: Vec<&[u32]> = Vec::new();
+        fn add_list<'a>(
+            inline: &mut [&'a [u32]; 25],
+            inline_len: &mut usize,
+            overflow: &mut Vec<&'a [u32]>,
+            list: &'a [u32],
+        ) {
+            if overflow.is_empty() && *inline_len < inline.len() {
+                inline[*inline_len] = list;
+                *inline_len += 1;
+            } else {
+                if overflow.is_empty() {
+                    overflow.extend_from_slice(&inline[..*inline_len]);
+                }
+                overflow.push(list);
+            }
+        }
+        add_list(&mut inline, &mut inline_len, &mut overflow, &grid.wide);
         for x in x0..=x1 {
             for z in z0..=z1 {
                 if let Some(list) = grid.cells.get(&(x, z)) {
-                    lists.push(list);
+                    add_list(&mut inline, &mut inline_len, &mut overflow, list);
                 }
             }
         }
+        let lists: &[&[u32]] = if overflow.is_empty() {
+            &inline[..inline_len]
+        } else {
+            &overflow
+        };
         let len: usize = lists.iter().map(|l| l.len()).sum();
         if len == 0 {
             return Vec::new();

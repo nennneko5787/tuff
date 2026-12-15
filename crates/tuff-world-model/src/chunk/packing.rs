@@ -30,6 +30,60 @@ pub(super) fn write_packed(out: &mut PacketWriter, bits: u32, values: impl Itera
     }
 }
 
+/// The three packed chunk heightmaps, world surface, motion blocking and
+/// motion blocking without leaves.
+pub(super) fn heightmaps(chunk: &Chunk) -> [Vec<u64>; 3] {
+    let leaves = tuff_vanilla_data::growth::block_tag("minecraft:leaves");
+    let min_y = chunk.shape.min_y;
+    let bits = chunk.shape.heightmap_bits();
+    // One top-down pass per column finds all three: the surface only needs
+    // the first non-air block, the two motion blocking maps the first
+    // blocking block (and the first one not leaves for the no-leaves
+    // variant).
+    let mut surface_heights = [0u64; 256];
+    let mut motion_heights = [0u64; 256];
+    let mut no_leaves_heights = [0u64; 256];
+    for column in 0..256 {
+        let x = (column & 15) as i32;
+        let z = (column >> 4) as i32;
+        let mut surface = None;
+        let mut motion = None;
+        let mut no_leaves = None;
+        'sections: for (index, section) in chunk.sections.iter().enumerate().rev() {
+            if section.is_empty() {
+                continue;
+            }
+            let base = chunk.shape.section_base(index);
+            for local_y in (0..16).rev() {
+                let i = ((local_y as usize) << 8) | (((z & 15) as usize) << 4) | (x & 15) as usize;
+                let state = section.get(i);
+                if surface.is_none() && !is_air(state) {
+                    surface = Some(base + local_y);
+                }
+                let blocks = blocks_motion(state) || is_fluid(state);
+                if motion.is_none() && blocks {
+                    motion = Some(base + local_y);
+                }
+                if no_leaves.is_none() && blocks && !leaves.contains(&state.block()) {
+                    no_leaves = Some(base + local_y);
+                }
+                if surface.is_some() && motion.is_some() && no_leaves.is_some() {
+                    break 'sections;
+                }
+            }
+        }
+        let height = |y: Option<i32>| y.map_or(0, |y| (y - min_y + 1) as u64);
+        surface_heights[column] = height(surface);
+        motion_heights[column] = height(motion);
+        no_leaves_heights[column] = height(no_leaves);
+    }
+    [
+        pack(bits, surface_heights.into_iter()),
+        pack(bits, motion_heights.into_iter()),
+        pack(bits, no_leaves_heights.into_iter()),
+    ]
+}
+
 /// Packs values into longs without splitting any value across two longs.
 pub fn pack(bits: u32, values: impl Iterator<Item = u64>) -> Vec<u64> {
     let per_long = (64 / bits) as usize;

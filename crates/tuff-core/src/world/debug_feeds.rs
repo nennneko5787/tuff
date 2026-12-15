@@ -43,6 +43,11 @@ impl DebugSubscribers {
         self.any & bit(feed) != 0
     }
 
+    /// Whether anyone is subscribed to any feed.
+    pub fn is_empty(&self) -> bool {
+        self.any == 0
+    }
+
     /// Whether anyone is subscribed to any feed in `mask`.
     pub fn any_of(&self, mask: u32) -> bool {
         self.any & mask != 0

@@ -231,7 +231,7 @@ async fn a_walking_mob_reaches_viewers_as_relative_moves() {
     region
         .request(player_update(&viewer, player, Some(Item::Wheat)))
         .await;
-    let subscribed: HashSet<ChunkPos> = [chunk].into();
+    let subscribed: tuff_world_model::pos::ChunkSet = [chunk].into_iter().collect();
     let area = tracking::ViewArea {
         center: chunk,
         view_distance: 4,

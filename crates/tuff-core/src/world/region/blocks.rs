@@ -31,7 +31,7 @@ use tuff_item::text::TextComponent;
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::is_air;
-use tuff_world_model::pos::{ChunkPos, RegionPos};
+use tuff_world_model::pos::{ChunkPos, FastMap, RegionPos};
 
 /// The share of a block a stop-mining packet must have mined.
 const MIN_FINISHED_PROGRESS: f32 = 0.7;
@@ -867,7 +867,7 @@ impl RegionActor {
                 player,
                 drops,
             };
-            self.send_block_updates(HashMap::from([(chunk.region(), vec![update])]));
+            self.send_block_updates([(chunk.region(), vec![update])].into_iter().collect());
         }
     }
 
@@ -926,7 +926,7 @@ impl RegionActor {
         }
     }
 
-    pub(super) fn send_block_updates(&mut self, updates: HashMap<RegionPos, Vec<BlockUpdate>>) {
+    pub(super) fn send_block_updates(&mut self, updates: FastMap<RegionPos, Vec<BlockUpdate>>) {
         if updates.is_empty() {
             return;
         }
@@ -1065,7 +1065,7 @@ impl RegionActor {
                 state,
                 cause: self.sim.cause,
             };
-            self.send_block_updates(HashMap::from([(chunk.region(), vec![update])]));
+            self.send_block_updates([(chunk.region(), vec![update])].into_iter().collect());
         } else if self.owns(pos) {
             self.set_block_flags(
                 pos,

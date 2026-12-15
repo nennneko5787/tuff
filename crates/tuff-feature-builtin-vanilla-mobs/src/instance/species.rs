@@ -442,6 +442,11 @@ pub trait Species: Sized + Send + Debug + 'static {
         Vec::new()
     }
 
+    /// Whether [`Self::poi_claims`] can ever be non-empty.
+    fn may_claim_pois(&self) -> bool {
+        false
+    }
+
     /// The bed it is sleeping in, if any (the head position it was told to
     /// sleep at).
     fn sleeping_in(&self, _core: &MobCore) -> Option<BlockPos> {

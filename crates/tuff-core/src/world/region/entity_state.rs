@@ -1,5 +1,6 @@
 use super::*;
 use tuff_vanilla_data::registry::EntityType;
+use tuff_world_model::pos::{FastMap, FastSet};
 
 /// Region entities and what is tracked about them.
 #[derive(Default)]
@@ -11,25 +12,25 @@ pub(super) struct EntityState {
     pub(super) lifts: Option<Vec<([f64; 6], f64)>>,
     /// Player rider to vehicle, built once per entity tick and dropped on any
     /// mount or entity insert that could add a rider.
-    pub(super) rider_vehicles: Option<HashMap<PlayerId, i32>>,
+    pub(super) rider_vehicles: Option<FastMap<PlayerId, i32>>,
     /// When each player last collected an orb, for the pickup delay.
-    pub(super) orb_pickups: HashMap<PlayerId, u64>,
+    pub(super) orb_pickups: FastMap<PlayerId, u64>,
     /// The players this region's entities see, as of a tick: those
     /// present, and those the player index lists near this region.
     pub(super) seen: Option<(u64, Arc<[entities::Seen]>)>,
     /// The crack stage last shown to others for each player mining here.
-    pub(super) crack_stages: HashMap<PlayerId, (BlockPos, i32)>,
+    pub(super) crack_stages: FastMap<PlayerId, (BlockPos, i32)>,
     /// Entities made of separately hit parts (the dragon), by id.
-    pub(super) part_owners: HashSet<i32>,
+    pub(super) part_owners: FastSet<i32>,
     /// Entities that asked to get on (`Some(vehicle)`) or off (`None`)
     /// something during their tick, handled once they are back in the map.
     /// Mergeable items by block column, built on the first merge lookup of a tick.
-    pub(super) item_grid: Option<HashMap<(i32, i32), Vec<i32>>>,
+    pub(super) item_grid: Option<FastMap<(i32, i32), Vec<i32>>>,
     pub(super) mount_requests: Vec<(i32, Option<i32>)>,
     /// Mount links found broken last tick (`true` = a rider's vehicle link),
     /// pruned only when still broken, as a vehicle and its riders cross a
     /// border as separate messages that may land in different ticks.
-    pub(super) broken_links: HashSet<(i32, bool)>,
+    pub(super) broken_links: FastSet<(i32, bool)>,
     /// Stacks taken by the entity ticking now, handed over once it is back.
     pub(super) taken_stacks: Vec<(i32, tuff_item::item::ItemStack)>,
     /// Blocks taken up for, or handed back to, the entity ticking now.
@@ -37,11 +38,11 @@ pub(super) struct EntityState {
     /// Boss bars currently shown, by the entity id publishing one: who has
     /// been sent it and the progress they were last sent (see
     /// `entities::update_boss_bar`).
-    pub(super) boss_bars: HashMap<i32, boss_bar::Shown>,
+    pub(super) boss_bars: FastMap<i32, boss_bar::Shown>,
     pub(super) exploring: Vec<exploring::Exploring>,
-    pub(super) presence: HashMap<PlayerId, Presence>,
+    pub(super) presence: FastMap<PlayerId, Presence>,
     /// Outstanding shoulder offers, by the entity offered.
-    pub(super) shoulder_offers: HashMap<i32, crate::world::entity::Reservation>,
+    pub(super) shoulder_offers: FastMap<i32, crate::world::entity::Reservation>,
     /// UUIDs of entities destroyed since the last flush, whose scores and team go.
     pub(super) destroyed: Vec<u128>,
     /// Features' per-region state.
@@ -139,14 +140,21 @@ impl EntityState {
 
 /// The region's entities by id, with the ids of each kind kept sorted so
 /// rare kinds (game event listeners) are found without a full scan.
+///
+/// Removing an entity only remembers it as detached and leaves it in the
+/// kind index until the next operation that isn't its reinsertion. The
+/// entity tick takes every entity out and puts it straight back several
+/// times a tick; this keeps those round trips from repeatedly touching the
+/// sorted kind sets.
 #[derive(Default)]
 pub(super) struct EntityMap {
-    map: HashMap<i32, TrackedEntity>,
-    by_kind: HashMap<EntityType, std::collections::BTreeSet<i32>>,
+    map: FastMap<i32, TrackedEntity>,
+    by_kind: FastMap<EntityType, std::collections::BTreeSet<i32>>,
+    pending_remove: Option<(i32, EntityType)>,
 }
 
 impl std::ops::Deref for EntityMap {
-    type Target = HashMap<i32, TrackedEntity>;
+    type Target = FastMap<i32, TrackedEntity>;
 
     fn deref(&self) -> &Self::Target {
         &self.map
@@ -163,25 +171,73 @@ impl EntityMap {
         }
     }
 
+    fn flush_pending(&mut self) {
+        if let Some((id, kind)) = self.pending_remove.take() {
+            self.unindex(id, kind);
+        }
+    }
+
     pub(super) fn insert(&mut self, id: i32, tracked: TrackedEntity) -> Option<TrackedEntity> {
-        self.by_kind
-            .entry(tracked.entity.base().kind)
-            .or_default()
-            .insert(id);
+        let kind = tracked.entity.base().kind;
+        if let Some((pending_id, pending_kind)) = self.pending_remove {
+            if pending_id == id && pending_kind == kind {
+                self.pending_remove = None;
+                let old = self.map.insert(id, tracked);
+                debug_assert!(old.is_none(), "a detached entity was inserted twice");
+                return old;
+            }
+            self.flush_pending();
+        }
         let old = self.map.insert(id, tracked);
-        if let Some(old) = &old {
-            let (old_kind, new_kind) = (old.entity.base().kind, self.map[&id].entity.base().kind);
-            if old_kind != new_kind {
-                self.unindex(id, old_kind);
+        match old {
+            None => {
+                self.by_kind.entry(kind).or_default().insert(id);
+                None
+            }
+            Some(old) => {
+                let old_kind = old.entity.base().kind;
+                if old_kind != kind {
+                    self.unindex(id, old_kind);
+                    self.by_kind.entry(kind).or_default().insert(id);
+                }
+                Some(old)
             }
         }
-        old
     }
 
     pub(super) fn remove(&mut self, id: &i32) -> Option<TrackedEntity> {
-        let old = self.map.remove(id)?;
-        self.unindex(*id, old.entity.base().kind);
+        let Some(old) = self.map.remove(id) else {
+            if self
+                .pending_remove
+                .is_some_and(|(pending, _)| pending == *id)
+            {
+                self.flush_pending();
+            }
+            return None;
+        };
+        let kind = old.entity.base().kind;
+        self.flush_pending();
+        self.pending_remove = Some((*id, kind));
         Some(old)
+    }
+
+    /// Takes an entity out of the map without touching the kind index.
+    /// Only for a caller that puts the same entity straight back before
+    /// doing anything else that looks at the map or its kinds.
+    pub(super) fn detach(&mut self, id: &i32) -> Option<TrackedEntity> {
+        // A permanently removed entity may still be waiting in the kind
+        // index from an earlier tick.
+        self.flush_pending();
+        self.map.remove(id)
+    }
+
+    /// Puts an entity taken by [`Self::detach`] back.
+    pub(super) fn reattach(&mut self, id: i32, tracked: TrackedEntity) {
+        let kind = tracked.entity.base().kind;
+        debug_assert!(self.pending_remove.is_none());
+        debug_assert!(self.by_kind.get(&kind).is_some_and(|ids| ids.contains(&id)));
+        let old = self.map.insert(id, tracked);
+        debug_assert!(old.is_none());
     }
 
     pub(super) fn get_or_insert(&mut self, id: i32, tracked: TrackedEntity) -> &mut TrackedEntity {
@@ -192,6 +248,7 @@ impl EntityMap {
     }
 
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&i32, &mut TrackedEntity) -> bool) {
+        self.flush_pending();
         let by_kind = &mut self.by_kind;
         self.map.retain(|id, tracked| {
             let kept = keep(id, tracked);
@@ -221,7 +278,62 @@ impl EntityMap {
 
     /// The ids of entities of `kind`, ascending.
     pub(super) fn ids_of(&self, kind: EntityType) -> impl Iterator<Item = i32> + '_ {
-        self.by_kind.get(&kind).into_iter().flatten().copied()
+        let pending = self.pending_remove;
+        self.by_kind
+            .get(&kind)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |id| pending.is_none_or(|(pending, _)| pending != *id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::inert_entity::Inert;
+    use tuff_nbt::Tag;
+
+    fn cow(id: i32) -> TrackedEntity {
+        let nbt = Compound::new().with("Pos", Tag::List([0.0f64; 3].map(Tag::Double).to_vec()));
+        let inert = Inert::load(EntityType::Cow, id, &nbt).unwrap();
+        TrackedEntity::new(Box::new(inert), 0)
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn entity_map_keeps_its_kind_index_through_detach_round_trips() {
+        let mut map = EntityMap::default();
+        map.insert(1, cow(1));
+        map.insert(2, cow(2));
+        let ids = |map: &EntityMap| map.ids_of(EntityType::Cow).collect::<Vec<_>>();
+        assert_eq!(ids(&map), [1, 2]);
+
+        // A single remove/reinsert keeps the id indexed, while a detached
+        // id is hidden from kind queries and missing from the map.
+        let one = map.remove(&1).unwrap();
+        assert!(!map.contains_key(&1));
+        assert_eq!(ids(&map), [2]);
+        map.insert(1, one);
+        assert_eq!(ids(&map), [1, 2]);
+
+        // Removing another entity between a remove and its reinsert must
+        // still index both facts correctly.
+        let one = map.remove(&1).unwrap();
+        let two = map.remove(&2).unwrap();
+        assert!(ids(&map).is_empty());
+        map.insert(2, two);
+        map.insert(1, one);
+        assert_eq!(ids(&map), [1, 2]);
+
+        // Bulk tick detachment leaves the index alone and reattaches it.
+        let one = map.detach(&1).unwrap();
+        let two = map.detach(&2).unwrap();
+        assert!(!map.contains_key(&1) && !map.contains_key(&2));
+        map.reattach(2, two);
+        map.reattach(1, one);
+        assert_eq!(ids(&map), [1, 2]);
+        assert!(map.contains_key(&1));
     }
 }
 

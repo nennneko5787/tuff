@@ -5,8 +5,6 @@
 //! are loaded here or in the halo, standing in for the game's ticking
 //! chunks, and only once the chunk is lit.
 
-use std::collections::HashMap;
-
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::{Block, BlockState};
@@ -455,7 +453,7 @@ impl GrowthLevel for RegionActor {
         } else {
             let update = BlockUpdate::PrimeTnt { pos };
             let region = ChunkPos::of_block(pos).region();
-            self.send_block_updates(HashMap::from([(region, vec![update])]));
+            self.send_block_updates([(region, vec![update])].into_iter().collect());
         }
     }
 

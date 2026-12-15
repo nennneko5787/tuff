@@ -129,10 +129,11 @@ impl RegionActor {
         if queued {
             self.queue_remote(dest, update);
         } else {
-            self.send_block_updates(HashMap::from([(
-                ChunkPos::of_block(dest).region(),
-                vec![update],
-            )]));
+            self.send_block_updates(
+                [(ChunkPos::of_block(dest).region(), vec![update])]
+                    .into_iter()
+                    .collect(),
+            );
         }
     }
 

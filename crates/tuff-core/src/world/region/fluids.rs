@@ -7,8 +7,6 @@
 //! chunks. Spreads into a neighbouring region travel as
 //! [`BlockUpdate::Fluid`] and are checked again where they land.
 
-use std::collections::{HashMap, HashSet};
-
 use rand::Rng;
 use tuff_vanilla_data::BlockState;
 use tuff_vanilla_data::block::Facing;
@@ -23,7 +21,7 @@ use crate::world::ticks::{self, ChunkTicks, Scheduled};
 use tuff_nbt::{Compound, Tag};
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::ChunkShape;
-use tuff_world_model::pos::RegionPos;
+use tuff_world_model::pos::{FastMap, RegionPos};
 
 const POST_PROCESSING: &str = "PostProcessing";
 
@@ -81,7 +79,7 @@ impl RegionActor {
     /// simulated, or `None` while the simulation distance reaches the view
     /// distance (everything simulates). Past what one region's player index
     /// answers, the neighbouring regions' are read too.
-    fn simulation_sources(&self) -> Option<Vec<[f64; 3]>> {
+    pub(super) fn simulation_sources(&self) -> Option<Vec<[f64; 3]>> {
         if self.shared.live.simulation_distance() >= self.shared.live.view_distance() {
             return None;
         }
@@ -110,23 +108,12 @@ impl RegionActor {
         Some(sources)
     }
 
-    fn near_any(sources: &[[f64; 3]], sim: i32, chunk: ChunkPos) -> bool {
+    pub(super) fn near_any(sources: &[[f64; 3]], sim: i32, chunk: ChunkPos) -> bool {
         sources.iter().any(|position| {
             let x = (position[0] / 16.0).floor() as i32;
             let z = (position[2] / 16.0).floor() as i32;
             (x - chunk.x).abs() <= sim && (z - chunk.z).abs() <= sim
         })
-    }
-
-    /// Whether a player is within the simulation distance of `chunk`;
-    /// always true while that reaches the view distance.
-    pub(super) fn simulates(&self, chunk: ChunkPos) -> bool {
-        match self.simulation_sources() {
-            None => true,
-            Some(sources) => {
-                Self::near_any(&sources, self.shared.live.simulation_distance(), chunk)
-            }
-        }
     }
 
     /// Chunks with work in `pending` that may run it now, in a fixed order.
@@ -160,11 +147,16 @@ impl RegionActor {
         limit_key: &str,
     ) -> Vec<Scheduled<T>> {
         let limit = ticks::limit_from(&self.shared.config, limit_key);
-        let ready: HashSet<&ChunkPos> = ready.iter().collect();
         let mut columns: Vec<(&ChunkPos, &mut super::Column)> = self
             .columns
             .iter_mut()
-            .filter(|(pos, _)| ready.contains(pos))
+            // `ready` comes from `ready_chunks`, which walks the cached,
+            // coordinate-sorted neighbourhood list.
+            .filter(|(pos, _)| {
+                ready
+                    .binary_search_by_key(&(pos.x, pos.z), |p| (p.x, p.z))
+                    .is_ok()
+            })
             .collect();
         columns.sort_by_key(|(pos, _)| (pos.x, pos.z));
         let mut chunks: Vec<&mut ChunkTicks<T>> = columns
@@ -209,8 +201,8 @@ impl RegionActor {
             &ready,
             ticks::MAX_FLUID_PER_TICK_KEY,
         );
+        let fluids = self.shared.fluid_behaviors.clone();
         for tick in due {
-            let fluids = self.shared.fluid_behaviors.clone();
             let cause = fluid_cause(tick.kind);
             self.with_cause(cause, |region| fluids.tick(region, tick.pos, tick.kind));
         }
@@ -223,6 +215,10 @@ impl RegionActor {
     pub(super) fn run_post_processing(&mut self) {
         let _span = tuff_timings::span!("region.post_processing");
         let ready = self.ready_chunks(|column| column.lit && !column.post_processing.is_empty());
+        if ready.is_empty() {
+            return;
+        }
+        let fluids = self.shared.fluid_behaviors.clone();
         for chunk in ready {
             let Some(column) = self.columns.get_mut(&chunk) else {
                 continue;
@@ -230,17 +226,12 @@ impl RegionActor {
             let positions = std::mem::take(&mut column.post_processing);
             column.blocks_dirty = true;
             for pos in positions {
-                self.post_process(pos);
+                if let Some(shaped) = fluids.post_process(self, pos) {
+                    self.set_block(pos, shaped);
+                }
             }
         }
         self.flush_fluid_outbox();
-    }
-
-    fn post_process(&mut self, pos: BlockPos) {
-        let fluids = self.shared.fluid_behaviors.clone();
-        if let Some(shaped) = fluids.post_process(self, pos) {
-            self.set_block(pos, shaped);
-        }
     }
 
     fn flush_fluid_outbox(&mut self) {
@@ -454,7 +445,7 @@ pub(super) fn store_post_processing(
 
 /// Where the fluid spreads queued for neighbouring regions wait until the
 /// batch that produced them ends.
-pub(super) type Outbox = HashMap<RegionPos, Vec<BlockUpdate>>;
+pub(super) type Outbox = FastMap<RegionPos, Vec<BlockUpdate>>;
 
 /// Water or lava flowing, as the block it flows from.
 pub(super) fn fluid_cause(fluid: Fluid) -> BlockCause {

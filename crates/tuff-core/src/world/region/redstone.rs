@@ -34,7 +34,7 @@ use crate::world::{PLAYER_HALF_WIDTH, PLAYER_HEIGHT};
 use tuff_item::item::ItemStack;
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::is_air;
-use tuff_world_model::pos::RegionPos;
+use tuff_world_model::pos::{FastMap, FastSet, RegionPos};
 
 mod reader;
 mod shapes;
@@ -170,7 +170,7 @@ pub(super) struct Updater {
     added: Vec<Update>,
     count: usize,
     /// Updates for other regions, sent when the cascade ends.
-    remote: HashMap<RegionPos, Vec<BlockUpdate>>,
+    remote: FastMap<RegionPos, Vec<BlockUpdate>>,
 }
 
 /// Region state the redstone rules keep.
@@ -180,39 +180,39 @@ pub(super) struct RedstoneState {
     /// Redstone torch toggles counting toward burnout.
     torch_toggles: Vec<(BlockPos, u64)>,
     /// Block ticks due in the batch now running that have not run yet.
-    pub(super) ticks_this_tick: std::collections::HashSet<(BlockPos, Block)>,
+    pub(super) ticks_this_tick: FastSet<(BlockPos, Block)>,
     /// Containers whose contents may have changed since comparators were
     /// last told.
-    pub(super) container_changes: std::collections::HashSet<BlockPos>,
+    pub(super) container_changes: FastSet<BlockPos>,
     /// Snapshots of double chest halves owned by neighbouring regions
     /// (`None`: no container there).
     pub(super) far_halves: super::halves::Snapshots,
     /// Own chest halves whose snapshot a neighbour holds.
-    pub(super) half_sent: std::collections::HashSet<BlockPos>,
+    pub(super) half_sent: FastSet<BlockPos>,
     /// Item frames comparators may read: block, facing and signal by
     /// entity id, as of the last check.
-    pub(super) frames: HashMap<i32, (BlockPos, Facing, u8)>,
+    pub(super) frames: FastMap<i32, (BlockPos, Facing, u8)>,
     /// Blocks holding an item frame whose reading changed.
-    pub(super) frame_changes: std::collections::HashSet<BlockPos>,
+    pub(super) frame_changes: FastSet<BlockPos>,
     /// Block events waiting for the block event phase, in queue order.
     pub(super) block_events: std::collections::VecDeque<super::pistons::BlockEventData>,
     /// Blocks pistons are moving, by moving piston position, each with the
     /// block it owns until it lands.
-    pub(super) moving: HashMap<BlockPos, Moving>,
+    pub(super) moving: FastMap<BlockPos, Moving>,
     /// Places blocks were broken or lifted from, until written over.
-    pub(super) vacated: std::collections::HashSet<BlockPos>,
+    pub(super) vacated: FastSet<BlockPos>,
     /// Moving blocks whose lifted block another region still hands over,
     /// with the tick each started.
-    pub(super) awaiting_lift: HashMap<BlockPos, u64>,
+    pub(super) awaiting_lift: FastMap<BlockPos, u64>,
     /// Lifted blocks handed over before their moving block started, with
     /// the tick each came.
     pub(super) early_lifted:
-        HashMap<BlockPos, (Option<crate::world::block_ledger::HeldBlock>, u64)>,
+        FastMap<BlockPos, (Option<crate::world::block_ledger::HeldBlock>, u64)>,
     /// Blocks a piston is about to move, lifted before its destinations are
     /// written.
-    pub(super) lifted_ahead: HashMap<BlockPos, crate::world::block_ledger::HeldBlock>,
+    pub(super) lifted_ahead: FastMap<BlockPos, crate::world::block_ledger::HeldBlock>,
     /// Places lifted ahead of a batch of a neighbour's piston changes.
-    pub(super) prelifted: HashMap<BlockPos, super::ownership::Prelift>,
+    pub(super) prelifted: FastMap<BlockPos, super::ownership::Prelift>,
     /// The moving blocks in the order they tick.
     pub(super) moving_order: Vec<BlockPos>,
     /// Whether scheduled block ticks are running.
@@ -226,27 +226,27 @@ pub(super) struct RedstoneState {
     /// replayed once it has.
     deferred: Vec<(BlockPos, Block)>,
     /// Command blocks whose command is running, with the chain budget.
-    pub(super) command_blocks_pending: HashMap<BlockPos, u32>,
+    pub(super) command_blocks_pending: FastMap<BlockPos, u32>,
     /// Entity boxes neighbouring regions report reaching into this one.
-    pub(super) foreign: HashMap<RegionPos, Vec<([f64; 6], bool)>>,
+    pub(super) foreign: FastMap<RegionPos, Vec<([f64; 6], bool)>>,
     /// Boxes a cart passed through this tick, while their blocks react.
     pass_boxes: Vec<[f64; 6]>,
     /// Regions this one last sent a non-empty footprint list.
-    footprints_sent: std::collections::HashSet<RegionPos>,
+    footprints_sent: FastSet<RegionPos>,
     /// Blocks of other regions a piston changed during the block event
     /// running now, as that event must see them until the owner applies
     /// the change.
-    pub(super) sent_changes: HashMap<BlockPos, BlockState>,
+    pub(super) sent_changes: FastMap<BlockPos, BlockState>,
     /// Blocks this region's pistons started moving in other regions, with
     /// the tick each started, as the owner will move them.
-    pub(super) remote_moving: HashMap<BlockPos, (MovingBlock, u64)>,
+    pub(super) remote_moving: FastMap<BlockPos, (MovingBlock, u64)>,
     /// Block entities moving across this region's borders.
     pub(super) carried: super::pistons::carried::CarriedState,
     /// The last tick the moving blocks moved.
     pub(super) moving_ticked: u64,
     /// How far pistons moved each entity (by id) and player along each
     /// axis this tick.
-    pub(super) piston_deltas: HashMap<i32, [f64; 3]>,
+    pub(super) piston_deltas: FastMap<i32, [f64; 3]>,
     pub(super) piston_deltas_tick: u64,
     /// The game tick a neighbour's late updates (or a block event they
     /// queued) are being applied as of, while that is earlier than now.
@@ -760,7 +760,7 @@ impl RegionActor {
     /// comparators behind them are told on the next flush.
     pub(super) fn check_item_frames(&mut self) {
         let _span = tuff_timings::span!("region.item_frames");
-        let mut seen = HashMap::new();
+        let mut seen = FastMap::default();
         for (id, tracked) in &self.ents.entities {
             if let Some((facing, signal)) = tracked.entity.comparator_frame() {
                 let [x, y, z] = tracked.entity.base().position;
@@ -820,6 +820,9 @@ impl RegionActor {
     /// that reach into it, so plates across the border feel them.
     pub(super) fn share_footprints(&mut self) {
         let _span = tuff_timings::span!("region.footprints");
+        if self.ents.entities.is_empty() && self.sim.redstone.footprints_sent.is_empty() {
+            return;
+        }
         let mut by_region: HashMap<RegionPos, Vec<([f64; 6], bool)>> = HashMap::new();
         for tracked in self.ents.entities.values() {
             let bounds = tracked.entity.bounds();
@@ -922,6 +925,17 @@ impl RegionActor {
     /// and arrow-pressed buttons.
     pub(super) fn entities_inside_blocks(&mut self, players_only: bool) {
         let _span = tuff_timings::span!("region.entities_inside_blocks");
+        if !players_only
+            && self.ents.entities.is_empty()
+            && self.sim.redstone.foreign.is_empty()
+            && self
+                .ents
+                .presence
+                .values()
+                .all(|presence| !presence.is_physical())
+        {
+            return;
+        }
         let mut boxes: Vec<[f64; 6]> = Vec::new();
         if !players_only {
             boxes.extend(

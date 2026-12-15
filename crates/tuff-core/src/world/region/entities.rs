@@ -29,7 +29,7 @@ use tuff_item::text::TextComponent;
 use tuff_nbt::{Compound, Tag};
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 use tuff_world_model::BlockPos;
-use tuff_world_model::pos::ChunkPos;
+use tuff_world_model::pos::{ChunkPos, FastMap};
 
 /// Path search nodes a region may visit per tick, across all its mobs.
 mod admin;
@@ -79,6 +79,7 @@ pub(super) struct Seen {
 
 fn summary(entity: &dyn RegionEntity) -> EntitySummary {
     let base = entity.base();
+    let item = entity.downcast_ref::<ItemEntity>();
     EntitySummary {
         id: base.id,
         uuid: base.uuid,
@@ -89,14 +90,14 @@ fn summary(entity: &dyn RegionEntity) -> EntitySummary {
         bounds: entity.bounds(),
         living: entity.living(),
         pickable: entity.pickable(),
-        item: entity.downcast_ref::<ItemEntity>().map(|item| {
+        item: item.map(|item| {
             let takeable = item.pickup_delay == 0 && item.reserved.is_none();
             (item.stack.item(), item.stack.count(), takeable)
         }),
         vehicle: base.vehicle.as_ref().map(|mount| mount.id),
         carries: !base.riders.is_empty() || !base.entity_riders.is_empty(),
         blue_sheep: entity.blue_sheep(),
-        ominous_banner: entity.downcast_ref::<ItemEntity>().is_some_and(|item| {
+        ominous_banner: item.is_some_and(|item| {
             item.stack.item() == tuff_vanilla_data::Item::WhiteBanner
                 && item
                     .stack
@@ -498,12 +499,13 @@ impl RegionActor {
 
     /// What other entities see of each entity, for this tick.
     pub(super) fn entity_summaries(&self) -> Vec<EntitySummary> {
-        let mut summaries: Vec<EntitySummary> = self
-            .ents
-            .entities
-            .values()
-            .map(|tracked| summary(&*tracked.entity))
-            .collect();
+        let mut summaries: Vec<EntitySummary> = Vec::with_capacity(self.ents.entities.len());
+        summaries.extend(
+            self.ents
+                .entities
+                .values()
+                .map(|tracked| summary(&*tracked.entity)),
+        );
         summaries.sort_unstable_by_key(|s| s.id);
         summaries
     }
@@ -761,13 +763,13 @@ impl RegionActor {
         if !self.ents.mount_requests.is_empty() {
             self.handle_mount_requests();
         }
-        self.prune_mounts();
+        let any_riders = self.prune_mounts();
         self.ents.item_grid = None;
         let mut ids: Vec<i32> = self.ents.entities.keys().copied().collect();
         ids.sort_unstable();
         rotate_for_fairness(&mut ids, self.sched.tick);
-        let ids = self.ride_order(ids);
-        let mut seats = HashMap::new();
+        let ids = self.ride_order(ids, any_riders);
+        let mut seats = FastMap::default();
         let void_y = self.dimension().void_y();
         let mut summaries = self.entity_summaries();
         let mut grid = EntityGrid::build(&summaries);
@@ -782,9 +784,11 @@ impl RegionActor {
             cap: share.saturating_mul(PATH_CREDIT_TICKS).min(PATH_BUDGET),
         };
         for tracked in self.ents.entities.values() {
-            self.chunk_io
-                .pois
-                .arrive(tracked.id(), tracked.entity.poi_claims());
+            if tracked.entity.may_claim_pois() {
+                self.chunk_io
+                    .pois
+                    .arrive(tracked.id(), tracked.entity.poi_claims());
+            }
         }
         let present = &self.ents.entities;
         self.chunk_io
@@ -871,7 +875,9 @@ impl RegionActor {
             if let Some(pos) = base.lower_cauldron {
                 self.lower_cauldron(pos);
             }
-            self.chunk_io.pois.hold(id, tracked.entity.poi_claims());
+            if tracked.entity.may_claim_pois() {
+                self.chunk_io.pois.hold(id, tracked.entity.poi_claims());
+            }
             if tracked.entity.take_impulse() {
                 tracked.sync.impulse();
             }
@@ -1040,24 +1046,29 @@ impl RegionActor {
                 column.entities_dirty = true;
             }
             let moved = (0..3).any(|axis| before[axis].floor() != position[axis].floor());
+            let kind = tracked.entity.base().kind;
             self.ents.entities.insert(id, tracked);
-            for touched in self.merge_items(id, moved) {
-                match self.ents.entities.get(&touched) {
-                    Some(left) => {
-                        let left = summary(&*left.entity);
-                        if let Some(&index) = slots.get(&touched) {
-                            summaries[index] = left;
-                            grid.replace(index, &summaries[index]);
+            if kind == EntityType::Item {
+                for touched in self.merge_items(id, moved) {
+                    match self.ents.entities.get(&touched) {
+                        Some(left) => {
+                            let left = summary(&*left.entity);
+                            if let Some(&index) = slots.get(&touched) {
+                                summaries[index] = left;
+                                grid.replace(index, &summaries[index]);
+                            }
                         }
-                    }
-                    None => {
-                        summaries.retain(|s| s.id != touched);
-                        grid = EntityGrid::build(&summaries);
-                        slots = summary_slots(&summaries);
+                        None => {
+                            summaries.retain(|s| s.id != touched);
+                            grid = EntityGrid::build(&summaries);
+                            slots = summary_slots(&summaries);
+                        }
                     }
                 }
             }
-            self.collect_orb(id);
+            if kind == EntityType::ExperienceOrb {
+                self.collect_orb(id);
+            }
             if !self.ents.mount_requests.is_empty() {
                 self.handle_mount_requests();
             }
@@ -1069,19 +1080,19 @@ impl RegionActor {
     /// way the game does, and returns every item it changed or removed.
     /// Items in a neighbour region are asked for through it.
     fn merge_items(&mut self, id: i32, moved: bool) -> Vec<i32> {
-        let settings = self.despawn_settings();
-        let Some(reach) = self
-            .ents
-            .entities
-            .get(&id)
-            .and_then(|tracked| tracked.entity.downcast_ref::<ItemEntity>())
-            .filter(|item| item.merge_due(moved, &settings))
-            .map(|item| item.merge_reach(&settings))
-        else {
+        let Some(tracked) = self.ents.entities.get(&id) else {
             return Vec::new();
         };
+        let Some(item) = tracked.entity.downcast_ref::<ItemEntity>() else {
+            return Vec::new();
+        };
+        let settings = self.despawn_settings();
+        if !item.merge_due(moved, &settings) {
+            return Vec::new();
+        }
+        let reach = item.merge_reach(&settings);
         if self.ents.item_grid.is_none() {
-            let mut grid: HashMap<(i32, i32), Vec<i32>> = HashMap::new();
+            let mut grid: FastMap<(i32, i32), Vec<i32>> = FastMap::default();
             for other in self
                 .ents
                 .entities
@@ -1272,24 +1283,25 @@ impl RegionActor {
     }
 }
 
-fn summary_slots(summaries: &[EntitySummary]) -> HashMap<i32, usize> {
-    summaries
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.id, i))
-        .collect()
+fn summary_slots(summaries: &[EntitySummary]) -> FastMap<i32, usize> {
+    let mut slots = FastMap::default();
+    slots.reserve(summaries.len());
+    slots.extend(summaries.iter().enumerate().map(|(i, s)| (s.id, i)));
+    slots
 }
 
-fn rider_vehicles(entities: &HashMap<i32, TrackedEntity>) -> HashMap<PlayerId, i32> {
+fn rider_vehicles<S: std::hash::BuildHasher>(
+    entities: &HashMap<i32, TrackedEntity, S>,
+) -> FastMap<PlayerId, i32> {
     entities
         .iter()
         .flat_map(|(id, t)| t.entity.base().riders.iter().map(move |r| (r.id, *id)))
         .collect()
 }
 
-fn player_vehicle(
-    vehicles: &HashMap<PlayerId, i32>,
-    entities: &HashMap<i32, TrackedEntity>,
+fn player_vehicle<S: std::hash::BuildHasher>(
+    vehicles: &FastMap<PlayerId, i32>,
+    entities: &HashMap<i32, TrackedEntity, S>,
     player: PlayerId,
 ) -> Option<i32> {
     vehicles.get(&player).copied().filter(|vehicle| {

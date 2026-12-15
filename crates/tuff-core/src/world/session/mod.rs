@@ -58,7 +58,7 @@ mod surroundings;
 mod sync;
 mod view;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -462,9 +462,11 @@ impl OpenMenu {
     }
 }
 
+use tuff_world_model::pos::{ChunkSet, FastMap};
+
 /// The chunks touching `view` (diagonals included) outside it: every
 /// neighbour a view chunk's light depends on.
-pub fn lit_ring(view: &HashSet<ChunkPos>) -> HashSet<ChunkPos> {
+pub fn lit_ring(view: &ChunkSet) -> ChunkSet {
     view.iter()
         .flat_map(|c| {
             (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(c.x + dx, c.z + dz)))
@@ -473,8 +475,8 @@ pub fn lit_ring(view: &HashSet<ChunkPos>) -> HashSet<ChunkPos> {
         .collect()
 }
 
-fn by_region(chunks: Vec<ChunkPos>) -> HashMap<RegionPos, Vec<ChunkPos>> {
-    let mut grouped: HashMap<RegionPos, Vec<ChunkPos>> = HashMap::new();
+fn by_region(chunks: Vec<ChunkPos>) -> FastMap<RegionPos, Vec<ChunkPos>> {
+    let mut grouped: FastMap<RegionPos, Vec<ChunkPos>> = FastMap::default();
     for chunk in chunks {
         grouped.entry(chunk.region()).or_default().push(chunk);
     }

@@ -1,31 +1,33 @@
 use super::*;
 
+use tuff_world_model::pos::{FastMap, FastSet};
+
 /// Open menus, container locks and ticking block entities.
 #[derive(Default)]
 pub(super) struct Menus {
     /// Players with a menu open over the container (or ender chest) at
     /// each position; their number drives lids and sounds.
-    pub(super) viewers: HashMap<BlockPos, Vec<PlayerHandle>>,
+    pub(super) viewers: FastMap<BlockPos, Vec<PlayerHandle>>,
     /// Mobs holding the container at each position open, by entity id;
     /// they count towards the lid like viewers.
-    pub(super) mob_openers: HashMap<BlockPos, Vec<i32>>,
+    pub(super) mob_openers: FastMap<BlockPos, Vec<i32>>,
     /// Container slots locked by the first phase of a two-region
     /// transaction, by position, with the player and transaction id.
-    pub(super) container_locks: HashMap<BlockPos, (PlayerId, u64)>,
+    pub(super) container_locks: FastMap<BlockPos, (PlayerId, u64)>,
     /// The changes of prepared two-region transactions, by player and id.
-    pub(super) prepared: HashMap<(PlayerId, u64), Vec<ContainerChange>>,
+    pub(super) prepared: FastMap<(PlayerId, u64), Vec<ContainerChange>>,
     /// Contents of containers broken while a prepared share still touched
     /// them, spilled once that transaction resolves.
     pub(super) orphans: Orphans,
     /// Players with a menu open over an entity's container, by entity id.
-    pub(super) entity_viewers: HashMap<i32, Vec<PlayerHandle>>,
+    pub(super) entity_viewers: FastMap<i32, Vec<PlayerHandle>>,
     /// The player each sign's editor is open for, who alone may change it.
-    pub(super) sign_editors: HashMap<BlockPos, PlayerHandle>,
+    pub(super) sign_editors: FastMap<BlockPos, PlayerHandle>,
     /// Block entities that act every tick (hoppers), so ticking never
     /// scans chunks.
-    pub(super) ticking: HashSet<BlockPos>,
+    pub(super) ticking: FastSet<BlockPos>,
     /// When each hopper last ticked, for the hopper-to-hopper cooldown rule.
-    pub(super) hopper_ticks: HashMap<BlockPos, u64>,
+    pub(super) hopper_ticks: FastMap<BlockPos, u64>,
 }
 
 impl Menus {

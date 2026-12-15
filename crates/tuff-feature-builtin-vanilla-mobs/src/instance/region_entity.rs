@@ -500,6 +500,10 @@ impl<S: Species> RegionEntity for Mob<S> {
         self.species.poi_claims(&self.core)
     }
 
+    fn may_claim_pois(&self) -> bool {
+        self.species.may_claim_pois()
+    }
+
     fn sleeping_in(&self) -> Option<BlockPos> {
         self.species.sleeping_in(&self.core)
     }

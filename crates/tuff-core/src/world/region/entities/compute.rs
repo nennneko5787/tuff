@@ -2,8 +2,6 @@
 //! against a snapshot of the others with its own random source and path
 //! credit, and what it does to the world is applied afterwards in order.
 
-use std::collections::HashMap;
-
 use super::super::far_chunks::FarChunks;
 use super::super::{RegionActor, block_at};
 use super::player_vehicle;
@@ -13,8 +11,9 @@ use crate::world::entity::{
 };
 use crate::world::physics::Aabb;
 use crate::world::region_api::RegionStateLock;
+use tuff_vanilla_data::registry::EntityType;
 use tuff_world_model::BlockPos;
-use tuff_world_model::pos::{ChunkMap, ChunkPos};
+use tuff_world_model::pos::{ChunkMap, ChunkPos, FastMap};
 
 /// How many ticks of its share an entity may save up for one search. Saved
 /// credit lets a mob run a full search every few ticks even when its
@@ -90,7 +89,10 @@ impl RegionActor {
     }
 
     pub(super) fn refresh_vehicles(&mut self, nearby: &mut [NearbyPlayer]) {
-        let vehicles = self.ents.rider_vehicles.get_or_insert_with(HashMap::new);
+        let vehicles = self
+            .ents
+            .rider_vehicles
+            .get_or_insert_with(FastMap::default);
         for player in nearby.iter_mut() {
             if vehicles.contains_key(&player.id) {
                 player.vehicle = player_vehicle(vehicles, &self.ents.entities, player.id);
@@ -104,6 +106,8 @@ impl RegionActor {
     /// entities to tick.
     pub(super) fn prepare_entities(&mut self, ids: &[i32]) -> Vec<i32> {
         let mut ready = Vec::with_capacity(ids.len());
+        let simulation_sources = self.simulation_sources();
+        let simulation_distance = self.shared.live.simulation_distance();
         for &id in ids {
             let Some(mut tracked) = self.ents.entities.remove(&id) else {
                 continue;
@@ -114,12 +118,14 @@ impl RegionActor {
                 .get(&from)
                 .is_none_or(|c| c.unloading || (c.viewers.is_empty() && !c.held.is_empty()))
                 || (self.sched.frozen && tracked.entity.base().riders.is_empty())
-                || !self.simulates(from)
+                || simulation_sources.as_ref().is_some_and(|sources| {
+                    !RegionActor::near_any(sources, simulation_distance, from)
+                })
             {
                 self.ents.entities.insert(id, tracked);
                 continue;
             }
-            if tracked.entity.orb().is_some() {
+            if tracked.entity.base().kind == EntityType::ExperienceOrb {
                 self.merge_orbs(&mut tracked);
             }
             self.forward_impulse(&tracked);
@@ -146,13 +152,13 @@ impl RegionActor {
         nearby: &[NearbyPlayer],
         seed: u64,
         credit: PathCredit,
-    ) -> HashMap<i32, Computed> {
+    ) -> FastMap<i32, Computed> {
         use rayon::prelude::*;
         let parts = self.part_boxes();
         let mut ticking: Vec<(i32, bool, TrackedEntity)> = order
             .iter()
             .filter_map(|&id| {
-                let tracked = self.ents.entities.remove(&id)?;
+                let tracked = self.ents.entities.detach(&id)?;
                 Some((id, self.in_rain(&tracked), tracked))
             })
             .collect();
@@ -178,9 +184,10 @@ impl RegionActor {
                 })
             }
         });
-        let mut computed = HashMap::with_capacity(results.len());
+        let mut computed = FastMap::default();
+        computed.reserve(results.len());
         for ((id, _, tracked), result) in ticking.into_iter().zip(results) {
-            self.ents.entities.insert(id, tracked);
+            self.ents.entities.reattach(id, tracked);
             computed.insert(id, result);
         }
         computed
@@ -218,8 +225,8 @@ pub(in crate::world::region) struct Frame<'r> {
     halo: &'r ChunkMap<tuff_world_model::chunk::Chunk>,
     lighting: &'r Option<Box<crate::world::lighting::Lighting>>,
     far_halves: &'r super::super::halves::Snapshots,
-    viewers: &'r HashMap<BlockPos, Vec<crate::world::messages::PlayerHandle>>,
-    mob_openers: &'r HashMap<BlockPos, Vec<i32>>,
+    viewers: &'r FastMap<BlockPos, Vec<crate::world::messages::PlayerHandle>>,
+    mob_openers: &'r FastMap<BlockPos, Vec<i32>>,
     pois: &'r crate::world::poi::PoiStore,
     shared: &'r crate::world::Shared,
     far: &'r FarChunks,

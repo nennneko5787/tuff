@@ -1404,23 +1404,8 @@ impl Chunk {
         chunk_z: i32,
         block_entities: &[(BlockPos, u32, Compound)],
     ) -> Bytes {
-        let leaves = tuff_vanilla_data::growth::block_tag("minecraft:leaves");
-        let min_y = self.shape.min_y;
-        let bits = self.shape.heightmap_bits();
-        let map = |matches: &dyn Fn(BlockState) -> bool| {
-            pack(
-                bits,
-                (0..256).map(|i| {
-                    self.top_where(i & 15, i >> 4, matches)
-                        .map_or(0, |y| (y - min_y + 1) as u64)
-                }),
-            )
-        };
-        let surface = map(&|state| !is_air(state));
-        let motion = map(&|state| blocks_motion(state) || is_fluid(state));
-        let no_leaves = map(&|state| {
-            (blocks_motion(state) || is_fluid(state)) && !leaves.contains(&state.block())
-        });
+        // One top-down pass per column finds all three heightmaps.
+        let [surface, motion, no_leaves] = packing::heightmaps(self);
 
         let mut w = PacketWriter::new();
         w.write_int(chunk_x);

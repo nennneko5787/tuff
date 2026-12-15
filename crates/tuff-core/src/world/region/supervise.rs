@@ -9,7 +9,7 @@
 //! are disconnected, since their subscriptions are gone; rejoining
 //! resubscribes them to the new instance.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -22,7 +22,7 @@ use crate::world::messages::{
 };
 use tuff_item::text::TextComponent;
 use tuff_supervise::{CatchUnwind, panic_message};
-use tuff_world_model::pos::{ChunkPos, RegionPos};
+use tuff_world_model::pos::{ChunkSet, RegionPos};
 
 /// Server ticks an instance must run for its panics to stop counting as
 /// consecutive.
@@ -49,7 +49,7 @@ struct Remains {
     requests_open: bool,
     internal_open: bool,
     neighbors: HashMap<RegionPos, RegionHandle>,
-    forced: HashSet<ChunkPos>,
+    forced: ChunkSet,
 }
 
 impl RegionActor {

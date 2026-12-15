@@ -3,8 +3,6 @@
 //! fight's chunk-bound requests, and random teleport target search. Called
 //! from region.rs's `on_request`/`on_internal` dispatch.
 
-use std::collections::HashMap;
-
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::{Block, BlockState};
@@ -160,7 +158,7 @@ impl RegionActor {
                 state,
                 cause: self.sim.cause,
             };
-            self.send_block_updates(HashMap::from([(chunk.region(), vec![update])]));
+            self.send_block_updates([(chunk.region(), vec![update])].into_iter().collect());
         }
     }
 

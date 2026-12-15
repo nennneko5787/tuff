@@ -153,6 +153,13 @@ impl RegionActor {
     /// Sends subscribed viewers what changed in the per-block feeds since
     /// last tick, and everything to viewers new to a chunk or feed.
     pub(super) fn sync_debug_feeds(&mut self) {
+        if self.debug.subscribers.is_empty() {
+            self.debug.entities.clear();
+            for synced in &mut self.debug.synced {
+                synced.clear();
+            }
+            return;
+        }
         self.sync_debug_entities();
         self.debug_block_intersections();
         let subscribers = self.debug.subscribers.clone();

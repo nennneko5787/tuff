@@ -1,4 +1,5 @@
 use super::*;
+use tuff_world_model::pos::FastSet;
 
 /// What viewers, the coordinator, scoreboards and the client were last
 /// told about this player, so only changes go out.
@@ -517,7 +518,7 @@ impl PlayerSession {
             self.published.last_equipment = equipment;
         }
         self.sync_attributes(force).await;
-        let targets: HashSet<RegionPos> = regions_near(self.pose.position, PRESENCE_MARGIN)
+        let targets: FastSet<RegionPos> = regions_near(self.pose.position, PRESENCE_MARGIN)
             .into_iter()
             .chain([self.chunk().region()])
             .collect();

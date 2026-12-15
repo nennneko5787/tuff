@@ -1,9 +1,8 @@
-use std::collections::HashMap;
-
 use tuff_nbt::Compound;
 
 use crate::BlockPos;
 use crate::chunk::Chunk;
+use crate::pos::FastMap;
 
 pub const STATUS_FULL: &str = "minecraft:full";
 
@@ -20,9 +19,9 @@ pub struct ChunkMeta<E> {
     pub relight: bool,
     /// The block entities this server models, taken out of the chunk's
     /// `block_entities` list on load and written back into it on save.
-    pub block_entities: HashMap<BlockPos, E>,
+    pub block_entities: FastMap<BlockPos, E>,
     /// Every other block entity, as saved.
-    pub raw_block_entities: HashMap<BlockPos, Compound>,
+    pub raw_block_entities: FastMap<BlockPos, Compound>,
     /// Set when the chunk was upgraded from a world without the deep layers
     /// and its blocks below y 0 are a placeholder fill; never persisted.
     pub below_zero_retrogen: bool,
@@ -34,8 +33,8 @@ impl<E> Default for ChunkMeta<E> {
             status: String::new(),
             extra: Compound::default(),
             relight: false,
-            block_entities: HashMap::new(),
-            raw_block_entities: HashMap::new(),
+            block_entities: FastMap::default(),
+            raw_block_entities: FastMap::default(),
             below_zero_retrogen: false,
         }
     }

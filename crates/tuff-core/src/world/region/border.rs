@@ -1,14 +1,15 @@
 use super::*;
+use tuff_world_model::pos::ChunkSet;
 
 /// Neighbour regions, the halo and cross-region update queues.
 pub(super) struct Border {
     pub(super) neighbors: HashMap<RegionPos, RegionHandle>,
     pub(super) halo: ChunkMap<Chunk>,
-    pub(super) halo_dirty: HashSet<ChunkPos>,
+    pub(super) halo_dirty: ChunkSet,
     /// Chunks of neighbour regions that are loading there or whose halo
     /// copy has not been through a light job here yet, with the tick they
     /// were first seen. Packets of chunks touching them wait.
-    pub(super) halo_pending: HashMap<ChunkPos, u64>,
+    pub(super) halo_pending: ChunkMap<u64>,
     /// Block updates from neighbouring regions with the tick they were
     /// made on, waiting for the tick phase that applies them.
     pub(super) pending_updates: Vec<(Option<u64>, Vec<BlockUpdate>)>,
@@ -24,8 +25,8 @@ impl Border {
         Self {
             neighbors,
             halo: ChunkMap::default(),
-            halo_dirty: HashSet::new(),
-            halo_pending: HashMap::new(),
+            halo_dirty: ChunkSet::default(),
+            halo_pending: ChunkMap::default(),
             pending_updates: Vec::new(),
             area: Default::default(),
             neighbourhood_cache: None,

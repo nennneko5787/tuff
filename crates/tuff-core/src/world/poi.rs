@@ -7,7 +7,6 @@
 //! a read-only mirror of its neighbours' points near the shared border, so
 //! searches see across it.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use tuff_vanilla_data::BlockState;
@@ -16,7 +15,7 @@ use tuff_vanilla_data::registry::PointOfInterestType;
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::Chunk;
 use tuff_world_model::poi::Record;
-use tuff_world_model::pos::{ChunkPos, REGION_CHUNKS, RegionPos};
+use tuff_world_model::pos::{ChunkMap, ChunkPos, ChunkSet, FastMap, REGION_CHUNKS, RegionPos};
 
 /// Bits by block state id: whether the state makes a point of interest.
 fn poi_bits() -> &'static [u64] {
@@ -143,22 +142,22 @@ const MAX_PENDING: usize = 256;
 pub struct PoiStore {
     /// The region owning this store; `None` treats every chunk as its own.
     region: Option<RegionPos>,
-    own: HashMap<ChunkPos, Vec<Record>>,
+    own: ChunkMap<Vec<Record>>,
     /// Neighbours' records near the border, as they last sent them.
-    mirror: HashMap<ChunkPos, Vec<Record>>,
+    mirror: ChunkMap<Vec<Record>>,
     /// The places each entity holds a ticket on, as last counted.
-    holders: HashMap<i32, Vec<BlockPos>>,
+    holders: FastMap<i32, Vec<BlockPos>>,
     /// Ticket changes for points in own chunks that are not loaded, applied
     /// when they load.
-    pending: HashMap<ChunkPos, Vec<(BlockPos, Ticket)>>,
+    pending: ChunkMap<Vec<(BlockPos, Ticket)>>,
     /// Ticket changes for other regions' points, to send them.
     outbox: Vec<(BlockPos, Ticket)>,
-    unsaved: HashSet<ChunkPos>,
-    unmirrored: HashSet<ChunkPos>,
+    unsaved: ChunkSet,
+    unmirrored: ChunkSet,
     /// Own chunks whose points were never saved with their tickets (new,
     /// or saved without tickets): an entity arriving with a claim on
     /// one takes its ticket, as the claim was never counted.
-    uncounted: HashSet<ChunkPos>,
+    uncounted: ChunkSet,
 }
 
 impl PoiStore {
@@ -434,16 +433,22 @@ impl PoiStore {
     /// first claimed them, except on points never saved with tickets;
     /// otherwise as [`Self::hold`].
     pub fn arrive(&mut self, entity: i32, claims: Vec<BlockPos>) {
-        if self.holders.contains_key(&entity) {
-            self.hold(entity, claims);
-        } else if !claims.is_empty() {
+        let Some(before) = self.holders.get(&entity) else {
+            if claims.is_empty() {
+                return;
+            }
             for pos in &claims {
                 if self.uncounted.contains(&ChunkPos::of_block(*pos)) {
                     self.ticket(*pos, Ticket::Take);
                 }
             }
             self.holders.insert(entity, claims);
+            return;
+        };
+        if before.as_slice() == claims.as_slice() {
+            return;
         }
+        self.hold(entity, claims);
     }
 
     /// Counts what an entity claims now against what it held: tickets are
@@ -451,6 +456,13 @@ impl PoiStore {
     pub fn hold(&mut self, entity: i32, claims: Vec<BlockPos>) {
         let before = self.holders.get(&entity).map_or(&[][..], Vec::as_slice);
         if before == claims.as_slice() {
+            return;
+        }
+        if claims.is_empty() {
+            let old = self.holders.remove(&entity).unwrap_or_default();
+            for pos in old {
+                self.ticket(pos, Ticket::Release);
+            }
             return;
         }
         let mut gone = before.to_vec();

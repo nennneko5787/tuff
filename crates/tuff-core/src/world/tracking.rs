@@ -7,14 +7,14 @@
 //! carries the entity's sequence number and older reports are ignored, with
 //! tombstones remembering the sequence of recently removed entities.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bytes::Bytes;
 
 use crate::protocol::play;
 use crate::world::framed;
 use crate::world::messages::{Packets, PlayerHandle, Shape, Track};
-use tuff_world_model::pos::ChunkPos;
+use tuff_world_model::pos::{ChunkPos, ChunkSet};
 
 /// How long, in ticks, a removed entity's sequence number is remembered.
 const TOMBSTONE_TICKS: u64 = 200;
@@ -34,7 +34,7 @@ fn section_of(position: [f64; 3]) -> [i32; 3] {
 pub struct ViewArea<'a> {
     pub center: ChunkPos,
     pub view_distance: i32,
-    pub subscribed: &'a HashSet<ChunkPos>,
+    pub subscribed: &'a ChunkSet,
     /// Whether the viewer spectates, and so also sees other spectators.
     pub spectator: bool,
     /// The viewer's own position.
@@ -407,7 +407,7 @@ mod tests {
         }
     }
 
-    fn area(subscribed: &HashSet<ChunkPos>) -> ViewArea<'_> {
+    fn area(subscribed: &ChunkSet) -> ViewArea<'_> {
         ViewArea {
             center: ChunkPos::new(0, 0),
             view_distance: 2,
@@ -433,7 +433,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn spawns_updates_and_removes_by_distance() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -455,7 +455,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn debug_values_wait_for_the_spawn_and_follow_it() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -474,7 +474,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn colliders_remember_the_last_movement() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -492,7 +492,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn colliders_carry_the_reported_shape() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut shaped = track(1, ChunkPos::new(0, 0), 1);
@@ -508,7 +508,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn a_driver_never_gets_its_own_vehicles_movement_back() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -528,7 +528,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn only_viewers_that_saw_the_previous_report_get_just_the_changes() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -569,7 +569,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn a_viewer_whose_range_grows_gets_the_full_state_then_changes() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(4).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(4).into_iter().collect();
         let mut view = EntityView::default();
         let mut out = Vec::new();
         view.track(
@@ -594,7 +594,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn stale_reports_never_resurrect_entities() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let area = area(&subscribed);
         let mut view = EntityView::default();
         let mut out = Vec::new();
@@ -613,7 +613,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn refresh_follows_the_viewer() {
-        let mut subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let mut subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let mut view = EntityView::default();
         let mut out = Vec::new();
         view.track(
@@ -643,7 +643,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn spectators_are_seen_only_by_spectators() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
         let mut view = EntityView::default();
         let mut out = Vec::new();
         let spectating = |seq| Track {
@@ -704,7 +704,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn entities_beyond_their_tracking_range_send_nothing() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(10).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(10).into_iter().collect();
         let near = ViewArea {
             view_distance: 10,
             ..area(&subscribed)
@@ -728,7 +728,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn tracking_range_is_capped_by_view_distance_and_scaled() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(10).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(10).into_iter().collect();
         let short = ViewArea {
             view_distance: 3,
             ..area(&subscribed)
@@ -755,7 +755,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn range_is_rechecked_only_when_the_entity_changes_section() {
-        let subscribed: HashSet<ChunkPos> = ChunkPos::new(0, 0).view(10).into_iter().collect();
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(10).into_iter().collect();
         let near = ViewArea {
             view_distance: 10,
             ..area(&subscribed)

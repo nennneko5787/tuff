@@ -2,8 +2,6 @@
 //! with the status the chunk reached, so a restart (of this server or of
 //! vanilla) resumes them instead of generating them again.
 
-use std::collections::HashMap;
-
 use tuff_core::storage::chunk_nbt;
 use tuff_core::world::generator::Finished;
 use tuff_nbt::{Compound, Tag};
@@ -125,7 +123,7 @@ pub fn to_nbt(proto: &ProtoChunk, decorated: bool) -> Compound {
         .into(),
         extra,
         relight: false,
-        block_entities: HashMap::new(),
+        block_entities: Default::default(),
         raw_block_entities,
         below_zero_retrogen: false,
     };

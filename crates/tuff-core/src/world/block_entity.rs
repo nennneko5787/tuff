@@ -8,7 +8,7 @@ pub mod editors;
 pub mod raw;
 pub mod sign;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use rand::Rng;
 use tuff_vanilla_data::block::Facing;
@@ -23,7 +23,7 @@ use tuff_item::text::TextComponent;
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::Chunk;
-use tuff_world_model::pos::ChunkPos;
+use tuff_world_model::pos::{ChunkPos, FastMap};
 
 pub const HOPPER_COOLDOWN: i32 = 8;
 /// The setting for how often hoppers run, in server ticks.
@@ -984,9 +984,9 @@ pub fn spilled(entity: &mut BlockEntity) -> Vec<ItemStack> {
 /// the game cannot place them either.
 pub fn split(
     list: impl IntoIterator<Item = Compound>,
-) -> (HashMap<BlockPos, BlockEntity>, HashMap<BlockPos, Compound>) {
-    let mut typed = HashMap::new();
-    let mut raw = HashMap::new();
+) -> (FastMap<BlockPos, BlockEntity>, FastMap<BlockPos, Compound>) {
+    let mut typed = FastMap::default();
+    let mut raw = FastMap::default();
     for nbt in list {
         match BlockEntity::decode(&nbt) {
             Some((pos, entity)) => {
@@ -1010,8 +1010,8 @@ pub fn split(
 pub fn fill_missing(
     chunk: &Chunk,
     chunk_pos: ChunkPos,
-    typed: &mut HashMap<BlockPos, BlockEntity>,
-    raw: &mut HashMap<BlockPos, Compound>,
+    typed: &mut FastMap<BlockPos, BlockEntity>,
+    raw: &mut FastMap<BlockPos, Compound>,
 ) {
     let block_type = |pos: &BlockPos| {
         if ChunkPos::of_block(*pos) != chunk_pos {

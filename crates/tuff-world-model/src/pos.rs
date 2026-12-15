@@ -17,9 +17,19 @@ pub struct ChunkPos {
     pub z: i32,
 }
 
+/// A fast map for internal coordinate, block and entity keys with a seeded
+/// multiply hash instead of SipHash. Regions look chunks up on every block
+/// read and the entity tick looks entities up by id many times a tick.
+pub type FastMap<K, V> = std::collections::HashMap<K, V, ChunkHash>;
+/// A [`FastMap`]'s set counterpart.
+pub type FastSet<K> = std::collections::HashSet<K, ChunkHash>;
+
 /// A map keyed by chunk position with a seeded multiply hash instead of
 /// SipHash: regions look a chunk up on every block read.
 pub type ChunkMap<V> = std::collections::HashMap<ChunkPos, V, ChunkHash>;
+
+/// A set of chunk positions with the same fast hash as [`ChunkMap`].
+pub type ChunkSet = std::collections::HashSet<ChunkPos, ChunkHash>;
 
 #[derive(Clone)]
 pub struct ChunkHash {

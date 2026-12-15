@@ -706,7 +706,7 @@ mod tests {
         assert_eq!(reloaded.block_entities.get(&chest_at), Some(&chest()));
         assert_eq!(
             reloaded.raw_block_entities,
-            std::collections::HashMap::from([(sign_at, sign)])
+            [(sign_at, sign)].into_iter().collect()
         );
         assert!(!reloaded.extra.contains_key(BLOCK_ENTITIES));
     }

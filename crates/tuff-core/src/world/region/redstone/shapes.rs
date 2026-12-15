@@ -116,7 +116,7 @@ impl RegionActor {
         direction: Facing,
         neighbour: BlockState,
     ) -> Option<(BlockState, Option<u32>)> {
-        let rules = self.shared.block_rules.clone();
+        let rules = &self.shared.block_rules;
         if rules.holds_shape_while_ticking(old, direction)
             && self.has_scheduled_tick(pos, old.block())
         {

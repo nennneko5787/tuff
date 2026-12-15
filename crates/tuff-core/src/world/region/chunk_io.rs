@@ -1,16 +1,17 @@
 use super::*;
+use tuff_world_model::pos::{ChunkSet, FastMap};
 
 /// Chunk loading, generation, storage and point-of-interest state.
 pub(super) struct ChunkIo {
-    pub(super) loading: HashMap<ChunkPos, Loading>,
+    pub(super) loading: ChunkMap<Loading>,
     /// Viewers of chunks that turned out not to exist, given the chunk if it
     /// is ever made for someone else.
-    pub(super) peekers: HashMap<ChunkPos, HashMap<PlayerId, PlayerHandle>>,
+    pub(super) peekers: ChunkMap<FastMap<PlayerId, PlayerHandle>>,
     /// Loading chunks waiting on the generation pipeline.
-    pub(super) generating: HashMap<ChunkPos, Prepared>,
+    pub(super) generating: ChunkMap<Prepared>,
     /// Chunks whose generation request was withdrawn; one still delivered
     /// is installed rather than lost.
-    pub(super) withdrawn: HashSet<ChunkPos>,
+    pub(super) withdrawn: ChunkSet,
     /// `None` while away on an I/O job.
     /// Whether a batch of chunk I/O is out with storage.
     pub(super) io_busy: bool,
@@ -18,7 +19,7 @@ pub(super) struct ChunkIo {
     /// Chunks pre-generation jobs wait on.
     pub(super) pregen: pregen::Pending,
     /// Chunks tickets keep loaded (`/forceload`, the dragon fight).
-    pub(super) forced: HashSet<ChunkPos>,
+    pub(super) forced: ChunkSet,
     pub(super) chunk_queries: Vec<ChunkQuery>,
     /// Points of interest in the loaded chunks.
     pub(super) pois: crate::world::poi::PoiStore,
@@ -28,14 +29,14 @@ pub(super) struct ChunkIo {
 impl ChunkIo {
     pub(super) fn new(pos: RegionPos, anti_xray: xray::AntiXray) -> Self {
         Self {
-            loading: HashMap::new(),
-            peekers: HashMap::new(),
-            generating: HashMap::new(),
-            withdrawn: HashSet::new(),
+            loading: ChunkMap::default(),
+            peekers: ChunkMap::default(),
+            generating: ChunkMap::default(),
+            withdrawn: ChunkSet::default(),
             io_busy: false,
             io_queue: Vec::new(),
             pregen: Default::default(),
-            forced: HashSet::new(),
+            forced: ChunkSet::default(),
             chunk_queries: Vec::new(),
             pois: crate::world::poi::PoiStore::for_region(pos),
             anti_xray,

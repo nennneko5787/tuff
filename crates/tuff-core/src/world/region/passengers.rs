@@ -4,7 +4,7 @@
 //! tick right after their vehicle, sit where it seats them, cross region
 //! borders behind it, and are saved nested in its `Passengers`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use super::{RegionActor, block_at};
 use crate::world::entity::{self, Mount, RegionEntity, Rider, TrackedEntity};
@@ -13,6 +13,7 @@ use tuff_nbt::{Compound, Tag};
 use tuff_vanilla_data::registry::Block;
 use tuff_vanilla_data::registry::EntityType;
 use tuff_world_model::BlockPos;
+use tuff_world_model::pos::{FastMap, FastSet};
 
 /// How deep vehicles may stack (a passenger's passenger ...).
 pub(super) const MAX_STACK: usize = 16;
@@ -342,9 +343,12 @@ impl RegionActor {
 
     /// Drops links to vehicles and passengers that are no longer here (one
     /// crossed into another region without the other), telling viewers.
-    pub(super) fn prune_mounts(&mut self) {
+    /// Returns whether any entity still has a vehicle or passenger link,
+    /// so the tick need not scan for them again.
+    pub(super) fn prune_mounts(&mut self) -> bool {
         let mut stale_vehicles = Vec::new();
         let mut lost_riders = Vec::new();
+        let mut any_riders = false;
         for (id, tracked) in &self.ents.entities {
             let base = tracked.entity.base();
             if let Some(mount) = &base.vehicle {
@@ -357,6 +361,9 @@ impl RegionActor {
                     stale_vehicles.push(*id);
                 }
             }
+            if !base.entity_riders.is_empty() {
+                any_riders = true;
+            }
             if base.entity_riders.iter().any(|rider| {
                 self.ents
                     .entities
@@ -366,7 +373,7 @@ impl RegionActor {
                 lost_riders.push(*id);
             }
         }
-        let found: HashSet<(i32, bool)> = stale_vehicles
+        let found: FastSet<(i32, bool)> = stale_vehicles
             .iter()
             .map(|id| (*id, true))
             .chain(lost_riders.iter().map(|id| (*id, false)))
@@ -402,17 +409,13 @@ impl RegionActor {
             }
             self.announce_passengers(id);
         }
+        any_riders
     }
 
     /// `ids` reordered so each passenger comes right after its vehicle,
     /// as passengers tick after what they ride.
-    pub(super) fn ride_order(&self, ids: Vec<i32>) -> Vec<i32> {
-        if !self
-            .ents
-            .entities
-            .values()
-            .any(|t| !t.entity.base().entity_riders.is_empty())
-        {
+    pub(super) fn ride_order(&self, ids: Vec<i32>, any_riders: bool) -> Vec<i32> {
+        if !any_riders {
             return ids;
         }
         let mut order = Vec::with_capacity(ids.len());
@@ -500,7 +503,7 @@ impl RegionActor {
 
     /// Records where the passengers of `vehicle` sit after its tick, for
     /// their own turn this tick.
-    pub(super) fn note_seats(&self, vehicle: &TrackedEntity, seats: &mut HashMap<i32, [f64; 3]>) {
+    pub(super) fn note_seats(&self, vehicle: &TrackedEntity, seats: &mut FastMap<i32, [f64; 3]>) {
         if vehicle.entity.base().entity_riders.is_empty() {
             return;
         }

@@ -284,7 +284,7 @@ impl RegionActor {
                 }
             }
         }
-        self.send_block_updates(remote);
+        self.send_block_updates(remote.into_iter().collect());
         self.send_explosion_packets(&explosion, positions.len(), &pushed);
     }
 

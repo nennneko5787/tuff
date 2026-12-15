@@ -1,26 +1,27 @@
 use super::*;
+use tuff_world_model::pos::{ChunkSet, FastMap, FastSet};
 
 /// The chunks and entities this client sees, the send queue and the
 /// regions it talks to.
 pub struct ChunkView {
     pub center: ChunkPos,
     pub view_distance: i32,
-    pub subscribed: HashSet<ChunkPos>,
+    pub subscribed: ChunkSet,
     /// Chunks just outside the view that regions keep loaded and lit (but
     /// unsent) so the view's edge is sent with its final light.
-    pub lit_ring: HashSet<ChunkPos>,
-    pub sent: HashSet<ChunkPos>,
+    pub lit_ring: ChunkSet,
+    pub sent: ChunkSet,
     /// Subscribed chunks asked for only if they already exist.
-    pub peeked: HashSet<ChunkPos>,
+    pub peeked: ChunkSet,
     pub(super) mirror: Box<mirror::ChunkMirror>,
     pub queue: VecDeque<QueuedChunk>,
     pub unacked_batches: u32,
     pub max_unacked_batches: u32,
     pub chunks_per_tick: f32,
     pub batch_quota: f32,
-    pub regions: HashMap<RegionKey, RegionHandle>,
+    pub regions: FastMap<RegionKey, RegionHandle>,
     /// Regions of the current dimension that know where this player is.
-    pub presence: HashSet<RegionPos>,
+    pub presence: FastSet<RegionPos>,
     pub entities: EntityView,
     /// Wanted chunks were held back by the per-player budget.
     pub starved: bool,
@@ -31,18 +32,18 @@ impl Default for ChunkView {
         Self {
             center: ChunkPos::new(0, 0),
             view_distance: MIN_VIEW_DISTANCE,
-            subscribed: HashSet::new(),
-            lit_ring: HashSet::new(),
-            sent: HashSet::new(),
-            peeked: HashSet::new(),
+            subscribed: ChunkSet::default(),
+            lit_ring: ChunkSet::default(),
+            sent: ChunkSet::default(),
+            peeked: ChunkSet::default(),
             mirror: Box::default(),
             queue: VecDeque::new(),
             unacked_batches: 0,
             max_unacked_batches: INITIAL_UNACKED_BATCHES,
             chunks_per_tick: INITIAL_CHUNKS_PER_TICK,
             batch_quota: 0.0,
-            regions: HashMap::new(),
-            presence: HashSet::new(),
+            regions: FastMap::default(),
+            presence: FastSet::default(),
             entities: EntityView::default(),
             starved: false,
         }
@@ -130,7 +131,7 @@ impl PlayerSession {
             }
         }
         self.published.published_home = None;
-        let mut by_region: HashMap<RegionPos, Vec<ChunkPos>> = HashMap::new();
+        let mut by_region: FastMap<RegionPos, Vec<ChunkPos>> = FastMap::default();
         for chunk in self
             .view
             .subscribed
@@ -266,11 +267,11 @@ impl PlayerSession {
         }
         self.view.view_distance = self.effective_view_distance();
         let wanted = center.view(self.view.view_distance);
-        let wanted_set: HashSet<ChunkPos> = wanted.iter().copied().collect();
+        let wanted_set: ChunkSet = wanted.iter().copied().collect();
         let peek = self.mode.game_mode == GameMode::Spectator
             && !self.shared.rule_bool("spectators_generate_chunks");
         let ring = match peek {
-            true => HashSet::new(),
+            true => ChunkSet::default(),
             false => lit_ring(&wanted_set),
         };
         let upgraded: Vec<ChunkPos> = match peek {
@@ -280,7 +281,7 @@ impl PlayerSession {
                 .filter(|c| wanted_set.contains(c) && !self.view.sent.contains(c))
                 .collect(),
         };
-        let mut needed: HashSet<RegionPos> = wanted.iter().map(|c| c.region()).collect();
+        let mut needed: FastSet<RegionPos> = wanted.iter().map(|c| c.region()).collect();
         needed.extend(ring.iter().map(|c| c.region()));
         needed.extend(regions_near(self.pose.position, PRESENCE_MARGIN));
 
@@ -461,7 +462,7 @@ impl PlayerSession {
 pub fn budget_window(
     center: ChunkPos,
     wanted: &[ChunkPos],
-    subscribed: &HashSet<ChunkPos>,
+    subscribed: &ChunkSet,
     budget: usize,
     pending: usize,
 ) -> Vec<ChunkPos> {
@@ -547,7 +548,7 @@ mod budget_tests {
     #[test]
     fn view_budget_takes_the_nearest_first() {
         let center = ChunkPos::new(0, 0);
-        let got = budget_window(center, &square(5), &HashSet::new(), 9, 0);
+        let got = budget_window(center, &square(5), &ChunkSet::default(), 9, 0);
         assert_eq!(got.len(), 9);
         assert!(got.iter().all(|c| c.x.abs() <= 1 && c.z.abs() <= 1));
     }
@@ -556,9 +557,9 @@ mod budget_tests {
     #[test]
     fn view_budget_never_exceeds_the_room_left() {
         let center = ChunkPos::new(0, 0);
-        let got = budget_window(center, &square(5), &HashSet::new(), 10, 7);
+        let got = budget_window(center, &square(5), &ChunkSet::default(), 10, 7);
         assert_eq!(got.len(), 3);
-        assert!(budget_window(center, &square(5), &HashSet::new(), 10, 12).is_empty());
+        assert!(budget_window(center, &square(5), &ChunkSet::default(), 10, 12).is_empty());
     }
 
     #[tuff_core::watchdog]
@@ -566,7 +567,7 @@ mod budget_tests {
     fn view_budget_refills_as_chunks_are_delivered() {
         let center = ChunkPos::new(0, 0);
         let wanted = square(4);
-        let mut subscribed = HashSet::new();
+        let mut subscribed = ChunkSet::default();
         let mut sent = 0;
         let mut rounds = 0;
         while subscribed.len() < wanted.len() {
@@ -585,7 +586,7 @@ mod budget_tests {
     #[test]
     fn view_budget_zero_is_unlimited() {
         let center = ChunkPos::new(0, 0);
-        let got = budget_window(center, &square(5), &HashSet::new(), 0, 500);
+        let got = budget_window(center, &square(5), &ChunkSet::default(), 0, 500);
         assert_eq!(got.len(), 121);
     }
 }

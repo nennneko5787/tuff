@@ -911,6 +911,10 @@ impl Species for Villager {
         self.brain.memories.claims()
     }
 
+    fn may_claim_pois(&self) -> bool {
+        true
+    }
+
     fn sleeping_in(&self, _core: &MobCore) -> Option<tuff_world_model::BlockPos> {
         self.brain.sleeping
     }

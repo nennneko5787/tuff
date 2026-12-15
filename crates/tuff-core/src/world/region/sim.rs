@@ -1,4 +1,5 @@
 use super::*;
+use tuff_world_model::pos::FastMap;
 
 /// Fluid, redstone and scheduled tick simulation state.
 pub(super) struct Sim {
@@ -30,7 +31,7 @@ impl Default for Sim {
                 water_source_conversion: false,
                 lava_source_conversion: false,
             },
-            fluid_outbox: HashMap::new(),
+            fluid_outbox: FastMap::default(),
             tick_order: 0,
             rand_value: 0,
             redstone: Default::default(),

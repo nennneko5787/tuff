@@ -351,10 +351,11 @@ impl RegionActor {
             self.receive_lifted(dest, block);
         } else {
             let update = BlockUpdate::Lifted { pos: dest, block };
-            self.send_block_updates(HashMap::from([(
-                ChunkPos::of_block(dest).region(),
-                vec![update],
-            )]));
+            self.send_block_updates(
+                [(ChunkPos::of_block(dest).region(), vec![update])]
+                    .into_iter()
+                    .collect(),
+            );
         }
     }
 

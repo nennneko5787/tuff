@@ -944,6 +944,12 @@ pub trait RegionEntity: Any + Send + Debug {
         Vec::new()
     }
 
+    /// Whether [`Self::poi_claims`] can ever be non-empty. The entity tick
+    /// skips the ticket bookkeeping for the common answer of no.
+    fn may_claim_pois(&self) -> bool {
+        false
+    }
+
     /// The bed it is sleeping in, if any. Lets a player's right-click on an
     /// occupied bed find and eject the mob rather than just being told it
     /// is occupied (that message is for an occupant that is a player).

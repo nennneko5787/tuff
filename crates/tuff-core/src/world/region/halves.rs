@@ -3,8 +3,6 @@
 //! joined chest from the pair; changes to the far half travel back as
 //! messages the owner applies, so no region ever awaits another.
 
-use std::collections::HashMap;
-
 use tuff_vanilla_data::BlockState;
 use tuff_vanilla_data::block::{Facing, Type as ChestType};
 
@@ -16,9 +14,10 @@ use crate::world::placement;
 use tuff_item::item::{BurnReason, ItemSnapshot, ItemStack, MintReason, SlotsCow};
 use tuff_world_model::BlockPos;
 use tuff_world_model::chunk::Chunk;
+use tuff_world_model::pos::FastMap;
 use tuff_world_model::pos::{ChunkMap, ChunkPos};
 
-pub(super) type Snapshots = HashMap<BlockPos, Option<Vec<Option<ItemStack>>>>;
+pub(super) type Snapshots = FastMap<BlockPos, Option<Vec<Option<ItemStack>>>>;
 
 fn verified_partner(
     block: &dyn Fn(BlockPos) -> Option<BlockState>,
