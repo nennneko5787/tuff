@@ -40,13 +40,6 @@ jobs:
             binary: tuff.exe
             archive: zip
 
-          - name: macOS ARM64
-            os: macos-15
-            target: ""
-            artifact: tuff-macos-aarch64
-            binary: tuff
-            archive: tar.gz
-
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -94,7 +87,7 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
 
-      - name: Package (Linux / macOS)
+      - name: Package (Linux)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -117,6 +110,58 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 30
+
+
+  build-macos:
+    name: Build (macOS ARM64)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-09-11
+          targets: wasm32-unknown-unknown
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Configure Bun
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun -ErrorAction Stop).Source
+          Write-Host "Bun executable: $bun"
+          & $bun --version
+          "BUN=$bun" >> $env:GITHUB_ENV
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-aarch64
+          cache-all-crates: true
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package (macOS)
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/release/tuff dist/
+          tar -czf tuff-macos-aarch64.tar.gz -C dist .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tuff-macos-aarch64
+          path: tuff-macos-aarch64.tar.gz
           if-no-files-found: error
           retention-days: 30
 
@@ -241,7 +286,9 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build, build-android, build-plugins]
+    needs: [build, build-macos, build-android, build-plugins]
+    # macOS is best-effort: publish the other targets whether it succeeds or
+    # fails, as long as the required builds pass.
     if: |
       always() &&
       needs.build.result == 'success' &&
@@ -257,7 +304,20 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Check existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'nightly' }}
+        run: |
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
+        if: steps.release.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'nightly' }}
@@ -266,3 +326,4 @@ jobs:
           files: release-assets/*
           generate_release_notes: true
           make_latest: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          overwrite_files: false
