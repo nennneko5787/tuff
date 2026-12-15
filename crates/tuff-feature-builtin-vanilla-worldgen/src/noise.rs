@@ -324,11 +324,11 @@ impl Gradient {
     }
 
     /// The x/z state shared by every point of one column, for the column
-    /// at `index` in z-major order.
+    /// at `index` in x-major order.
     #[inline(always)]
     fn column(&self, volume: &DensityVolume, xz_scale: f64, index: i32) -> Column {
-        let iz = index / volume.size_x;
-        let ix = index % volume.size_x;
+        let ix = index / volume.size_z;
+        let iz = index % volume.size_z;
         let z = wrap(volume.block_z(iz) as f64 * xz_scale) + self.offset[2];
         let floor_z = floor(z);
         let rz = (z - floor_z as f64) as f32;
@@ -541,18 +541,18 @@ impl Gradient {
         let mut dxz = [0f32; 8];
         let mut gy = [0f32; 8];
         let mut index = 0;
-        for iz in 0..volume.size_z {
-            let z = wrap(volume.block_z(iz) as f64 * xz_scale) + self.offset[2];
-            let floor_z = floor(z);
-            let rz = (z - floor_z as f64) as f32;
-            let alpha_z = smoothstep(rz);
-            for ix in 0..volume.size_x {
-                let x = wrap(volume.block_x(ix) as f64 * xz_scale) + self.offset[0];
-                let floor_x = floor(x);
-                let rx = (x - floor_x as f64) as f32;
-                let x0 = self.permute(floor_x);
-                let x1 = self.permute(floor_x + 1);
-                let alpha_x = smoothstep(rx);
+        for ix in 0..volume.size_x {
+            let x = wrap(volume.block_x(ix) as f64 * xz_scale) + self.offset[0];
+            let floor_x = floor(x);
+            let rx = (x - floor_x as f64) as f32;
+            let x0 = self.permute(floor_x);
+            let x1 = self.permute(floor_x + 1);
+            let alpha_x = smoothstep(rx);
+            for iz in 0..volume.size_z {
+                let z = wrap(volume.block_z(iz) as f64 * xz_scale) + self.offset[2];
+                let floor_z = floor(z);
+                let rz = (z - floor_z as f64) as f32;
+                let alpha_z = smoothstep(rz);
                 let mut last_floor_y = i32::MIN;
                 for iy in 0..volume.size_y {
                     let original_y = volume.block_y(iy) as f64 * y_scale;

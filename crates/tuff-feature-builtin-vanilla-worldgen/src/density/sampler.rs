@@ -11,7 +11,7 @@ use std::sync::Arc;
 use super::function::{Axis, ContextKey, DistanceMetric, SplineShape, spline_sample};
 use super::program::{Compiled, Program, ProgramMemo};
 use super::{DensityVolume, java_max, java_min};
-use crate::noise::{NoiseStack, Simplex, lerp, lerp3};
+use crate::noise::{NoiseStack, Simplex, lerp};
 
 /// A sampler supplied through the context: the structure beardifier, or a
 /// plugin's binding.
@@ -416,8 +416,8 @@ pub trait CustomSampler: Send + Sync + std::fmt::Debug {
     fn sample_value(&self, ctx: &mut Context, x: i32, y: i32, z: i32) -> f32;
     fn sample_volume(&self, ctx: &mut Context, out: &mut [f32], volume: &DensityVolume) {
         let mut index = 0;
-        for z in 0..volume.size_z {
-            for x in 0..volume.size_x {
+        for x in 0..volume.size_x {
+            for z in 0..volume.size_z {
                 for y in 0..volume.size_y {
                     out[index] = self.sample_value(
                         ctx,
@@ -565,19 +565,19 @@ impl Sampler {
                 let mut buffer = ctx.acquire(volume.size());
                 input.sample_volume(ctx, &mut buffer, &volume);
                 let at = |x, y, z| buffer[volume.index(x, y, z)];
-                let value = lerp3(
-                    ix as f32 / cx as f32,
-                    iy as f32 / cy as f32,
-                    iz as f32 / cx as f32,
-                    at(0, 0, 0),
-                    at(1, 0, 0),
-                    at(0, 1, 0),
-                    at(1, 1, 0),
-                    at(0, 0, 1),
-                    at(1, 0, 1),
-                    at(0, 1, 1),
-                    at(1, 1, 1),
-                );
+                let ax = ix as f32 / cx as f32;
+                let ay = iy as f32 / cy as f32;
+                let az = iz as f32 / cx as f32;
+                let (ax0, ax1) = (1.0f32 - ax, ax);
+                let (ay0, ay1) = (1.0f32 - ay, ay);
+                let (az0, az1) = (1.0f32 - az, az);
+                let x_y0_z0 = ax0 * at(0, 0, 0) + ax1 * at(1, 0, 0);
+                let x_y1_z0 = ax0 * at(0, 1, 0) + ax1 * at(1, 1, 0);
+                let x_y0_z1 = ax0 * at(0, 0, 1) + ax1 * at(1, 0, 1);
+                let x_y1_z1 = ax0 * at(0, 1, 1) + ax1 * at(1, 1, 1);
+                let z_y0 = az0 * x_y0_z0 + az1 * x_y0_z1;
+                let z_y1 = az0 * x_y1_z0 + az1 * x_y1_z1;
+                let value = ay0 * z_y0 + ay1 * z_y1;
                 ctx.release(buffer);
                 value
             }
@@ -680,10 +680,10 @@ impl Sampler {
                 let mut shift_z_buffer = ctx.acquire(volume.size());
                 shift_z.sample_volume_tree(ctx, &mut shift_z_buffer, volume);
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    let base_z = volume.block_z(z) as f64 * xz_scale;
-                    for x in 0..volume.size_x {
-                        let base_x = volume.block_x(x) as f64 * xz_scale;
+                for x in 0..volume.size_x {
+                    let base_x = volume.block_x(x) as f64 * xz_scale;
+                    for z in 0..volume.size_z {
+                        let base_z = volume.block_z(z) as f64 * xz_scale;
                         for y in 0..volume.size_y {
                             let nx = base_x + out[index] as f64;
                             let ny = match &shift_y_buffer {
@@ -754,8 +754,10 @@ impl Sampler {
                 Axis::Z => {
                     for z in 0..volume.size_z {
                         let value = g.compute(volume.block_z(z));
-                        let start = volume.index(0, 0, z);
-                        out[start..start + (volume.size_x * volume.size_y) as usize].fill(value);
+                        for x in 0..volume.size_x {
+                            let start = volume.index(x, 0, z);
+                            out[start..start + volume.size_y as usize].fill(value);
+                        }
                     }
                 }
             },
@@ -911,8 +913,8 @@ impl Sampler {
                 let mut buffer = ctx.acquire(inner.size());
                 input.sample_volume_tree(ctx, &mut buffer, &inner);
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    for _ in 0..volume.size_x {
+                for _ in 0..volume.size_x {
+                    for z in 0..volume.size_z {
                         for y in 0..volume.size_y {
                             out[index] = buffer[inner.index(0, y, z)];
                             index += 1;
@@ -955,8 +957,8 @@ impl Sampler {
                 let mut buffer = ctx.acquire(inner.size());
                 input.sample_volume_tree(ctx, &mut buffer, &inner);
                 let mut index = 0;
-                for _ in 0..volume.size_z {
-                    for x in 0..volume.size_x {
+                for x in 0..volume.size_x {
+                    for _ in 0..volume.size_z {
                         for y in 0..volume.size_y {
                             out[index] = buffer[inner.index(x, y, 0)];
                             index += 1;
@@ -983,11 +985,9 @@ impl Sampler {
                 input.sample_volume_tree(ctx, &mut buffer, &inner);
                 for y in 0..volume.size_y {
                     let value = buffer[inner.index(0, y, 0)];
-                    let mut index = volume.index(0, y, 0);
-                    for _ in 0..volume.size_z {
-                        for _ in 0..volume.size_x {
-                            out[index] = value;
-                            index += volume.size_y as usize;
+                    for x in 0..volume.size_x {
+                        for z in 0..volume.size_z {
+                            out[volume.index(x, y, z)] = value;
                         }
                     }
                 }
@@ -1018,10 +1018,10 @@ impl Sampler {
                 assert!(volume.size_y == 1, "top surface volumes are one block tall");
                 upper_bound.sample_volume_tree(ctx, out, volume);
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    let bz = volume.block_z(z);
-                    for x in 0..volume.size_x {
-                        let bx = volume.block_x(x);
+                for x in 0..volume.size_x {
+                    let bx = volume.block_x(x);
+                    for z in 0..volume.size_z {
+                        let bz = volume.block_z(z);
                         let upper = out[index];
                         out[index] = find_top_surface(
                             ctx,
@@ -1066,10 +1066,10 @@ pub(super) fn select_index(thresholds: &[f32], count: usize, input: f32) -> usiz
 
 fn naive_volume(sampler: &Sampler, ctx: &mut Context, out: &mut [f32], volume: &DensityVolume) {
     let mut index = 0;
-    for z in 0..volume.size_z {
-        let bz = volume.block_z(z);
-        for x in 0..volume.size_x {
-            let bx = volume.block_x(x);
+    for x in 0..volume.size_x {
+        let bx = volume.block_x(x);
+        for z in 0..volume.size_z {
+            let bz = volume.block_z(z);
             for y in 0..volume.size_y {
                 out[index] = sampler.sample_value(ctx, bx, volume.block_y(y), bz);
                 index += 1;
@@ -1162,12 +1162,12 @@ pub(super) fn interpolated_volume(
     eval: &mut dyn FnMut(&mut Context, &mut [f32], &DensityVolume),
     cell_xz: i32,
     cell_y: i32,
-    inv_xz: f32,
+    _inv_xz: f32,
     inv_y: f32,
 ) {
-    let aligned = (volume.step_x == cell_xz || volume.size_x == 1)
-        && (volume.step_y == cell_y || volume.size_y == 1)
-        && (volume.step_z == cell_xz || volume.size_z == 1)
+    let aligned = (volume.size_x == 1 || volume.step_x % cell_xz == 0)
+        && (volume.size_y == 1 || volume.step_y % cell_y == 0)
+        && (volume.size_z == 1 || volume.step_z % cell_xz == 0)
         && floor_mod(volume.min_x, cell_xz) == 0
         && floor_mod(volume.min_y, cell_y) == 0
         && floor_mod(volume.min_z, cell_xz) == 0;
@@ -1183,16 +1183,7 @@ pub(super) fn interpolated_volume(
             [volume.min_x, volume.min_y, volume.min_z],
         );
         let mut buffer = ctx.acquire(blocks.size());
-        interpolate_blocks(
-            ctx,
-            &mut buffer,
-            &blocks,
-            eval,
-            cell_xz,
-            cell_y,
-            inv_xz,
-            inv_y,
-        );
+        interpolate_blocks(ctx, &mut buffer, &blocks, eval, cell_xz, cell_y, inv_y);
         for z in 0..volume.size_z {
             for x in 0..volume.size_x {
                 for y in 0..volume.size_y {
@@ -1203,7 +1194,7 @@ pub(super) fn interpolated_volume(
         }
         ctx.release(buffer);
     } else {
-        interpolate_blocks(ctx, out, volume, eval, cell_xz, cell_y, inv_xz, inv_y);
+        interpolate_blocks(ctx, out, volume, eval, cell_xz, cell_y, inv_y);
     }
 }
 
@@ -1218,7 +1209,6 @@ fn interpolate_blocks(
     eval: &mut dyn FnMut(&mut Context, &mut [f32], &DensityVolume),
     cell_xz: i32,
     cell_y: i32,
-    inv_xz: f32,
     inv_y: f32,
 ) {
     let min_cx = volume.min_x.div_euclid(cell_xz);
@@ -1270,22 +1260,23 @@ fn interpolate_blocks(
                 let x1 = cell_xz.min(volume.size_x - origin[0]) - 1;
                 let y1 = cell_y.min(volume.size_y - origin[1]) - 1;
                 let z1 = cell_xz.min(volume.size_z - origin[2]) - 1;
-                for z in z0..=z1 {
-                    let alpha_z = z as f32 * inv_xz;
-                    let v00 = lerp(alpha_z, v000, v001);
-                    let v01 = lerp(alpha_z, v010, v011);
-                    let v10 = lerp(alpha_z, v100, v101);
-                    let v11 = lerp(alpha_z, v110, v111);
-                    for x in x0..=x1 {
-                        let alpha_x = x as f32 * inv_xz;
-                        let bottom = lerp(alpha_x, v00, v10);
-                        let top = lerp(alpha_x, v01, v11);
+                for x in x0..=x1 {
+                    let alpha_x = x as f32 / cell_xz as f32;
+                    let (cx0, cx1) = (1.0f32 - alpha_x, alpha_x);
+                    let x_y0_z0 = cx0 * v000 + cx1 * v100;
+                    let x_y1_z0 = cx0 * v010 + cx1 * v110;
+                    let x_y0_z1 = cx0 * v001 + cx1 * v101;
+                    let x_y1_z1 = cx0 * v011 + cx1 * v111;
+                    for z in z0..=z1 {
+                        let alpha_z = z as f32 / cell_xz as f32;
+                        let (cz0, cz1) = (1.0f32 - alpha_z, alpha_z);
+                        let bottom = cz0 * x_y0_z0 + cz1 * x_y0_z1;
+                        let top = cz0 * x_y1_z0 + cz1 * x_y1_z1;
                         let step = (top - bottom) * inv_y;
-                        let mut value = bottom + step * y0 as f32;
                         let index = volume.index(origin[0] + x, origin[1] + y0, origin[2] + z);
-                        for slot in &mut out[index..index + (y1 - y0 + 1) as usize] {
-                            *slot = value;
-                            value += step;
+                        let len = (y1 - y0 + 1) as usize;
+                        for (i, slot) in out[index..index + len].iter_mut().enumerate() {
+                            *slot = bottom + step * (y0 + i as i32) as f32;
                         }
                     }
                 }

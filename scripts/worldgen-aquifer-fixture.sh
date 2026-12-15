@@ -9,7 +9,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-version=26.3
+version=26.4
 seed=-5713689679960382707
 block_x=-683
 block_z=2713

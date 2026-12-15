@@ -116,7 +116,7 @@ public class WorldgenReference {
             double[] p = points[i];
             line("simplex_" + i, f(simplex.get(p[0], p[2])));
         }
-        RandomState state = RandomState.create(lookup.lookupOrThrow(Registries.NOISE), 1L,
+        RandomState state = RandomState.createForTesting(lookup.lookupOrThrow(Registries.NOISE), 1L,
             lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD).value());
         Noise continents = state.getOrCreateNoise(Noises.CONTINENTALNESS);
         Noise surface = state.getOrCreateNoise(Noises.SURFACE);
@@ -132,7 +132,7 @@ public class WorldgenReference {
     }
 
     private static RandomState state(HolderLookup.Provider lookup, net.minecraft.resources.ResourceKey<NoiseGeneratorSettings> key, long seed) {
-        return RandomState.create(lookup.lookupOrThrow(Registries.NOISE), seed,
+        return RandomState.createForTesting(lookup.lookupOrThrow(Registries.NOISE), seed,
             lookup.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(key).value());
     }
 

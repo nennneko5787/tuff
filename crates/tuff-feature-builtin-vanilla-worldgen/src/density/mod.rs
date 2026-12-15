@@ -16,7 +16,7 @@ pub use program::{Compiled, Program, ProgramMemo};
 pub use sampler::{BoundSampler, Buf, Context, ContextBuilder, Sampler};
 
 /// A box of sample points: `size` points per axis starting at `min`, `step`
-/// blocks apart. Buffers are laid out y fastest, then x, then z.
+/// blocks apart. Buffers are laid out y fastest, then z, then x.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DensityVolume {
     pub size_x: i32,
@@ -56,7 +56,7 @@ impl DensityVolume {
     }
 
     pub fn index(&self, x: i32, y: i32, z: i32) -> usize {
-        (y + (x + z * self.size_x) * self.size_y) as usize
+        (y + (z + x * self.size_z) * self.size_y) as usize
     }
 
     pub fn block_x(&self, x: i32) -> i32 {

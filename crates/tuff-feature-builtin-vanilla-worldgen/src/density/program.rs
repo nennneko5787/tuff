@@ -665,10 +665,10 @@ impl Op {
                     (None, &*rest[0])
                 };
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    let base_z = volume.block_z(z) as f64 * xz_scale;
-                    for x in 0..volume.size_x {
-                        let base_x = volume.block_x(x) as f64 * xz_scale;
+                for x in 0..volume.size_x {
+                    let base_x = volume.block_x(x) as f64 * xz_scale;
+                    for z in 0..volume.size_z {
+                        let base_z = volume.block_z(z) as f64 * xz_scale;
                         for y in 0..volume.size_y {
                             let nx = base_x + out[index] as f64;
                             let ny = match shift_y {
@@ -716,10 +716,10 @@ impl Op {
             Op::Naive { dst, node } => {
                 let out = &mut *slots[*dst];
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    let bz = volume.block_z(z);
-                    for x in 0..volume.size_x {
-                        let bx = volume.block_x(x);
+                for x in 0..volume.size_x {
+                    let bx = volume.block_x(x);
+                    for z in 0..volume.size_z {
+                        let bz = volume.block_z(z);
                         for y in 0..volume.size_y {
                             out[index] = node.sample_value(ctx, bx, volume.block_y(y), bz);
                             index += 1;
@@ -756,9 +756,10 @@ impl Op {
                     Axis::Z => {
                         for z in 0..volume.size_z {
                             let value = g.compute(volume.block_z(z));
-                            let start = volume.index(0, 0, z);
-                            out[start..start + (volume.size_x * volume.size_y) as usize]
-                                .fill(value);
+                            for x in 0..volume.size_x {
+                                let start = volume.index(x, 0, z);
+                                out[start..start + volume.size_y as usize].fill(value);
+                            }
                         }
                     }
                 }
@@ -907,10 +908,10 @@ impl Op {
                 assert!(volume.size_y == 1, "top surface volumes are one block tall");
                 let out = &mut *slots[*dst];
                 let mut index = 0;
-                for z in 0..volume.size_z {
-                    let bz = volume.block_z(z);
-                    for x in 0..volume.size_x {
-                        let bx = volume.block_x(x);
+                for x in 0..volume.size_x {
+                    let bx = volume.block_x(x);
+                    for z in 0..volume.size_z {
+                        let bz = volume.block_z(z);
                         let upper = out[index];
                         out[index] = find_top_surface(
                             ctx,
@@ -959,8 +960,8 @@ fn exec_slice(
             let mut buffer = ctx.acquire(inner.size());
             input.run(ctx, &mut buffer, &inner);
             let mut index = 0;
-            for z in 0..volume.size_z {
-                for _ in 0..volume.size_x {
+            for _ in 0..volume.size_x {
+                for z in 0..volume.size_z {
                     for y in 0..volume.size_y {
                         out[index] = buffer[inner.index(0, y, z)];
                         index += 1;
@@ -1003,8 +1004,8 @@ fn exec_slice(
             let mut buffer = ctx.acquire(inner.size());
             input.run(ctx, &mut buffer, &inner);
             let mut index = 0;
-            for _ in 0..volume.size_z {
-                for x in 0..volume.size_x {
+            for x in 0..volume.size_x {
+                for _ in 0..volume.size_z {
                     for y in 0..volume.size_y {
                         out[index] = buffer[inner.index(x, y, 0)];
                         index += 1;
