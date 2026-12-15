@@ -986,11 +986,9 @@ mod tests {
             .encode_pois(pos, &sample_pois())
             .unwrap()
             .unwrap();
-        backend
-            .open_region(OVERWORLD, pos.file_region())
-            .unwrap()
-            .write_pois(pos, Some(&poi_blob))
-            .unwrap();
+        let mut store = backend.open_region(OVERWORLD, pos.file_region()).unwrap();
+        store.write_pois(pos, Some(&poi_blob)).unwrap();
+        store.flush().unwrap();
 
         let config = VanillaConfig::new(instance);
         config.write_properties(&sample_properties()).unwrap();

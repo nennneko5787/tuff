@@ -19,7 +19,7 @@ use tuff_nbt::Compound;
 use tuff_world_model::pos::{ChunkPos, FileRegionPos};
 
 pub const NAME: &str = "vanilla";
-use crate::files::{read_nbt_file, safe_replace, write_nbt_file};
+use crate::files::{read_nbt_file, safe_replace, sync_dir, write_nbt_file};
 const SESSION_LOCK: &str = "session.lock";
 /// The save journal's directory inside the world (see [`crate::journal`]).
 pub const JOURNAL_DIR: &str = "tuff-journal";
@@ -609,9 +609,16 @@ impl Documents for VanillaBackend {
     }
 
     fn remove(&self, document: Document<'_>) -> io::Result<()> {
-        match fs::remove_file(self.path(document)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
+        let path = self.path(document);
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                if let Some(dir) = path.parent() {
+                    sync_dir(dir)?;
+                }
+                Ok(())
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
         }
     }
 
@@ -785,10 +792,7 @@ impl WorldBackend for VanillaBackend {
 
     fn write_extra_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
         let target = self.paths.root.join(relative_path(path)?);
-        if let Some(dir) = target.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(target, data)
+        crate::files::atomic_replace(&target, data)
     }
 
     fn remove_extra_file(&self, path: &str) -> io::Result<()> {
@@ -797,6 +801,9 @@ impl WorldBackend for VanillaBackend {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
+        }
+        if let Some(parent) = target.parent() {
+            crate::files::sync_dir(parent)?;
         }
         let mut dir = target.parent();
         while let Some(parent) = dir.filter(|d| *d != self.paths.root) {

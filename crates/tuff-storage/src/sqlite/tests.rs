@@ -524,3 +524,92 @@ fn entity_index_follows_writes_only_when_enabled() {
     }
     assert_eq!(count(&file), 0);
 }
+
+#[tuff_core::watchdog]
+#[test]
+fn the_sqlite_journal_batches_unsynced_records_into_one_sync() {
+    let dir = TestDir::new();
+    let file = database(&dir);
+    let backend = SqliteBackend::open(&file).unwrap();
+    let journal = backend.journal_store().unwrap();
+    assert_eq!(journal.committed().unwrap(), 0);
+    assert!(journal.epochs().unwrap().is_empty());
+
+    journal.append_unsynced(1, b"one-").unwrap();
+    journal.append_unsynced(2, b"two-").unwrap();
+    journal.append_unsynced(1, b"more").unwrap();
+    assert!(journal.records(1).unwrap().is_empty());
+    assert!(journal.epochs().unwrap().is_empty());
+    journal.sync().unwrap();
+    assert_eq!(journal.records(1).unwrap(), b"one-more");
+    assert_eq!(journal.records(2).unwrap(), b"two-");
+    assert_eq!(journal.epochs().unwrap(), [1, 2]);
+
+    journal.append_unsynced(2, b"pending").unwrap();
+    journal.append(2, b"-and-synced").unwrap();
+    assert_eq!(journal.records(2).unwrap(), b"two-pending-and-synced");
+    journal.set_committed(2).unwrap();
+    assert_eq!(journal.committed().unwrap(), 2);
+    journal.remove(1).unwrap();
+    journal.remove(2).unwrap();
+    assert!(journal.epochs().unwrap().is_empty());
+}
+
+#[tuff_core::watchdog]
+#[test]
+fn the_sqlite_journal_rolls_back_an_unfinished_save() {
+    use crate::journal::JournaledBackend;
+
+    let dir = TestDir::new();
+    let file = database(&dir);
+    let pos = ChunkPos::new(1, 2);
+    let open = || {
+        let backend = Arc::new(SqliteBackend::open(&file).unwrap());
+        let store = backend.journal_store().unwrap();
+        JournaledBackend::open(backend, store).unwrap()
+    };
+    {
+        let backend = open();
+        let barrier = backend.journal().barrier();
+        let ticket = barrier.ticket();
+        barrier.seal();
+        ticket.scope(|| {
+            backend
+                .documents()
+                .write(Document::Level, Compound::new().with("n", 1))
+                .unwrap();
+            let mut region = backend.open_region(OVERWORLD, pos.file_region()).unwrap();
+            region.write_chunk(pos, b"old").unwrap();
+            region.flush().unwrap();
+        });
+        ticket.landed();
+        assert_eq!(backend.journal().committed(), 1);
+
+        let barrier = backend.journal().barrier();
+        let ticket = barrier.ticket();
+        barrier.seal();
+        ticket.scope(|| {
+            backend
+                .documents()
+                .write(Document::Level, Compound::new().with("n", 2))
+                .unwrap();
+            let mut region = backend.open_region(OVERWORLD, pos.file_region()).unwrap();
+            region.write_chunk(pos, b"new").unwrap();
+            region.flush().unwrap();
+        });
+        std::mem::forget(ticket);
+    }
+    let backend = open();
+    assert_eq!(backend.journal().committed(), 2);
+    assert_eq!(
+        backend
+            .documents()
+            .read(Document::Level)
+            .unwrap()
+            .unwrap()
+            .get_int("n"),
+        Some(1)
+    );
+    let mut region = backend.open_region(OVERWORLD, pos.file_region()).unwrap();
+    assert_eq!(region.read_chunk(pos).unwrap().unwrap(), b"old");
+}

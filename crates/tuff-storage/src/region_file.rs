@@ -5,6 +5,7 @@
 //! sectors before the header so a crash never leaves the header pointing at
 //! half-written data.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
+use crate::files::{replace_rename, sync_dir};
 use crate::lz4;
 use tuff_nbt::Compression;
 use tuff_world_model::pos::ChunkPos;
@@ -197,7 +199,17 @@ fn write_header_intent(path: &Path, header: &[u8]) -> io::Result<()> {
     data.extend_from_slice(&header_checksum(header).to_be_bytes());
     data.extend_from_slice(&(header.len() as u64).to_be_bytes());
     data.extend_from_slice(header);
-    fs::write(path, data)
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    if let Some(dir) = path.parent() {
+        sync_dir(dir)?;
+    }
+    Ok(())
 }
 
 pub struct RegionFile {
@@ -207,6 +219,14 @@ pub struct RegionFile {
     offsets: Box<[u32; ENTRIES]>,
     timestamps: Box<[u32; ENTRIES]>,
     used: Vec<bool>,
+    /// The in-memory offset table has changes not yet written to the file.
+    dirty: bool,
+    /// Sector ranges no longer used in memory, freed once the new header is
+    /// durable so a crash during the batch still sees the old header's data.
+    retired: Vec<(usize, usize)>,
+    /// Positions whose external `.mcc` file is no longer referenced by the
+    /// pending header and can be removed once that header is durable.
+    remove_external: HashSet<ChunkPos>,
 }
 
 impl RegionFile {
@@ -244,12 +264,15 @@ impl RegionFile {
         let intent_path = header_intent_path(&path);
         match read_header_intent(&intent_path)? {
             Some(intent) => {
-                // A header write did not finish. The intent holds the header
-                // it was about to install; make it the main header first.
-                file.seek(SeekFrom::Start(0))?;
-                file.write_all(&intent)?;
-                file.sync_data()?;
-                header = intent;
+                if intent != header {
+                    // A header write did not finish. The intent holds the
+                    // header it was about to install; make it the main
+                    // header first.
+                    file.seek(SeekFrom::Start(0))?;
+                    file.write_all(&intent)?;
+                    file.sync_data()?;
+                    header = intent;
+                }
                 let _ = fs::remove_file(&intent_path);
             }
             None => {
@@ -264,6 +287,9 @@ impl RegionFile {
             offsets: Box::new([0; ENTRIES]),
             timestamps: Box::new([0; ENTRIES]),
             used: vec![true; HEADER_SECTORS],
+            dirty: false,
+            retired: Vec::new(),
+            remove_external: HashSet::new(),
         };
         let word = |i: usize| u32::from_be_bytes(header[i * 4..i * 4 + 4].try_into().unwrap());
         for i in 0..ENTRIES {
@@ -341,12 +367,12 @@ impl RegionFile {
             return Ok(None);
         }
         let (sector, count) = ((offset >> 8) as usize, (offset & 0xFF) as usize);
-        let mut buf = vec![0u8; count * SECTOR_BYTES];
         self.file
             .seek(SeekFrom::Start((sector * SECTOR_BYTES) as u64))?;
+        let mut header = [0u8; CHUNK_HEADER_BYTES];
         let mut filled = 0;
-        while filled < buf.len() {
-            match self.file.read(&mut buf[filled..])? {
+        while filled < CHUNK_HEADER_BYTES {
+            match self.file.read(&mut header[filled..])? {
                 0 => break,
                 n => filled += n,
             }
@@ -354,8 +380,8 @@ impl RegionFile {
         if filled < CHUNK_HEADER_BYTES {
             return Err(RegionError::Corrupt("truncated chunk header"));
         }
-        let length = u32::from_be_bytes(buf[..4].try_into().unwrap()) as usize;
-        let version = buf[4];
+        let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+        let version = header[4];
         if length == 0 {
             return Err(RegionError::Corrupt("allocated chunk has no stream"));
         }
@@ -371,54 +397,142 @@ impl RegionFile {
             }
             return Ok(Some(RawChunk { compression, data }));
         }
-        let end = CHUNK_HEADER_BYTES - 1 + length;
-        if end > filled {
+        let total = 4u64 + length as u64;
+        if total > (count * SECTOR_BYTES) as u64 {
             return Err(RegionError::Corrupt("truncated chunk stream"));
         }
-        buf.truncate(end);
-        buf.drain(..CHUNK_HEADER_BYTES);
-        Ok(Some(RawChunk {
-            compression,
-            data: buf,
-        }))
+        let data_len = length - 1;
+        let mut data = vec![0u8; data_len];
+        let mut filled = 0;
+        while filled < data_len {
+            match self.file.read(&mut data[filled..])? {
+                0 => return Err(RegionError::Corrupt("truncated chunk stream")),
+                n => filled += n,
+            }
+        }
+        Ok(Some(RawChunk { compression, data }))
     }
 
+    fn write_padding(&mut self, mut len: usize) -> io::Result<()> {
+        const ZEROS: [u8; SECTOR_BYTES] = [0; SECTOR_BYTES];
+        while len > 0 {
+            let n = len.min(SECTOR_BYTES);
+            self.file.write_all(&ZEROS[..n])?;
+            len -= n;
+        }
+        Ok(())
+    }
+
+    fn entry_is_external(&mut self, offset: u32) -> io::Result<bool> {
+        let sector = (offset >> 8) as usize;
+        self.file
+            .seek(SeekFrom::Start((sector * SECTOR_BYTES + 4) as u64))?;
+        let mut version = [0u8; 1];
+        self.file.read_exact(&mut version)?;
+        Ok(version[0] & EXTERNAL_FLAG != 0)
+    }
+
+    fn write_sector(
+        &mut self,
+        sector: usize,
+        count: usize,
+        external: bool,
+        chunk: &RawChunk,
+    ) -> io::Result<()> {
+        self.file
+            .seek(SeekFrom::Start((sector * SECTOR_BYTES) as u64))?;
+        if external {
+            self.file.write_all(&1u32.to_be_bytes())?;
+            self.file
+                .write_all(&[chunk.compression as u8 | EXTERNAL_FLAG])?;
+            self.write_padding(count * SECTOR_BYTES - CHUNK_HEADER_BYTES)?;
+        } else {
+            self.file
+                .write_all(&(chunk.data.len() as u32 + 1).to_be_bytes())?;
+            self.file.write_all(&[chunk.compression as u8])?;
+            self.file.write_all(&chunk.data)?;
+            let used = CHUNK_HEADER_BYTES + chunk.data.len();
+            self.write_padding(count * SECTOR_BYTES - used)?;
+        }
+        Ok(())
+    }
+
+    /// A chunk too large for an inline region sector lives in an `.mcc` file
+    /// with a fixed name, so replacing an already external chunk is a
+    /// two-phase update: first durably clear its header entry, then install
+    /// the new `.mcc` and point a new header at it. A crash between the two
+    /// leaves the chunk absent rather than pointing at mismatched bytes.
+    fn write_external(&mut self, pos: ChunkPos, chunk: &RawChunk) -> io::Result<()> {
+        self.sync()?;
+        let i = index(pos);
+        let old = self.offsets[i];
+        if old != 0 && self.entry_is_external(old)? {
+            self.clear(pos)?;
+            self.sync()?;
+        }
+        let path = self.external_path(pos);
+        let temp = path.with_extension("mcc.new");
+        let staged = (|| -> io::Result<()> {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .open(&temp)?;
+            file.write_all(&chunk.data)?;
+            file.sync_all()?;
+            drop(file);
+            replace_rename(&temp, &path)?;
+            sync_dir(&self.dir)
+        })();
+        if let Err(err) = staged {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        let sector = self.allocate(1);
+        if let Err(err) = self.write_sector(sector, 1, true, chunk) {
+            self.mark(sector, 1, false);
+            return Err(err);
+        }
+        let old = self.offsets[i];
+        self.offsets[i] = ((sector as u32) << 8) | 1;
+        self.timestamps[i] = now_seconds();
+        self.dirty = true;
+        if old != 0 {
+            self.retired
+                .push(((old >> 8) as usize, (old & 0xFF) as usize));
+        }
+        self.remove_external.remove(&pos);
+        self.sync()
+    }
+
+    /// Writes one chunk's body. The header update is deferred to [`Self::sync`]
+    /// so a whole batch of chunks for a region writes and syncs its header
+    /// once, and a crash before the sync leaves the previous header and its
+    /// sectors intact. Oversized chunks are the exception: their `.mcc`
+    /// file is committed immediately.
     pub fn write(&mut self, pos: ChunkPos, chunk: &RawChunk) -> io::Result<()> {
         let i = index(pos);
         let old = self.offsets[i];
         let needed = (CHUNK_HEADER_BYTES + chunk.data.len()).div_ceil(SECTOR_BYTES);
         let external = needed > MAX_INLINE_SECTORS;
-        let count = if external { 1 } else { needed };
-        let mut body = Vec::with_capacity(count * SECTOR_BYTES);
         if external {
-            let path = self.external_path(pos);
-            let temp = path.with_extension("mcc.tmp");
-            fs::write(&temp, &chunk.data)?;
-            fs::rename(&temp, &path)?;
-            body.extend_from_slice(&1u32.to_be_bytes());
-            body.push(chunk.compression as u8 | EXTERNAL_FLAG);
-        } else {
-            body.extend_from_slice(&(chunk.data.len() as u32 + 1).to_be_bytes());
-            body.push(chunk.compression as u8);
-            body.extend_from_slice(&chunk.data);
+            return self.write_external(pos, chunk);
         }
-        body.resize(count * SECTOR_BYTES, 0);
-        let sector = self.allocate(count);
-        self.file
-            .seek(SeekFrom::Start((sector * SECTOR_BYTES) as u64))?;
-        self.file.write_all(&body)?;
-        self.offsets[i] = ((sector as u32) << 8) | count as u32;
+        let sector = self.allocate(needed);
+        if let Err(err) = self.write_sector(sector, needed, false, chunk) {
+            self.mark(sector, needed, false);
+            return Err(err);
+        }
+        self.offsets[i] = ((sector as u32) << 8) | needed as u32;
         self.timestamps[i] = now_seconds();
-        self.write_header()?;
-        if !external {
-            match fs::remove_file(self.external_path(pos)) {
-                Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-                _ => {}
-            }
-        }
+        self.dirty = true;
+        // Keep old sectors allocated until the on-disk header no longer names
+        // them; a later write in this batch must not overwrite them.
         if old != 0 {
-            self.mark((old >> 8) as usize, (old & 0xFF) as usize, false);
+            self.retired
+                .push(((old >> 8) as usize, (old & 0xFF) as usize));
         }
+        self.remove_external.insert(pos);
         Ok(())
     }
 
@@ -430,16 +544,21 @@ impl RegionFile {
         }
         self.offsets[i] = 0;
         self.timestamps[i] = now_seconds();
-        self.write_header()?;
-        match fs::remove_file(self.external_path(pos)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-            _ => {}
-        }
-        self.mark((old >> 8) as usize, (old & 0xFF) as usize, false);
+        self.dirty = true;
+        self.retired
+            .push(((old >> 8) as usize, (old & 0xFF) as usize));
+        self.remove_external.insert(pos);
         Ok(())
     }
 
-    fn write_header(&mut self) -> io::Result<()> {
+    /// Writes and syncs a deferred header and its chunk bodies. A crash
+    /// before this leaves the previous header and its sectors untouched.
+    pub fn sync(&mut self) -> io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        // Make the new chunk bodies durable before the header points at them.
+        self.file.sync_data()?;
         let mut header = Vec::with_capacity(SECTOR_BYTES * HEADER_SECTORS);
         for word in self.offsets.iter().chain(self.timestamps.iter()) {
             header.extend_from_slice(&word.to_be_bytes());
@@ -448,14 +567,39 @@ impl RegionFile {
         write_header_intent(&intent, &header)?;
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(&header)?;
-        // The main header is complete; the intent is no longer needed. If
+        self.file.sync_data()?;
+        self.dirty = false;
+        // The main header is durable; the intent is no longer needed. If
         // removing it fails, the next open applies the same header again.
         let _ = fs::remove_file(intent);
+        let retired = std::mem::take(&mut self.retired);
+        for (sector, count) in retired {
+            self.mark(sector, count, false);
+        }
+        let pending = std::mem::take(&mut self.remove_external);
+        let mut failure = None;
+        for pos in pending {
+            match fs::remove_file(self.external_path(pos)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) if failure.is_none() => failure = Some(err),
+                Err(_) => {}
+            }
+        }
+        if let Some(err) = failure {
+            return Err(err);
+        }
         Ok(())
     }
+}
 
-    pub fn sync(&mut self) -> io::Result<()> {
-        self.file.sync_data()
+impl Drop for RegionFile {
+    fn drop(&mut self) {
+        if self.dirty
+            && let Err(err) = self.sync()
+        {
+            log::warn!("cannot finish writing {}: {err}", self.path.display());
+        }
     }
 }
 
@@ -532,6 +676,7 @@ mod tests {
         assert_eq!(region.read(pos).unwrap().unwrap(), big);
         let small = RawChunk::compress(vec![1, 2, 3]).unwrap();
         region.write(pos, &small).unwrap();
+        region.sync().unwrap();
         region.write(ChunkPos::new(-6, 7), &small).unwrap();
         region.sync().unwrap();
         drop(region);
@@ -559,6 +704,7 @@ mod tests {
         region
             .write(pos, &RawChunk::compress(vec![1]).unwrap())
             .unwrap();
+        region.sync().unwrap();
         assert!(!dir.path().join("c.1.2.mcc").exists());
     }
 
@@ -628,6 +774,7 @@ mod tests {
         };
         let mut region = RegionFile::open(dir.path(), 0, 0, true).unwrap().unwrap();
         region.write(pos, &chunk).unwrap();
+        region.sync().unwrap();
         let path = dir.path().join("r.0.0.mca");
         let mut header = Vec::new();
         for word in region.offsets.iter().chain(region.timestamps.iter()) {
@@ -645,5 +792,86 @@ mod tests {
         let mut region = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
         assert_eq!(region.read(pos).unwrap().unwrap(), chunk);
         assert!(!header_intent_path(&path).exists());
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn header_updates_wait_for_sync() {
+        let dir = TestDir::new();
+        let first = ChunkPos::new(0, 0);
+        let second = ChunkPos::new(1, 0);
+        let chunk = |byte: u8| RawChunk {
+            compression: ChunkCompression::None,
+            data: vec![byte],
+        };
+        let mut region = RegionFile::open(dir.path(), 0, 0, true).unwrap().unwrap();
+        region.write(first, &chunk(1)).unwrap();
+        region.sync().unwrap();
+        region.write(second, &chunk(2)).unwrap();
+        std::mem::forget(region);
+        let mut reopened = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
+        assert_eq!(reopened.read(first).unwrap().unwrap(), chunk(1));
+        assert!(reopened.read(second).unwrap().is_none());
+        reopened.write(second, &chunk(2)).unwrap();
+        reopened.sync().unwrap();
+        drop(reopened);
+        let mut reopened = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
+        assert_eq!(reopened.read(first).unwrap().unwrap(), chunk(1));
+        assert_eq!(reopened.read(second).unwrap().unwrap(), chunk(2));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn deferred_writes_keep_old_sectors_until_sync() {
+        let dir = TestDir::new();
+        let pos = ChunkPos::new(0, 0);
+        let small = |byte: u8| RawChunk {
+            compression: ChunkCompression::None,
+            data: vec![byte; SECTOR_BYTES],
+        };
+        let mut region = RegionFile::open(dir.path(), 0, 0, true).unwrap().unwrap();
+        region.write(pos, &small(1)).unwrap();
+        region.sync().unwrap();
+        let first_sector = region.offsets[index(pos)] >> 8;
+        region.write(pos, &small(2)).unwrap();
+        let second_sector = region.offsets[index(pos)] >> 8;
+        assert_ne!(first_sector, second_sector);
+        let other = ChunkPos::new(1, 0);
+        region.write(other, &small(3)).unwrap();
+        assert_ne!(region.offsets[index(other)] >> 8, first_sector);
+        std::mem::forget(region);
+        let mut reopened = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
+        assert_eq!(reopened.read(pos).unwrap().unwrap(), small(1));
+        assert!(reopened.read(other).unwrap().is_none());
+        reopened.write(pos, &small(2)).unwrap();
+        reopened.sync().unwrap();
+        assert_eq!(reopened.offsets[index(pos)] >> 8, second_sector);
+        reopened.write(other, &small(3)).unwrap();
+        assert_eq!(reopened.offsets[index(other)] >> 8, first_sector);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn external_chunks_can_be_replaced_and_removed() {
+        let dir = TestDir::new();
+        let pos = ChunkPos::new(1, 2);
+        let huge = |byte: u8| RawChunk {
+            compression: ChunkCompression::None,
+            data: vec![byte; MAX_INLINE_SECTORS * SECTOR_BYTES + 1],
+        };
+        let mut region = RegionFile::open(dir.path(), 0, 0, true).unwrap().unwrap();
+        region.write(pos, &huge(7)).unwrap();
+        assert!(dir.path().join("c.1.2.mcc").exists());
+        assert_eq!(region.read(pos).unwrap().unwrap(), huge(7));
+        region.write(pos, &huge(8)).unwrap();
+        assert_eq!(region.read(pos).unwrap().unwrap(), huge(8));
+        assert!(!dir.path().join("c.1.2.mcc.new").exists());
+        drop(region);
+        let mut reopened = RegionFile::open(dir.path(), 0, 0, false).unwrap().unwrap();
+        assert_eq!(reopened.read(pos).unwrap().unwrap(), huge(8));
+        reopened.clear(pos).unwrap();
+        reopened.sync().unwrap();
+        assert!(!dir.path().join("c.1.2.mcc").exists());
+        assert!(reopened.read(pos).unwrap().is_none());
     }
 }

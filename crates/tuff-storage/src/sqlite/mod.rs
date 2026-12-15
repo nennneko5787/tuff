@@ -56,7 +56,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -215,6 +215,9 @@ impl Db {
 /// the server stays one file (see [`crate::journal`]).
 struct SqliteJournal {
     db: Db,
+    /// Records announced with `append_unsynced`, inserted together by the
+    /// next `sync` in one transaction.
+    pending: Mutex<Vec<(u64, Vec<u8>)>>,
 }
 
 const JOURNAL_TABLES: &str = "CREATE TABLE IF NOT EXISTS tuff_save_journal(\
@@ -222,10 +225,30 @@ const JOURNAL_TABLES: &str = "CREATE TABLE IF NOT EXISTS tuff_save_journal(\
      CREATE TABLE IF NOT EXISTS tuff_save_committed(\
      id INTEGER PRIMARY KEY CHECK (id = 0), epoch INTEGER NOT NULL);";
 
+fn sqlite_journal_write(db: &Db, records: Vec<(u64, Vec<u8>)>) -> io::Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    db.run(move |conn| {
+        let tx = conn.transaction()?;
+        {
+            let mut statement =
+                tx.prepare_cached("INSERT INTO tuff_save_journal(epoch, record) VALUES (?1, ?2)")?;
+            for (epoch, record) in records {
+                statement.execute(params![epoch as i64, record])?;
+            }
+        }
+        tx.commit()
+    })
+}
+
 impl SqliteJournal {
     fn open(db: Db) -> io::Result<Self> {
         db.run(|conn| conn.execute_batch(JOURNAL_TABLES))?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            pending: Mutex::new(Vec::new()),
+        })
     }
 }
 
@@ -263,12 +286,24 @@ impl crate::journal::JournalStore for SqliteJournal {
     }
 
     fn append(&self, epoch: u64, record: &[u8]) -> io::Result<()> {
-        let record = record.to_vec();
-        self.db.run(move |conn| {
-            conn.prepare_cached("INSERT INTO tuff_save_journal(epoch, record) VALUES (?1, ?2)")?
-                .execute(params![epoch as i64, record])
-                .map(drop)
-        })
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut records = std::mem::take(&mut *pending);
+        records.push((epoch, record.to_vec()));
+        sqlite_journal_write(&self.db, records)
+    }
+
+    fn append_unsynced(&self, epoch: u64, record: &[u8]) -> io::Result<()> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((epoch, record.to_vec()));
+        Ok(())
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let records = std::mem::take(&mut *pending);
+        sqlite_journal_write(&self.db, records)
     }
 
     fn records(&self, epoch: u64) -> io::Result<Vec<u8>> {

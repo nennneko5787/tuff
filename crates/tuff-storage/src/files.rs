@@ -1,18 +1,92 @@
 //! Whole NBT files on disk, written the way vanilla replaces them.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tuff_nbt::{Compound, Compression, NamedTag, NbtLimits, Tag};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Upper bound on any decompressed NBT file read from the world (level.dat,
 /// saved data, player data). Generous enough for heavily used player files.
 pub const MAX_FILE_NBT_BYTES: usize = 32 * 1024 * 1024;
 
+/// Makes a file creation, rename or removal in `dir` durable.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn temp_path(dir: &Path, name: &str) -> std::path::PathBuf {
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{name}.{}.{}.tmp", std::process::id(), seq))
+}
+
+fn write_durable(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+pub(crate) fn replace_rename(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            match fs::remove_file(to) {
+                Ok(()) => {}
+                Err(remove) if remove.kind() == io::ErrorKind::NotFound => {}
+                Err(remove) => return Err(remove),
+            }
+            fs::rename(from, to)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Replaces `target` with `contents` without keeping a backup: the new bytes
+/// are synced to a temporary file and renamed into place, then the directory
+/// is synced. Used for extra files (data packs, icons) that are not whole
+/// NBT document records.
+pub fn atomic_replace(target: &Path, contents: &[u8]) -> io::Result<()> {
+    let dir = target.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let temp = temp_path(dir, name);
+    let result = (|| {
+        write_durable(&temp, contents)?;
+        replace_rename(&temp, target)?;
+        sync_dir(dir)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 /// Replaces `target` the way vanilla's `Util.safeReplaceFile` does: the new
 /// contents go to a temporary file first, the previous file is kept as
 /// `<target>_old`, and the temporary file is renamed into place.
+///
+/// The previous file is hard-linked into the backup when the filesystem
+/// supports it, so large documents are not copied; otherwise it is copied
+/// and synced. The directory is synced after the renames.
 pub fn safe_replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     let dir = target.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(dir)?;
@@ -20,17 +94,31 @@ pub fn safe_replace(target: &Path, contents: &[u8]) -> io::Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("data");
-    let temp = dir.join(format!("{name}.{}.tmp", std::process::id()));
-    {
-        let mut file = File::create(&temp)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
+    let temp = temp_path(dir, name);
+    let backup = dir.join(format!("{name}_old"));
+    let backup_temp = temp_path(dir, &format!("{name}_old"));
+    let mut backup_temp_exists = false;
+    let result = (|| {
+        write_durable(&temp, contents)?;
+        if target.exists() {
+            if fs::hard_link(target, &backup_temp).is_err() {
+                fs::copy(target, &backup_temp)?;
+                File::open(&backup_temp)?.sync_all()?;
+            }
+            backup_temp_exists = true;
+            replace_rename(&backup_temp, &backup)?;
+            backup_temp_exists = false;
+        }
+        replace_rename(&temp, target)?;
+        sync_dir(dir)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        if backup_temp_exists {
+            let _ = fs::remove_file(&backup_temp);
+        }
     }
-    if target.exists() {
-        let backup = dir.join(format!("{name}_old"));
-        fs::copy(target, &backup)?;
-    }
-    fs::rename(&temp, target)
+    result
 }
 
 /// Reads a gzip-compressed NBT file's root compound. A missing file is `None`.
@@ -147,6 +235,47 @@ pub fn find_available_name(base_dir: &Path, name: &str, suffix: &str) -> io::Res
             return Ok(full);
         }
         count += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn safe_replace_keeps_the_previous_version_and_no_temporary_files() {
+        let dir = TestDir::new();
+        let target = dir.path().join("level.dat");
+        safe_replace(&target, b"one").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"one");
+        safe_replace(&target, b"two").unwrap();
+        safe_replace(&target, b"three").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"three");
+        assert_eq!(fs::read(dir.path().join("level.dat_old")).unwrap(), b"two");
+        assert_eq!(names(dir.path()), ["level.dat", "level.dat_old"]);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn atomic_replace_replaces_files_without_a_backup() {
+        let dir = TestDir::new();
+        let target = dir.path().join("datapacks").join("pack.zip");
+        atomic_replace(&target, b"first").unwrap();
+        atomic_replace(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        assert_eq!(names(target.parent().unwrap()), ["pack.zip"]);
+        assert!(!dir.path().join("datapacks").join("pack.zip_old").exists());
     }
 }
 

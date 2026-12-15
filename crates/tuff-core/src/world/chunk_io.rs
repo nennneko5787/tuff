@@ -1141,11 +1141,34 @@ fn run_io(
             _ => None,
         })
         .collect();
+    // Writes without a save ticket (generated chunks, chunk removal) still
+    // need to hold their journal epoch until the region flush below made
+    // them durable; otherwise a concurrent save could commit and drop the
+    // journal before the backend's deferred batch writes hit disk.
+    let fallback_ticket = if ops
+        .iter()
+        .any(|(_, op)| matches!(op, IoOp::Write { ticket: None, .. } | IoOp::Remove(_)))
+    {
+        backend.save_journal().map(|journal| journal.ticket_now())
+    } else {
+        None
+    };
+    let fallback_epoch = fallback_ticket.as_ref().map(|ticket| ticket.epoch());
+    let prepared: Vec<_> = prepared
+        .into_iter()
+        .map(|mut write| {
+            if write.epoch.is_none() {
+                write.epoch = fallback_epoch;
+            }
+            write
+        })
+        .collect();
     if !prepared.is_empty()
         && let Err(err) = store.prepare_writes(&prepared)
     {
         log::warn!("cannot journal region {region:?} ahead of its writes: {err}");
     }
+    let mut fallback_failed = false;
     for (index, op) in ops {
         let result = match op {
             IoOp::Read(pos) => {
@@ -1192,7 +1215,10 @@ fn run_io(
                 let _span = tuff_timings::span!("chunk_io.write");
                 let scope = |write: &mut dyn FnMut()| match &ticket {
                     Some(ticket) => ticket.scope(write),
-                    None => write(),
+                    None => match &fallback_ticket {
+                        Some(ticket) => ticket.scope(write),
+                        None => write(),
+                    },
                 };
                 counts.writes += 1;
                 counts.bytes_written += blocks.as_ref().map_or(0, |b| b.len() as u64);
@@ -1240,8 +1266,12 @@ fn run_io(
                     ok = false;
                     log::error!("failed to save points of interest {pos:?}: {err}");
                 }
-                if !ok && let Some(ticket) = &ticket {
-                    ticket.fail();
+                if !ok {
+                    match &ticket {
+                        Some(ticket) => ticket.fail(),
+                        None if fallback_ticket.is_some() => fallback_failed = true,
+                        None => {}
+                    }
                 }
                 landing.extend(ticket);
                 IoResult::Written { pos, ok }
@@ -1250,34 +1280,58 @@ fn run_io(
                 let _span = tuff_timings::span!("chunk_io.write");
                 counts.writes += 1;
                 wrote = true;
-                let mut ok = true;
-                if let Err(err) = store.remove_chunk(pos) {
-                    log::error!("failed to delete chunk {pos:?}: {err}");
-                    counts.failures += 1;
-                    ok = false;
-                }
-                for (what, result) in [
-                    ("entities", store.write_entities(pos, None)),
-                    ("points of interest", store.write_pois(pos, None)),
-                ] {
-                    if let Err(err) = result {
-                        log::error!("failed to delete the {what} of chunk {pos:?}: {err}");
+                let mut remove = || {
+                    let mut ok = true;
+                    if let Err(err) = store.remove_chunk(pos) {
+                        log::error!("failed to delete chunk {pos:?}: {err}");
                         counts.failures += 1;
                         ok = false;
                     }
+                    for (what, result) in [
+                        ("entities", store.write_entities(pos, None)),
+                        ("points of interest", store.write_pois(pos, None)),
+                    ] {
+                        if let Err(err) = result {
+                            log::error!("failed to delete the {what} of chunk {pos:?}: {err}");
+                            counts.failures += 1;
+                            ok = false;
+                        }
+                    }
+                    ok
+                };
+                let ok = match &fallback_ticket {
+                    Some(ticket) => ticket.scope(&mut remove),
+                    None => remove(),
+                };
+                if !ok && fallback_ticket.is_some() {
+                    fallback_failed = true;
                 }
                 IoResult::Removed { pos, ok }
             }
         };
         results.push((index, result));
     }
-    if wrote && let Err(err) = tuff_timings::timed!("chunk_io.flush", store.flush()) {
-        log::error!("failed to sync region {region:?}: {err}");
+    let flush_failed = wrote
+        && if let Err(err) = tuff_timings::timed!("chunk_io.flush", store.flush()) {
+            log::error!("failed to sync region {region:?}: {err}");
+            true
+        } else {
+            false
+        };
+    if flush_failed {
         for ticket in &landing {
             ticket.fail();
         }
+        if let Some(ticket) = &fallback_ticket {
+            ticket.fail();
+        }
+    } else if fallback_failed && let Some(ticket) = &fallback_ticket {
+        ticket.fail();
     }
     for ticket in landing {
+        ticket.landed();
+    }
+    if let Some(ticket) = fallback_ticket {
         ticket.landed();
     }
     (results, counts)
