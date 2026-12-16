@@ -2,7 +2,7 @@
 --
 -- Teams are the vanilla scoreboard teams: use `/team create|join|leave|list`
 -- (and `/team modify`) in game. This script reads a player's team with
--- `tuff.player_team` and records beds per team.
+-- `ctx.player.team` and records beds per team.
 --
 --   /beds    list your team's beds
 --
@@ -30,9 +30,9 @@ tuff.log("info", "lua-host team beds loaded")
 tuff.on("join", function(ctx)
     tuff.broadcast(mm("<yellow>" .. ctx.name .. "がワールドに参加しました"))
     ctx.player:show_title("Welcome", "Enjoy your stay", 10, 70, 20)
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team ~= nil then
-        ctx.player:tell(mm("<gray>You are on team <white>" .. team .. "</white>."))
+        ctx.player:tell(mm("<gray>You are on team <white>" .. team.name .. "</white>."))
     end
 end)
 
@@ -45,12 +45,12 @@ tuff.command("beds", function(ctx)
         tuff.broadcast("The /beds command is for players.")
         return
     end
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team == nil then
         ctx.player:tell(mm("<red>You are not on a team."))
         return
     end
-    local entries = beds.entries(team)
+    local entries = beds.entries(team.name)
     if #entries == 0 then
         ctx.player:tell(mm("<gray>Your team has no beds yet."))
     else
@@ -68,22 +68,22 @@ tuff.on("block_place", function(ctx)
     if not util.contains(ctx.state, "_bed[") or not util.contains(ctx.state, "part=foot") then
         return
     end
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team ~= nil then
         local loc = ctx.location
-        beds.add(team, loc.dimension, loc.x, loc.y, loc.z)
+        beds.add(team.name, loc.dimension, loc.x, loc.y, loc.z)
     end
 end)
 
 -- Sleeping in a bed records it for the sleeper's team.
 tuff.on("bed_sleep", function(ctx)
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team == nil then
         return
     end
     local loc = ctx.location
-    beds.add(team, loc.dimension, loc.x, loc.y, loc.z)
-    ctx.player:tell(mm("<gray>Team bed recorded for <white>" .. team .. "</white>."))
+    beds.add(team.name, loc.dimension, loc.x, loc.y, loc.z)
+    ctx.player:tell(mm("<gray>Team bed recorded for <white>" .. team.name .. "</white>."))
 end)
 
 -- Breaking either half of a bed drops it from its team's list.
@@ -97,11 +97,11 @@ end)
 
 -- After a respawn, offer the team's beds.
 tuff.on("respawn", function(ctx)
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team == nil then
         return
     end
-    local entries = beds.entries(team)
+    local entries = beds.entries(team.name)
     if #entries == 0 then
         ctx.player:tell(mm("<gray>No team beds yet. Sleep in one to record it."))
         return
@@ -130,13 +130,13 @@ tuff.on("menu_click", function(ctx)
     if ctx.menu ~= BED_MENU then
         return
     end
-    local team = tuff.player_team(ctx.player)
+    local team = ctx.player.team
     if team == nil then
         ctx.player:close_menu()
         return
     end
-    local entries = beds.entries(team)
-    local index = ctx.slot + 0
+    local entries = beds.entries(team.name)
+    local index = ctx.slot
     local item = entries[index + 1]
     if item == nil then
         return

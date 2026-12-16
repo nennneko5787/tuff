@@ -90,7 +90,7 @@ name is its file name with the directory and `.lua` removed:
 local M = {}
 
 function M.welcome(player)
-    player:tell_minimessage("<yellow>Welcome, " .. player.name .. "!")
+    player:tell({ text = "<yellow>Welcome, " .. player.name .. "!", minimessage = true })
 end
 
 return M
@@ -125,8 +125,8 @@ The host ships two files for [LuaLS](https://luals.github.io/) (the "Lua"
 extension in VSCode):
 
 - `tuff.d.lua` — `---@meta` declarations for the whole API (the `tuff`
-  global, `Player`, `Location`, `MenuItem`, `MessageTable`, `Store`, `Menu`,
-  `EventContext`, `CommandContext`).
+  global, `Player`, `Team`, `Players`, `Teams`, `Location`, `MenuItem`,
+  `MessageTable`, `Store`, `EventContext`, `CommandContext`).
 - `.luarc.json` — LuaLS settings (Lua 5.3, the `tuff`/`require`/`print`
   globals, `workspace.library`).
 
@@ -137,8 +137,8 @@ get:
 - **Argument hints** — parameter names and types as you type, e.g.
   `player:teleport(location)`, `tuff.store.get(key)`.
 - **Type checking** — `player:get_location()` is `Location|nil`,
-  `tuff.store.get(key)` is `string|nil`, `tuff.team_members(name)` is
-  `string[]`, and so on.
+  `tuff.store.get(key)` is `string|nil`, and `team:members()` is
+  `string[]`.
 - **Hover docs** — the field comments above each class.
 
 `tuff.d.lua` is declarations only: the host compiles it as a module but never
@@ -151,11 +151,12 @@ get:
 | `Location` | `x`, `y`, `z` (number), `dimension` (string), `yaw?`, `pitch?` (number) |
 | `MessageTable` | `text` (string), `minimessage?`, `mini?` (boolean) — a MiniMessage message |
 | `MenuItem` | `item` (string), `slot?`, `count?` (integer), `name?` (string), `lore?` (string[]), `components?` (string) |
-| `Player` | `name`, `uuid` (string) + the methods in [Player objects](#player-objects) |
-| `Team` | `name` (string), `members()` / `players()` (function returning `Player[]`) |
+| `Player` | `name`, `uuid` (string), `team` (`Team|nil`) + the methods in [Player objects](#player-objects) |
+| `Team` | `name` (string), `members()` (`string[]`), `players()` (`Player[]`, online players) |
+| `Players` | `online()`, `by_name(name)`, `by_uuid(uuid)` |
+| `Teams` | `all()`, `by_name(name)` |
 | `Store` | `get(key)`, `set(key, value)`, `remove(key)` |
-| `Menu` | `open(player, id, rows, title, items)`, `update(player, slot, item?)`, `close(player)` |
-| `EventContext` | the event fields (see [Events](#events)); `location` is a `Location` |
+| `EventContext` | typed event fields (see [Events](#events)); `location` is a `Location` |
 | `CommandContext` | `name`, `args` (string), `player?` (`Player`) |
 
 A chat message argument is `string | MessageTable`: a plain string, or
@@ -167,10 +168,11 @@ A chat message argument is `string | MessageTable`: a plain string, or
 |---|---|
 | `tuff.log(level, message)` | Write to the server log. Levels: `"info"`, `"warn"`, `"error"`, `"debug"`; anything else is `info`. |
 | `tuff.broadcast(text)` | Send a message to every player. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
-| `tuff.player_by_name(name)` | An online player object, or `nil`. The name must match exactly. |
-| `tuff.player_by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
-| `tuff.teams()` | An array of `Team` objects (vanilla scoreboard teams). |
-| `tuff.team_members(name)` | An array of player names on the scoreboard team `name`. |
+| `tuff.players.online()` | Every online player as a `Player[]`. |
+| `tuff.players.by_name(name)` | An online player object, or `nil`. The name must match exactly. |
+| `tuff.players.by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
+| `tuff.teams.all()` | An array of `Team` objects (vanilla scoreboard teams). |
+| `tuff.teams.by_name(name)` | The `Team` object for that name, or `nil`. |
 | `tuff.block_get(location)` | The block state string at `location` (`{x,y,z,dimension}`), or `nil`. |
 | `tuff.block_set(location, state[, updates])` | Set a block; `updates` defaults to `true`. |
 | `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
@@ -180,7 +182,6 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.store.get(key)` | A persistent string, or `nil`. |
 | `tuff.store.set(key, value)` | Store a string; `nil` removes the key. Returns `true` when stored. |
 | `tuff.store.remove(key)` | Remove a key. Returns `true` when removed. |
-| `tuff.menu.open/update/close` | Chest menus; see below. |
 
 ## Events
 
@@ -190,7 +191,7 @@ function.
 
 The handler receives one context table. Player events put a player object in
 `ctx.player`; the context itself is not a player. Call
-`ctx.player:tell_minimessage(...)`, not `ctx:tell_minimessage(...)`.
+`ctx.player:tell(...)`, not `ctx:tell(...)`.
 
 | Event | Context fields | `ctx.player` |
 |---|---|---|
@@ -204,26 +205,26 @@ The handler receives one context table. Player events put a player object in
 | `block_place_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the use/placement | yes |
 | `bed_sleep` | `location` | yes |
 | `respawn` | `location` | yes |
-| `sneak` | `sneaking` (`"true"`/`"false"`) | yes |
-| `damage` | `damage_type`, `health_lost`, `location` | yes |
+| `sneak` | `sneaking` (boolean) | yes |
+| `damage` | `damage_type`, `health_lost` (number), `location` | yes |
 | `death` | `damage_type`, `location` | yes |
-| `menu_click` | `menu`, `slot`, `click` | yes |
+| `menu_click` | `menu`, `slot` (integer), `click` | yes |
 | `menu_close` | `menu` | yes |
-| `explosion` | `blocks`, `igniter`, `radius`, `location` | no |
-| `player_attack` | `victim`, `kind`, `custom`, `cancelled` | yes |
+| `explosion` | `blocks` (integer), `igniter` (uuid string or `nil`), `radius` (number), `location` | no |
+| `player_attack` | `victim`, `kind`, `custom` (string or `nil`), `cancelled` (boolean) | yes |
 | `inventory_open` | `container` | yes |
 | `inventory_close` | `container` | yes |
-| `inventory_click` | `container`, `slot`, `click`, `item` | yes |
-| `inventory_pickup` | `container`, `slot`, `item` | yes |
-| `inventory_item_move` | `container`, `slot`, `click`, `item` | yes |
-| `inventory_drag` | `container`, `slot`, `item` | yes |
-| `item_drop` / `item_pickup` | `item`, `count` | yes |
+| `inventory_click` | `container`, `slot` (integer), `click`, `item` | yes |
+| `inventory_pickup` | `container`, `slot` (integer), `item` | yes |
+| `inventory_item_move` | `container`, `slot` (integer), `click`, `item` | yes |
+| `inventory_drag` | `container`, `slot` (integer), `item` | yes |
+| `item_drop` / `item_pickup` | `item`, `count` (integer) | yes |
 | `use_item` | `item` | yes |
 | `entity_death` | `entity`, `kind`, `location` | no |
 
-Every context field is a Lua **string**, including coordinates and menu slots.
-Compare a slot as `ctx.slot == "0"`. When an API needs a number, `ctx.slot + 0`
-turns a numeric string into one.
+Context fields use native Lua types: strings, integers/numbers, booleans,
+tables and `nil` for absent optional values. Menu and inventory slots are
+integers, so compare `ctx.slot == 0` directly.
 
 Events that carry a position set `ctx.location` to a table
 `{ x, y, z, dimension, yaw?, pitch? }` with numeric `x`/`y`/`z` (and `yaw`/`pitch`
@@ -248,7 +249,7 @@ teleports the player, or calls `player:set_respawn_point(...)` for next time.
 tuff.log("info", "scripts loaded")
 
 tuff.on("join", function(ctx)
-    ctx.player:tell_minimessage("<green>Welcome, " .. ctx.name .. "!")
+    ctx.player:tell({ text = "<green>Welcome, " .. ctx.name .. "!", minimessage = true })
     ctx.player:show_title("Welcome", "Enjoy your stay", 10, 70, 20)
 end)
 
@@ -284,8 +285,10 @@ end)
 
 ## Player objects
 
-`ctx.player` and `tuff.player_by_name(name)` return a table with `name` and
-`uuid` fields plus these methods:
+`ctx.player` and `tuff.players.by_name(name)` / `tuff.players.by_uuid(uuid)`
+return a Player table with `name`, `uuid`, `team` fields plus these methods.
+Use `player.team.name` for the team name, and `team:members()` for member names
+or `team:players()` for online team members as Player tables.
 
 | Method | Effect |
 |---|---|
@@ -308,8 +311,8 @@ end)
 | `player:clear_effects([effect])` | Clear one effect, or all when omitted. |
 | `player:set_xp(level, points)` | Set experience level and points. |
 | `player:is_sneaking()` | `true` while the player is sneaking (tracked from `sneak` events). |
-| `player:open_menu(id, rows, title, items)` | Open a chest menu for this player (same as `tuff.menu.open`). |
-| `player:update_menu(slot[, item])` | Update one slot; `nil` clears it (same as `tuff.menu.update`). |
+| `player:open_menu(id, rows, title, items)` | Open a chest menu for this player. |
+| `player:update_menu(slot[, item])` | Update one slot; `nil` clears it. |
 | `player:close_menu()` | Close the player's menu. |
 
 Player methods return nothing and swallow errors. An unknown item id, an
@@ -317,7 +320,7 @@ offline player or a missing grant fails silently, so validate what you can and
 keep a `tuff.log` line nearby while developing.
 
 ```lua
-local target = tuff.player_by_name("Steve")
+local target = tuff.players.by_name("Steve")
 if target then
     target:tell("Hello from Lua")
     target:give("minecraft:stone", 64)
@@ -331,7 +334,7 @@ end
 
 `tuff.after(ticks, fn)` runs once; `tuff.every(ticks, fn)` repeats until the
 script is reloaded or unloaded. There are 20 ticks per second. Timer functions
-receive no arguments and no context, so use `tuff.player_by_name` or captured
+receive no arguments and no context, so use `tuff.players.by_name` or captured
 values. There is no cancel function.
 
 ```lua
@@ -352,12 +355,12 @@ happens.
 
 | Call | Result |
 |---|---|
-| `tuff.menu.open(player, id, rows, title, items)` | `true` when opened. `rows` is 1 to 6. |
-| `tuff.menu.update(player, slot, item)` | `true` when updated. `item` is a menu item table, or `nil` to empty the slot. |
-| `tuff.menu.close(player)` | Close the player's menu. |
+| `player:open_menu(id, rows, title, items)` | `true` when opened. `rows` is 1 to 6. |
+| `player:update_menu(slot, item)` | `true` when updated. `item` is a menu item table, or `nil` to empty the slot. |
+| `player:close_menu()` | Close the player's menu. |
 
-`player` may also be a UUID string. `id` is a string you choose; the same value
-appears as `ctx.menu` in the click and close events.
+`id` is a string you choose; the same value appears as `ctx.menu` in the click
+and close events.
 
 An item table has these fields:
 
@@ -381,7 +384,7 @@ tuff.on("chat", function(ctx)
             { item = "minecraft:stone", count = 8, name = "8 Stone", lore = { "Click to buy" } },
             { slot = 8, item = "minecraft:barrier", name = "Close" },
         }
-        if not tuff.menu.open(ctx.player, "shop", 1, "Shop", items) then
+        if not ctx.player:open_menu("shop", 1, "Shop", items) then
             ctx.player:tell("The shop could not be opened.")
         end
     end
@@ -391,10 +394,10 @@ tuff.on("menu_click", function(ctx)
     if ctx.menu ~= "shop" then
         return
     end
-    if ctx.slot == "0" then
+    if ctx.slot == 0 then
         ctx.player:give("minecraft:stone", 8)
-    elseif ctx.slot == "8" then
-        tuff.menu.close(ctx.player)
+    elseif ctx.slot == 8 then
+        ctx.player:close_menu()
     end
 end)
 ```
@@ -425,7 +428,7 @@ the `lua-host` and `minecraft` namespaces):
   plain fallback.
 
 The sample scripts (`main.lua`, `beds.lua`, `util.lua`) use vanilla scoreboard
-teams (`/team create|join|leave|list|modify`) and `tuff.player_team` to record
+teams (`/team create|join|leave|list|modify`) and `player.team` to record
 beds placed or slept in per team, a `/beds` command, and a respawn menu that
 teleports the player to a chosen team bed. The `join`/`leave` handlers
 broadcast the Japanese messages `<name>がワールドに参加しました` /
@@ -464,8 +467,8 @@ the server log; use `tuff.log`.
 - Commands registered from Lua are added when the plugin loads; a command added
   at runtime (after a hot reload) is live, but the client's tab-completion may
   need a reconnect to see it.
-- No block or world reads or writes, entity queries, inventory reads, or a list
-  of online players (look players up by name or uuid).
+- No entity queries or inventory reads; online players are available through
+  `tuff.players.online()` (and by name/uuid).
 - Only `chat`, `command`, `block_break_pre` and `block_place_pre` can cancel;
   every other event observes, and no event can change its action.
 - No asynchronous work; timers are the only deferral.
@@ -485,11 +488,11 @@ the server log; use `tuff.log`.
 | Nothing happens | `files` and `player-write` grants, the script directory `plugins/lua-host/files/`, a root `main.lua`, and the server log. |
 | `lua-host: main.lua error: ...` | Any `.lua` file under the directory can have the syntax error, even one nothing requires. |
 | `module not found` | The module is a `.lua` file, `require` uses its base name without the suffix, and the names are unique. |
-| MiniMessage tags show up literally | Use `tell_minimessage`; titles, action bars, broadcasts and menus are plain text. |
+| MiniMessage tags show up literally | Use a message table `{ text = "...", minimessage = true }` with `tell`/`broadcast`/`action_bar`/`title`; titles and action bars convert to legacy formatting, menus are plain text. |
 | `ctx:tell` is nil | The context is not a player. Use `ctx.player:tell`. |
 | A chat handler stopped working | A later `tuff.on("chat", ...)` replaced it. |
 | A menu will not open | Check the grants, item id, count, lore count and text length. |
-| A menu click compares wrong | `ctx.slot` is a string; compare it with `"0"`, or use `ctx.slot + 0`. |
+| A menu click compares wrong | `ctx.slot` is an integer; compare it with `0` directly. |
 | The Team Bed recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
 | Default join/leave lines still show | The `content` grant (and the `minecraft` namespace) is missing, so the lang override was dropped. |
 

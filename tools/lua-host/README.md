@@ -39,7 +39,7 @@ If the plugin was already loaded when you granted, run
 `/tuff plugin reload lua-host` so it reads the scripts.
 
 The sample scripts use the vanilla scoreboard teams (`/team create|join|...`)
-and `tuff.player_team`: placing or sleeping in a bed records it for the
+and a player's team via `player.team`: placing or sleeping in a bed records it for the
 player's team, a `/beds` command lists them, and on respawn the player picks
 one of the team's beds to teleport to.
 

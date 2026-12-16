@@ -9,21 +9,17 @@
 //! The `tuff` API:
 //!   tuff.log(level, message)        -- write to the server log
 //!   tuff.broadcast(text)            -- message every player; a string is plain,
-//!                                   --   a table `{ text = "...", minimessage = true }`
-//!                                   --   is parsed as MiniMessage
-//!   tuff.on(event, handler)         -- register a handler for "chat",
-//!                                   --   "command", "join", "leave",
-//!                                   --   "block_break", "block_place",
-//!                                   --   "block_break_pre", "block_place_pre",
-//!                                   --   "bed_sleep", "respawn", "sneak",
-//!                                   --   "damage", "death", "menu_click",
-//!                                   --   "menu_close"
-//!                                   --   chat, command and the two pre-events
-//!                                   --   may call `ctx:cancel()`
-//!   tuff.player_by_name(name)       -- a player object, or nil
-//!   tuff.player_by_uuid(uuid)       -- a player object, or nil
-//!   tuff.player_team(player)        -- the vanilla scoreboard team name, or nil
-//!   tuff.team_members(name)         -- an array of player names on that team
+//!                                   --   `{ text = "...", minimessage = true }` is MiniMessage
+//!   tuff.on(event, handler)         -- register an event handler; the handler
+//!                                   --   gets a context table with native Lua
+//!                                   --   values (strings, numbers, booleans, nil,
+//!                                   --   Location, Player tables). chat, command
+//!                                   --   and the pre-events may call `ctx:cancel()`.
+//!   tuff.players.online()           -- every online player object
+//!   tuff.players.by_name(name)      -- an online player object, or nil
+//!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
+//!   tuff.teams.all()                -- every scoreboard Team object
+//!   tuff.teams.by_name(name)        -- a Team object, or nil
 //!   tuff.command(name, handler)     -- register a slash command `/name`; the
 //!                                   --   handler gets `{ name, args, player }`
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
@@ -31,16 +27,13 @@
 //!   tuff.store.get(key)             -- a persistent string, or nil
 //!   tuff.store.set(key, value)      -- store a string; false when refused
 //!   tuff.store.remove(key)          -- remove a key; false when refused
-//!   tuff.menu.open(player, id, rows, title, items) -- open a chest menu
-//!   tuff.menu.update(player, slot, item)           -- change one slot (nil clears)
-//!   tuff.menu.close(player)                        -- close the menu
 //!   require("name")                 -- load a module (a .lua file) once
 //!
-//! A player object (from `tuff.player_by_name` or the `player` field of an
-//! event) has `name`/`uuid` fields and methods: `tell`, `title`, `show_title`, `clear_title`, `action_bar`, `give`, `take`,
-//! `clear_inventory`, `heal`, `set_game_mode`, `teleport`,
-//! `set_respawn_point`, `is_sneaking`, `open_menu`, `update_menu`,
-//! `close_menu`.
+//! A player object (from `tuff.players.*` or the `player` field of an event)
+//! has `name`/`uuid` fields, `team` (a Team object or nil), and the action
+//! methods; per-player chest menus are the `open_menu`/`update_menu`/
+//! `close_menu` player methods. A Team object has `name`, `members()` (names)
+//! and `players()` (online Player objects).
 //!
 //! A menu item is a table `{ item = "minecraft:stone", count = 1,
 //! name = "Stone", lore = { "A line" }, components = "{}", slot = 0 }`;
@@ -233,6 +226,38 @@ fn pop_opt_i32(stack: &mut Stack) -> Option<i32> {
     }
 }
 
+/// Pops an optional boolean, using `default` when absent or nil.
+fn pop_bool_default(stack: &mut Stack, default: bool) -> bool {
+    match stack.pop_front() {
+        Value::Boolean(value) => value,
+        Value::Nil => default,
+        _ => default,
+    }
+}
+
+/// A typed event-context field. Event fields use native Lua values instead
+/// of passing every number and boolean as a string.
+enum Field {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Nil,
+}
+
+impl Field {
+    fn set<'gc>(&self, ctx: Context<'gc>, table: Table<'gc>, key: &str) {
+        let value = match self {
+            Field::Str(text) => Value::from(piccolo::String::from_slice(&ctx, text)),
+            Field::Int(value) => Value::Integer(*value),
+            Field::Float(value) => Value::Number(*value),
+            Field::Bool(value) => Value::Boolean(*value),
+            Field::Nil => Value::Nil,
+        };
+        table.set(ctx, key.to_owned(), value).ok();
+    }
+}
+
 /// Reads a string field from a Lua table, if present.
 fn table_string<'gc>(ctx: Context<'gc>, table: &Table<'gc>, key: &str) -> Option<String> {
     match table.get(ctx, key.to_owned()) {
@@ -259,7 +284,8 @@ fn level_of(name: &str) -> Level {
     }
 }
 
-/// Builds a Team table: `{ name, members(), players() }`.
+/// Builds a Team table: `{ name, members(), players() }`. `members()`
+/// returns the team's member names and `players()` the online Player objects.
 fn team_table<'gc>(ctx: Context<'gc>, name: &str) -> Table<'gc> {
     let team = Table::new(&ctx);
     team.set(ctx, "name", piccolo::String::from_slice(&ctx, name))
@@ -272,19 +298,42 @@ fn team_table<'gc>(ctx: Context<'gc>, name: &str) -> Table<'gc> {
         };
         let members = Table::new(&ctx);
         for (index, member) in world::team_members(&name).into_iter().enumerate() {
-            let value = match world::player_by_name(&member) {
-                Some(player) => {
-                    Value::from(player_table(ctx, &player.name, &player.uuid.to_string()))
-                }
-                None => Value::Nil,
-            };
-            members.set(ctx, (index + 1) as i64, value).ok();
+            members
+                .set(
+                    ctx,
+                    (index + 1) as i64,
+                    Value::from(piccolo::String::from_slice(&ctx, &member)),
+                )
+                .ok();
         }
         stack.push_back(Value::from(members));
         Ok(CallbackReturn::Return)
     });
     team.set(ctx, "members", Value::from(members_cb)).ok();
-    team.set(ctx, "players", Value::from(members_cb)).ok();
+    let players_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let name = match &self_value {
+            Value::Table(self_table) => table_string(ctx, self_table, "name").unwrap_or_default(),
+            _ => String::new(),
+        };
+        let players = Table::new(&ctx);
+        let mut index = 1i64;
+        for member in world::team_members(&name) {
+            if let Some(player) = world::player_by_name(&member) {
+                players
+                    .set(
+                        ctx,
+                        index,
+                        Value::from(player_table(ctx, &player.name, &player.uuid.to_string())),
+                    )
+                    .ok();
+                index += 1;
+            }
+        }
+        stack.push_back(Value::from(players));
+        Ok(CallbackReturn::Return)
+    });
+    team.set(ctx, "players", Value::from(players_cb)).ok();
     team
 }
 
@@ -839,13 +888,14 @@ fn install_tuff(ctx: Context) {
             return Ok(CallbackReturn::Return);
         };
         let state = pop_string(&mut stack);
-        let updates = matches!(stack.pop_front(), Value::Boolean(true));
+        let updates = pop_bool_default(&mut stack, true);
         let applied = tuff_plugin_sdk::block_set(&dimension, [x, y, z], &state, updates).is_ok();
         stack.push_back(Value::Boolean(applied));
         Ok(CallbackReturn::Return)
     });
     tuff.set(ctx, "block_set", Value::from(block_set_cb)).ok();
 
+    let players = Table::new(&ctx);
     let player_by_name_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let name = pop_string(&mut stack);
         match world::player_by_name(&name) {
@@ -857,7 +907,9 @@ fn install_tuff(ctx: Context) {
         }
         Ok(CallbackReturn::Return)
     });
-    tuff.set(ctx, "player_by_name", Value::from(player_by_name_cb)).ok();
+    players
+        .set(ctx, "by_name", Value::from(player_by_name_cb))
+        .ok();
 
     let player_by_uuid_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let uuid = pop_string(&mut stack);
@@ -873,41 +925,60 @@ fn install_tuff(ctx: Context) {
         }
         Ok(CallbackReturn::Return)
     });
-    tuff.set(ctx, "player_by_uuid", Value::from(player_by_uuid_cb)).ok();
+    players
+        .set(ctx, "by_uuid", Value::from(player_by_uuid_cb))
+        .ok();
 
-    let player_team_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let who = stack.pop_front();
-        match uuid_arg(ctx, &who).and_then(|uuid| world::team_of(&uuid)) {
-            Some(team) => stack.into_back(ctx, team),
-            None => stack.push_back(Value::Nil),
+    let online_players_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let list = Table::new(&ctx);
+        for (index, player) in tuff_plugin_sdk::players::online()
+            .into_iter()
+            .enumerate()
+        {
+            list.set(
+                ctx,
+                (index + 1) as i64,
+                Value::from(player_table(ctx, &player.name, &player.uuid.to_string())),
+            )
+            .ok();
         }
+        stack.push_back(Value::from(list));
         Ok(CallbackReturn::Return)
     });
-    tuff.set(ctx, "player_team", Value::from(player_team_cb)).ok();
+    players
+        .set(ctx, "online", Value::from(online_players_cb))
+        .ok();
+    tuff.set(ctx, "players", Value::from(players)).ok();
 
-    let team_members_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let name = pop_string(&mut stack);
-        let members = Table::new(&ctx);
-        for (index, member) in world::team_members(&name).into_iter().enumerate() {
-            let value = piccolo::String::from_slice(&ctx, member);
-            members.set(ctx, (index + 1) as i64, value).ok();
-        }
-        stack.push_back(Value::from(members));
-        Ok(CallbackReturn::Return)
-    });
-    tuff.set(ctx, "team_members", Value::from(team_members_cb)).ok();
-
-    let teams_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let teams = Table::new(&ctx);
+    let teams = Table::new(&ctx);
+    let teams_all_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let list = Table::new(&ctx);
         for (index, name) in world::teams().into_iter().enumerate() {
-            teams
-                .set(ctx, (index + 1) as i64, Value::from(team_table(ctx, &name)))
-                .ok();
+            list.set(
+                ctx,
+                (index + 1) as i64,
+                Value::from(team_table(ctx, &name)),
+            )
+            .ok();
         }
-        stack.push_back(Value::from(teams));
+        stack.push_back(Value::from(list));
         Ok(CallbackReturn::Return)
     });
-    tuff.set(ctx, "teams", Value::from(teams_cb)).ok();
+    teams.set(ctx, "all", Value::from(teams_all_cb)).ok();
+
+    let team_by_name_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let name = pop_string(&mut stack);
+        if world::teams().into_iter().any(|team| team == name) {
+            stack.push_back(Value::from(team_table(ctx, &name)));
+        } else {
+            stack.push_back(Value::Nil);
+        }
+        Ok(CallbackReturn::Return)
+    });
+    teams
+        .set(ctx, "by_name", Value::from(team_by_name_cb))
+        .ok();
+    tuff.set(ctx, "teams", Value::from(teams)).ok();
 
     let after_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let ticks = pop_u64(&mut stack);
@@ -945,70 +1016,7 @@ fn install_tuff(ctx: Context) {
     });
     tuff.set(ctx, "every", Value::from(every_cb)).ok();
 
-    let menu = Table::new(&ctx);
 
-    let open_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let who = stack.pop_front();
-        let id = pop_string(&mut stack);
-        let rows = pop_opt_u32(&mut stack).unwrap_or(1).clamp(1, 6) as u8;
-        let title = pop_string(&mut stack);
-        let items = stack.pop_front();
-        let opened = uuid_arg(ctx, &who).map(|uuid| {
-            let opened =
-                tuff_plugin_sdk::menu::open(&uuid, &id, rows, &title, &menu_items(ctx, &items))
-                    .is_ok();
-            if opened {
-                let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return opened };
-                let menus: Table = match tuff.get(ctx, "_menus") { Value::Table(t) => t, _ => return opened };
-                let per_player: Table = match menus.get(ctx, uuid.clone()) {
-                    Value::Table(t) => t,
-                    _ => Table::new(&ctx),
-                };
-                let meta = Table::new(&ctx);
-                meta.set(ctx, "rows", i64::from(rows)).ok();
-                meta.set(ctx, "title", piccolo::String::from_slice(&ctx, &title)).ok();
-                meta.set(ctx, "items", items).ok();
-                per_player.set(ctx, id.clone(), Value::from(meta)).ok();
-                menus.set(ctx, uuid.clone(), Value::from(per_player)).ok();
-                let open: Table = match tuff.get(ctx, "_open") { Value::Table(t) => t, _ => return opened };
-                open.set(ctx, uuid, id).ok();
-            }
-            opened
-        }).unwrap_or(false);
-        stack.push_back(Value::Boolean(opened));
-        Ok(CallbackReturn::Return)
-    });
-    menu.set(ctx, "open", Value::from(open_cb)).ok();
-
-    let update_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let who = stack.pop_front();
-        let slot = pop_opt_u32(&mut stack).unwrap_or(255).min(255) as u8;
-        let item = stack.pop_front();
-        let parsed = match &item {
-            Value::Nil => Some(None),
-            value => menu_item(ctx, value, slot).map(Some),
-        };
-        let updated = match (uuid_arg(ctx, &who), parsed) {
-            (Some(uuid), Some(item)) => {
-                tuff_plugin_sdk::menu::update_slot(&uuid, slot, item.as_ref()).is_ok()
-            }
-            _ => false,
-        };
-        stack.push_back(Value::Boolean(updated));
-        Ok(CallbackReturn::Return)
-    });
-    menu.set(ctx, "update", Value::from(update_cb)).ok();
-
-    let close_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let who = stack.pop_front();
-        if let Some(uuid) = uuid_arg(ctx, &who) {
-            tuff_plugin_sdk::menu::close(&uuid);
-        }
-        Ok(CallbackReturn::Return)
-    });
-    menu.set(ctx, "close", Value::from(close_cb)).ok();
-
-    tuff.set(ctx, "menu", Value::from(menu)).ok();
 
     let storage = Table::new(&ctx);
 
@@ -1078,7 +1086,7 @@ fn install_tuff(ctx: Context) {
 fn call_handler(
     lua: &mut Lua,
     event: &str,
-    fields: &[(&str, String)],
+    fields: &[(&str, Field)],
     player: Option<(&str, &str)>,
     location: Option<(&str, f64, f64, f64)>,
 ) -> bool {
@@ -1092,7 +1100,7 @@ fn call_handler(
         let function = Function::from_value(ctx, handler).map_err(|e| e.to_string())?;
         let table = Table::new(&ctx);
         for (key, value) in fields {
-            table.set(ctx, (*key).to_owned(), value.clone()).ok();
+            value.set(ctx, table, *key);
         }
         let cancel_cb = Callback::from_fn(&ctx, |_ctx, _exec, _stack| {
             let _ = tuff_plugin_sdk::events::cancel_event();
@@ -1334,8 +1342,8 @@ fn read_sources_sync() -> HashMap<String, String> {
     out
 }
 
-fn block_fields(change: &tuff_plugin_sdk::types::BlockChange) -> Vec<(&'static str, String)> {
-    vec![("state", change.state.clone())]
+fn block_state_field(state: &str) -> [(&'static str, Field); 1] {
+    [("state", Field::Str(state.to_owned()))]
 }
 
 fn player_fields(player: &tuff_plugin_sdk::types::Player) -> (String, String) {
@@ -1353,7 +1361,10 @@ impl Plugin for LuaHost {
                 call_handler(
                     lua,
                     "chat",
-                    &[("name", name.clone()), ("message", chat.message.clone())],
+                    &[
+                        ("name", Field::Str(name.clone())),
+                        ("message", Field::Str(chat.message.clone())),
+                    ],
                     Some((&name, &uuid)),
                     None,
                 );
@@ -1367,8 +1378,9 @@ impl Plugin for LuaHost {
                     lua,
                     "command",
                     &[
-                        ("command", command.message.clone()),
-                        ("message", command.message.clone()),
+                        ("name", Field::Str(name.clone())),
+                        ("command", Field::Str(command.message.clone())),
+                        ("message", Field::Str(command.message.clone())),
                     ],
                     Some((&name, &uuid)),
                     None,
@@ -1379,7 +1391,13 @@ impl Plugin for LuaHost {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
             let handled = with_lua(|lua| {
-                call_handler(lua, "join", &[("name", name.clone())], Some((&name, &uuid)), None)
+                call_handler(
+                    lua,
+                    "join",
+                    &[("name", Field::Str(name.clone()))],
+                    Some((&name, &uuid)),
+                    None,
+                )
             })
             .unwrap_or(false);
             if !handled {
@@ -1390,7 +1408,13 @@ impl Plugin for LuaHost {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
             let handled = with_lua(|lua| {
-                call_handler(lua, "leave", &[("name", name.clone())], Some((&name, &uuid)), None)
+                call_handler(
+                    lua,
+                    "leave",
+                    &[("name", Field::Str(name.clone()))],
+                    Some((&name, &uuid)),
+                    None,
+                )
             })
             .unwrap_or(false);
             if !handled {
@@ -1415,7 +1439,7 @@ impl Plugin for LuaHost {
                 tuff_plugin_sdk::types::StateChange::Sneak(sneak) => {
                     let name = sneak.player.name.clone();
                     let uuid = sneak.player.uuid.to_string();
-                    let fields = vec![("sneaking", sneak.sneaking.to_string())];
+                    let fields = [("sneaking", Field::Bool(sneak.sneaking))];
                     with_lua(|lua| {
                         mark_sneak(lua, &uuid, sneak.sneaking);
                         call_handler(lua, "sneak", &fields, Some((&name, &uuid)), None);
@@ -1427,9 +1451,9 @@ impl Plugin for LuaHost {
         on::<ev::PlayerHurt>(|damage| {
             let name = damage.player.name.clone();
             let uuid = damage.player.uuid.to_string();
-            let fields = vec![
-                ("damage_type", damage.damage_type.clone()),
-                ("health_lost", damage.health_lost.to_string()),
+            let fields = [
+                ("damage_type", Field::Str(damage.damage_type.clone())),
+                ("health_lost", Field::Float(f64::from(damage.health_lost))),
             ];
             let location = Some((
                 damage.dimension.as_str(),
@@ -1444,7 +1468,7 @@ impl Plugin for LuaHost {
         on::<ev::PlayerDeath>(|death| {
             let name = death.player.name.clone();
             let uuid = death.player.uuid.to_string();
-            let fields = vec![("damage_type", death.damage_type.clone())];
+            let fields = [("damage_type", Field::Str(death.damage_type.clone()))];
             let location = Some((
                 death.dimension.as_str(),
                 death.pos.x,
@@ -1456,10 +1480,15 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::Explosion>(|explosion| {
-            let fields = vec![
-                ("blocks", explosion.blocks.to_string()),
-                ("igniter", explosion.igniter.map(|id| id.to_string()).unwrap_or_default()),
-                ("radius", explosion.radius.to_string()),
+            let fields = [
+                ("blocks", Field::Int(i64::from(explosion.blocks))),
+                (
+                    "igniter",
+                    explosion
+                        .igniter
+                        .map_or(Field::Nil, |id| Field::Str(id.to_string())),
+                ),
+                ("radius", Field::Float(explosion.radius)),
             ];
             let location = Some((
                 explosion.dimension.as_str(),
@@ -1474,11 +1503,17 @@ impl Plugin for LuaHost {
         on::<ev::PlayerAttack>(|attack| {
             let name = attack.player.name.clone();
             let uuid = attack.player.uuid.to_string();
-            let fields = vec![
-                ("victim", attack.victim.to_string()),
-                ("kind", attack.kind.clone()),
-                ("custom", attack.custom.clone().unwrap_or_default()),
-                ("cancelled", attack.cancelled.to_string()),
+            let fields = [
+                ("victim", Field::Str(attack.victim.to_string())),
+                ("kind", Field::Str(attack.kind.clone())),
+                (
+                    "custom",
+                    attack
+                        .custom
+                        .clone()
+                        .map_or(Field::Nil, |custom| Field::Str(custom)),
+                ),
+                ("cancelled", Field::Bool(attack.cancelled)),
             ];
             with_lua(|lua| {
                 call_handler(lua, "player_attack", &fields, Some((&name, &uuid)), None);
@@ -1487,7 +1522,7 @@ impl Plugin for LuaHost {
         on::<ev::InventoryOpen>(|window| {
             let name = window.player.name.clone();
             let uuid = window.player.uuid.to_string();
-            let fields = vec![("container", window.container.clone())];
+            let fields = [("container", Field::Str(window.container.clone()))];
             with_lua(|lua| {
                 call_handler(lua, "inventory_open", &fields, Some((&name, &uuid)), None);
             });
@@ -1514,11 +1549,11 @@ impl Plugin for LuaHost {
                 .unwrap_or_default()
             })
             .unwrap_or_default();
-            let fields = vec![
-                ("container", click.container.clone()),
-                ("slot", slot.to_string()),
-                ("click", kind.to_owned()),
-                ("item", item),
+            let fields = [
+                ("container", Field::Str(click.container.clone())),
+                ("slot", Field::Int(i64::from(slot))),
+                ("click", Field::Str(kind.to_owned())),
+                ("item", Field::Str(item)),
             ];
             let event = match kind {
                 "pickup" => "inventory_pickup",
@@ -1533,7 +1568,7 @@ impl Plugin for LuaHost {
         on::<ev::InventoryClose>(|close| {
             let name = close.player.name.clone();
             let uuid = close.player.uuid.to_string();
-            let fields = vec![("container", close.container.clone())];
+            let fields = [("container", Field::Str(close.container.clone()))];
             with_lua(|lua| {
                 call_handler(lua, "inventory_close", &fields, Some((&name, &uuid)), None);
             });
@@ -1541,9 +1576,9 @@ impl Plugin for LuaHost {
         on::<ev::ItemDrop>(|action| {
             let name = action.player.name.clone();
             let uuid = action.player.uuid.to_string();
-            let fields = vec![
-                ("item", action.item.clone()),
-                ("count", action.count.to_string()),
+            let fields = [
+                ("item", Field::Str(action.item.clone())),
+                ("count", Field::Int(i64::from(action.count))),
             ];
             with_lua(|lua| {
                 call_handler(lua, "item_drop", &fields, Some((&name, &uuid)), None);
@@ -1552,9 +1587,9 @@ impl Plugin for LuaHost {
         on::<ev::ItemPickup>(|action| {
             let name = action.player.name.clone();
             let uuid = action.player.uuid.to_string();
-            let fields = vec![
-                ("item", action.item.clone()),
-                ("count", action.count.to_string()),
+            let fields = [
+                ("item", Field::Str(action.item.clone())),
+                ("count", Field::Int(i64::from(action.count))),
             ];
             with_lua(|lua| {
                 call_handler(lua, "item_pickup", &fields, Some((&name, &uuid)), None);
@@ -1563,15 +1598,15 @@ impl Plugin for LuaHost {
         on::<ev::UseItem>(|use_item| {
             let name = use_item.player.name.clone();
             let uuid = use_item.player.uuid.to_string();
-            let fields = vec![("item", use_item.item.clone())];
+            let fields = [("item", Field::Str(use_item.item.clone()))];
             with_lua(|lua| {
                 call_handler(lua, "use_item", &fields, Some((&name, &uuid)), None);
             });
         })?;
         on::<ev::EntityDeath>(|entity| {
-            let fields = vec![
-                ("entity", entity.uuid.to_string()),
-                ("kind", entity.kind.clone()),
+            let fields = [
+                ("entity", Field::Str(entity.uuid.to_string())),
+                ("kind", Field::Str(entity.kind.clone())),
             ];
             let location = Some((
                 entity.dimension.as_str(),
@@ -1584,7 +1619,7 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::BlockBreak>(|change| {
-            let fields = block_fields(change);
+            let fields = block_state_field(&change.state);
             let who = change.player.as_ref().map(player_fields);
             let location = Some((
                 change.dimension.as_str(),
@@ -1604,7 +1639,7 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::BlockPlace>(|change| {
-            let fields = block_fields(change);
+            let fields = block_state_field(&change.state);
             let who = change.player.as_ref().map(player_fields);
             let location = Some((
                 change.dimension.as_str(),
@@ -1624,9 +1659,9 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::LeftClick>(|click| {
-            let fields = vec![
-                ("state", click.state.clone()),
-                ("face", format!("{:?}", click.face)),
+            let fields = [
+                ("state", Field::Str(click.state.clone())),
+                ("face", Field::Str(format!("{:?}", click.face))),
             ];
             let who = player_fields(&click.player);
             let location = Some((
@@ -1646,9 +1681,9 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::RightClick>(|click| {
-            let fields = vec![
-                ("state", click.state.clone()),
-                ("face", format!("{:?}", click.face)),
+            let fields = [
+                ("state", Field::Str(click.state.clone())),
+                ("face", Field::Str(format!("{:?}", click.face))),
             ];
             let who = player_fields(&click.player);
             let location = Some((
@@ -1692,10 +1727,10 @@ impl Plugin for LuaHost {
                 tuff_plugin_sdk::menu::MenuClickKind::Double => "double",
                 tuff_plugin_sdk::menu::MenuClickKind::Drag => "drag",
             };
-            let fields = vec![
-                ("menu", click.menu.clone()),
-                ("slot", click.slot.to_string()),
-                ("click", kind.to_owned()),
+            let fields = [
+                ("menu", Field::Str(click.menu.clone())),
+                ("slot", Field::Int(i64::from(click.slot))),
+                ("click", Field::Str(kind.to_owned())),
             ];
             let who = player_fields(&click.player);
             with_lua(|lua| {
@@ -1703,7 +1738,7 @@ impl Plugin for LuaHost {
             });
         })?;
         on::<ev::MenuClose>(|close| {
-            let fields = vec![("menu", close.menu.clone())];
+            let fields = [("menu", Field::Str(close.menu.clone()))];
             let who = player_fields(&close.player);
             with_lua(|lua| {
                 call_handler(lua, "menu_close", &fields, Some((&who.0, &who.1)), None);

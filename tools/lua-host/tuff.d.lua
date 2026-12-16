@@ -28,7 +28,7 @@
 
 ---@class Team
 ---@field name string
----@field members fun(self: Team): Player[]
+---@field members fun(self: Team): string[]
 ---@field players fun(self: Team): Player[]
 
 ---@class Player
@@ -45,8 +45,8 @@
 ---@field clear_inventory fun(self: Player): nil
 ---@field heal fun(self: Player, health?: number, food?: integer): nil
 ---@field set_game_mode fun(self: Player, mode: "survival"|"creative"|"adventure"|"spectator"): nil
----@field teleport fun(self: Player, location: Location|dimension: string, x?: number, y?: number, z?: number, yaw?: number, pitch?: number): nil
----@field set_respawn_point fun(self: Player, location: Location|dimension: string, x?: integer, y?: integer, z?: integer): nil
+---@field teleport fun(self: Player, location: Location|string, x?: number, y?: number, z?: number, yaw?: number, pitch?: number): nil
+---@field set_respawn_point fun(self: Player, location: Location|string, x?: integer, y?: integer, z?: integer): nil
 ---@field set_xp fun(self: Player, level: integer, points: integer): nil
 ---@field add_effect fun(self: Player, effect: string, duration: integer, amplifier?: integer, particles?: boolean): nil
 ---@field clear_effects fun(self: Player, effect?: string): nil
@@ -62,10 +62,14 @@
 ---@field set fun(key: string, value: string|nil): boolean
 ---@field remove fun(key: string): boolean
 
----@class Menu
----@field open fun(player: Player|uuid: string, id: string, rows: integer, title: string, items: MenuItem[]): boolean
----@field update fun(player: Player|uuid: string, slot: integer, item?: MenuItem): boolean
----@field close fun(player: Player|uuid: string): nil
+---@class Players
+---@field online fun(): Player[]
+---@field by_name fun(name: string): Player|nil
+---@field by_uuid fun(uuid: string): Player|nil
+
+---@class Teams
+---@field all fun(): Team[]
+---@field by_name fun(name: string): Team|nil
 
 ---@class EventContext
 --- The context passed to `tuff.on` handlers. Fields vary by event.
@@ -77,23 +81,23 @@
 ---@field face string|nil
 ---@field cancel fun(self: EventContext)|nil
 ---@field location Location|nil
----@field sneaking string|nil
+---@field sneaking boolean|nil
 ---@field damage_type string|nil
----@field health_lost string|nil
+---@field health_lost number|nil
 ---@field menu string|nil
----@field slot string|nil
+---@field slot integer|nil
 ---@field click string|nil
 ---@field victim string|nil
 ---@field kind string|nil
 ---@field custom string|nil
----@field cancelled string|nil
+---@field cancelled boolean|nil
 ---@field container string|nil
 ---@field item string|nil
----@field count string|nil
+---@field count integer|nil
 ---@field entity string|nil
----@field blocks string|nil
+---@field blocks integer|nil
 ---@field igniter string|nil
----@field radius string|nil
+---@field radius number|nil
 
 ---@class CommandContext
 --- The context passed to `tuff.command` handlers.
@@ -105,18 +109,14 @@
 ---@field log fun(level: "info"|"warn"|"error"|"debug", message: string): nil
 ---@field broadcast fun(text: string|MessageTable): nil
 ---@field on fun(event: string, handler: fun(ctx: EventContext)): nil
----@field player_by_name fun(name: string): Player|nil
----@field player_by_uuid fun(uuid: string): Player|nil
----@field player_team fun(player: Player|uuid: string): string|nil
----@field team_members fun(name: string): string[]
----@field teams fun(): Team[]
+---@field players Players
+---@field teams Teams
 ---@field block_get fun(location: Location): string|nil
 ---@field block_set fun(location: Location, state: string, updates?: boolean): boolean
 ---@field command fun(name: string, handler: fun(ctx: CommandContext)): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil
 ---@field store Store
----@field menu Menu
 
 ---@type Tuff
 tuff = nil
