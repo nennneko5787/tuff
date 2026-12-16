@@ -632,6 +632,7 @@ fn player(
         events,
         packets,
         level,
+        false,
     )
 }
 
@@ -731,6 +732,7 @@ fn content_session(
         events,
         packets,
         tuff_storage::admin::PermissionLevel::Owners,
+        false,
     );
     (session, outbound_rx)
 }

@@ -328,6 +328,7 @@ impl PlayerSession {
                 position: self.pose.position,
                 yaw: self.pose.yaw,
                 pitch: self.pose.pitch,
+                head_yaw: self.pose.yaw,
                 on_ground: self.pose.on_ground,
             }));
             head = Some(framed(&play::RotateHead {

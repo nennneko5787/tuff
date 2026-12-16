@@ -85,6 +85,26 @@ pub fn separate(server_address: &str) -> (Option<&str>, Option<u8>) {
     (None, None)
 }
 
+/// Whether a login handshake carries Floodgate data (any version), as Geyser
+/// appends for Bedrock players even when this server does not decrypt it.
+pub fn is_bedrock_handshake(server_address: &str) -> bool {
+    separate(server_address).0.is_some()
+}
+
+/// A Floodgate UUID has zero most-significant 64 bits
+/// (`00000000-0000-0000-xxxx-xxxxxxxxxxxx`), like Floodgate's
+/// `isFloodgateId`. Linked Bedrock accounts use their Java UUID instead, so
+/// the handshake check catches those too.
+pub fn is_floodgate_uuid(uuid: u128) -> bool {
+    uuid >> 64 == 0
+}
+
+/// Whether this login is a Floodgate/Bedrock player: either the handshake
+/// carries Floodgate data or the profile UUID has Floodgate's format.
+pub fn is_bedrock_player(server_address: &str, uuid: u128) -> bool {
+    is_bedrock_handshake(server_address) || is_floodgate_uuid(uuid)
+}
+
 /// Decrypts a Floodgate handshake part into the `BedrockData` text.
 pub fn decrypt(key: &Key, part: &str) -> anyhow::Result<String> {
     let bytes = part.as_bytes();
@@ -298,6 +318,20 @@ mod tests {
         assert_eq!(part, Some("^Floodgate^>abc"));
         assert_eq!(version, Some(0));
         assert_eq!(separate("play.example.com").0, None);
+        assert!(is_bedrock_handshake("play.example.com\0^Floodgate^>abc"));
+        assert!(!is_bedrock_handshake("play.example.com"));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn detects_floodgate_uuids_and_handshakes() {
+        let floodgate = 0x0000_0000_0000_0000_0009_01f1_b2c3_d4e5u128;
+        let java = 0x069a_79f4_44e9_4726_a5be_fca9_0e38_aaf5u128;
+        assert!(is_floodgate_uuid(floodgate));
+        assert!(!is_floodgate_uuid(java));
+        assert!(is_bedrock_player("play.example.com", floodgate));
+        assert!(!is_bedrock_player("play.example.com", java));
+        assert!(is_bedrock_player("play.example.com\0^Floodgate^>abc", java));
     }
 
     #[tuff_core::watchdog]

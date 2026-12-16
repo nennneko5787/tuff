@@ -496,6 +496,7 @@ async fn a_session_moves_items_between_halves_in_different_regions() {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::All,
+        false,
     );
     split
         .west
@@ -933,6 +934,7 @@ async fn an_offhand_swap_during_a_refused_take_waits_for_the_answer() {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::All,
+        false,
     );
     split
         .west
@@ -1051,6 +1053,7 @@ async fn a_world_save_snapshots_the_player_only_between_transactions() {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::All,
+        false,
     );
     split
         .east
@@ -1175,6 +1178,7 @@ async fn disconnect_mid_transfer(votes: usize) {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::All,
+        false,
     );
     split
         .west

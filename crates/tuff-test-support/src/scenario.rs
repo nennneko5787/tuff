@@ -436,6 +436,7 @@ pub fn session_with_info(
         events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     session.rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(id as u64);
     (session, outbound_rx)

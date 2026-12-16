@@ -729,7 +729,8 @@ impl Encode for Explode<'_> {
         }
         w.write_bool(self.sound.is_some());
         if let Some(sound) = self.sound {
-            w.write_var_int(sound as i32);
+            // SoundEvent's holder codec writes registry IDs shifted by one.
+            w.write_var_int(sound as i32 + 1);
         }
         w.write_var_int(self.block_particles.len() as i32);
         for (particle, scaling, speed, weight) in self.block_particles {

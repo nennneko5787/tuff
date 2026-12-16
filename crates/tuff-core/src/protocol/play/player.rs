@@ -67,7 +67,6 @@ pub struct Login<'a> {
     pub reduced_debug_info: bool,
     pub hardcore: bool,
     pub last_death: Option<(&'a str, BlockPos)>,
-    pub is_debug: bool,
     pub is_flat: bool,
     pub portal_cooldown: i32,
 }
@@ -98,10 +97,8 @@ impl Encode for Login<'_> {
         w.write_bool(false);
         w.write_var_int(self.dimension_type);
         w.write_string(self.dimension);
-        w.write_long(0);
         w.write_var_int(self.game_mode.id());
         w.write_var_int(GameMode::optional_id(self.previous_game_mode));
-        w.write_bool(self.is_debug);
         w.write_bool(self.is_flat);
         write_death_location(w, self.last_death);
         w.write_var_int(self.portal_cooldown);
@@ -129,7 +126,6 @@ pub struct Respawn<'a> {
     /// A [`respawn`] data-kept mask.
     pub data_kept: i8,
     pub last_death: Option<(&'a str, BlockPos)>,
-    pub is_debug: bool,
     pub is_flat: bool,
     pub portal_cooldown: i32,
 }
@@ -140,10 +136,8 @@ impl Encode for Respawn<'_> {
     fn encode(&self, w: &mut PacketWriter) {
         w.write_var_int(self.dimension_type);
         w.write_string(self.dimension);
-        w.write_long(0);
         w.write_var_int(self.game_mode.id());
         w.write_var_int(GameMode::optional_id(self.previous_game_mode));
-        w.write_bool(self.is_debug);
         w.write_bool(self.is_flat);
         write_death_location(w, self.last_death);
         w.write_var_int(self.portal_cooldown);
@@ -453,8 +447,9 @@ pub enum PlayerActionStatus {
     DropAllItems = 4,
     DropItem = 5,
     ReleaseUseItem = 6,
-    SwapItemWithOffhand = 7,
-    Stab = 8,
+    CancelUseItem = 7,
+    SwapItemWithOffhand = 8,
+    Stab = 9,
 }
 
 impl PlayerActionStatus {
@@ -467,8 +462,9 @@ impl PlayerActionStatus {
             4 => Ok(Self::DropAllItems),
             5 => Ok(Self::DropItem),
             6 => Ok(Self::ReleaseUseItem),
-            7 => Ok(Self::SwapItemWithOffhand),
-            8 => Ok(Self::Stab),
+            7 => Ok(Self::CancelUseItem),
+            8 => Ok(Self::SwapItemWithOffhand),
+            9 => Ok(Self::Stab),
             other => Err(BufferError::InvalidEnum(other)),
         }
     }
@@ -519,7 +515,6 @@ mod death_location_tests {
                 sea_level: 63,
                 data_kept: 0,
                 last_death: death,
-                is_debug: false,
                 is_flat: false,
                 portal_cooldown: 0,
             }

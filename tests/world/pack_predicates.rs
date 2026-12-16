@@ -255,6 +255,7 @@ async fn solo(dir: &Path) -> Solo {
         events,
         packets,
         PermissionLevel::Owners,
+        false,
     );
     let (states, received) = mpsc::unbounded_channel();
     tokio::spawn(async move {

@@ -49,3 +49,10 @@ restart, and the log warns, naming both keys, when a pack URL is one
 clients cannot reach. `tuff.customContent.prompt` sets the text shown with
 the offer. `tuff.resourcePacks.enabled` turns off other plugin packs but
 not this one.
+
+Bedrock players joining through Geyser/Floodgate do not load Java resource
+packs, so tuff skips the configuration and play-time Java pack offers for
+them (detected by Floodgate's handshake data or Floodgate UUID). Give
+Bedrock players packs through Geyser instead (its `packs/` directory or
+Geyser's resource pack settings); `tuff.resource-pack*` entries and plugin
+packs still apply to Java clients.

@@ -121,7 +121,8 @@ impl Encode for ServerLinks<'_> {
     }
 }
 
-/// Configuration-phase Show Dialog: the definition is bare NBT.
+/// Configuration-phase Show Dialog: the holder codec (`0` = inline) followed
+/// by the definition as network NBT.
 pub struct ShowDialog {
     pub dialog: tuff_nbt::Compound,
 }
@@ -130,6 +131,7 @@ impl Encode for ShowDialog {
     const ID: i32 = Clientbound::ShowDialog.id();
 
     fn encode(&self, w: &mut PacketWriter) {
+        w.write_var_int(0);
         w.write_nbt(&tuff_nbt::Tag::Compound(self.dialog.clone()))
             .expect("in-memory NBT encodes");
     }
@@ -693,7 +695,7 @@ mod dialog_tests {
 
     #[tuff_core::watchdog]
     #[test]
-    fn clear_dialog_has_an_empty_body_and_show_dialog_bare_nbt() {
+    fn clear_dialog_has_an_empty_body_and_show_dialog_holder_and_nbt() {
         let mut w = PacketWriter::new();
         ClearDialog.encode(&mut w);
         assert_eq!(w.into_bytes().len(), 0);
@@ -702,6 +704,6 @@ mod dialog_tests {
             dialog: tuff_nbt::Compound::default(),
         }
         .encode(&mut w);
-        assert_eq!(&w.into_bytes()[..], &[10, 0]);
+        assert_eq!(&w.into_bytes()[..], &[0, 10, 0]);
     }
 }

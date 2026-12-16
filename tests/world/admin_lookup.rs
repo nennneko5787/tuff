@@ -37,6 +37,7 @@ fn admin_session() -> (PlayerSession, mpsc::Receiver<CoordinatorMessage>) {
         events,
         packets,
         PermissionLevel::Owners,
+        false,
     );
     (session, requests)
 }

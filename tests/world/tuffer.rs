@@ -260,6 +260,7 @@ fn session(world: &TestWorld) -> PlayerSession {
         events,
         packets,
         PermissionLevel::All,
+        false,
     )
 }
 

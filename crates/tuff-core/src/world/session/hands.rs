@@ -108,7 +108,7 @@ impl PlayerSession {
                 }
                 self.send(&play::BlockChangedAck(sequence));
             }
-            PlayerActionStatus::ReleaseUseItem => {
+            PlayerActionStatus::ReleaseUseItem | PlayerActionStatus::CancelUseItem => {
                 self.stop_using();
                 self.send(&play::BlockChangedAck(sequence));
             }

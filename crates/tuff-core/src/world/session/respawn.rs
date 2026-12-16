@@ -247,7 +247,6 @@ impl PlayerSession {
             sea_level: target.sea_level(),
             data_kept,
             last_death: last_death.as_ref().map(|(d, p)| (d.as_str(), *p)),
-            is_debug: target.is_debug(),
             is_flat: target.is_flat(),
             portal_cooldown: self.actions.portal_cooldown.min(i32::MAX as u32) as i32,
         });

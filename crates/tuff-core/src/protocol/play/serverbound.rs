@@ -19,8 +19,9 @@ pub const MAX_CUSTOM_PAYLOAD: usize = 32767;
 const MAX_COMMAND_BLOCK_COMMAND: usize = 32767;
 const SIGN_LINES: usize = 4;
 const MAX_SIGN_LINE: usize = 384;
-const MAX_BOOK_PACKET_PAGES: i32 = 200;
-const MAX_BOOK_PACKET_PAGE: usize = 8192;
+const MAX_BOOK_PACKET_PAGES: i32 = 100;
+const MAX_BOOK_PACKET_PAGE: usize = 1024;
+const MAX_BOOK_TITLE: usize = 32;
 /// UTF-16 code units in a Command Suggestions Request.
 const MAX_SUGGESTION_TEXT: usize = 32_500;
 const MAX_CHANGED_SLOTS: i32 = 128;
@@ -645,7 +646,7 @@ impl Serverbound {
                     .map(|_| r.read_string_chars(MAX_BOOK_PACKET_PAGE))
                     .collect::<Result<Vec<_>, _>>()?;
                 let title = if r.read_bool()? {
-                    Some(r.read_string_chars(MAX_BOOK_PACKET_PAGE)?)
+                    Some(r.read_string_chars(MAX_BOOK_TITLE)?)
                 } else {
                     None
                 };
@@ -654,7 +655,6 @@ impl Serverbound {
             ServerId::RenameItem => Self::RenameItem(r.read_string_chars(32767)?),
             ServerId::SignUpdate => {
                 let position = r.read_position()?;
-                let front = r.read_bool()?;
                 let mut lines = Vec::with_capacity(SIGN_LINES);
                 for _ in 0..SIGN_LINES {
                     let line = r.read_string_chars(MAX_SIGN_LINE)?;
@@ -664,9 +664,11 @@ impl Serverbound {
                     );
                     lines.push(line);
                 }
+                let slot = r.read_var_int()?;
+                anyhow::ensure!((0..=1).contains(&slot), "unknown sign text slot {slot}");
                 Self::SignUpdate {
                     position,
-                    front,
+                    front: slot == 1,
                     lines,
                 }
             }
@@ -1148,10 +1150,10 @@ mod tests {
         let mut w = PacketWriter::new();
         w.write_var_int(ServerId::SignUpdate.id());
         w.write_long(0);
-        w.write_bool(true);
         for _ in 0..4 {
             w.write_string(line);
         }
+        w.write_var_int(1);
         w.into_bytes()
     }
 

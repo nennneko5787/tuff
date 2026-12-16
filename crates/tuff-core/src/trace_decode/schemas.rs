@@ -19,10 +19,8 @@ pub(super) const SOUND: F = F::Holder(
 pub(super) const SPAWN_INFO: Fields = &[
     ("dimension_type", F::Reg(dimension_type)),
     ("dimension", F::Str),
-    ("hashed_seed", F::Long),
     ("game_mode", F::Reg(game_mode)),
     ("previous_game_mode", F::RegPlusOne(game_mode)),
-    ("debug", F::Bool),
     ("flat", F::Bool),
     (
         "death_location",
@@ -144,7 +142,7 @@ pub(super) const CONFIGURATION: &[(p::configuration::Clientbound, Fields)] = {
                 F::List(&F::Obj(&[("key", F::Str), ("value", F::Str)])),
             )],
         ),
-        (C::ShowDialog, &[("dialog", F::Nbt)]),
+        (C::ShowDialog, &[("holder", F::VarInt), ("dialog", F::Nbt)]),
         (
             C::ServerLinks,
             &[(
@@ -344,6 +342,7 @@ pub(super) const PLAY: &[(p::play::Clientbound, Fields)] = {
                 ("position", F::Vec3),
                 ("yaw", F::Float),
                 ("pitch", F::Float),
+                ("head_yaw", F::Float),
                 ("on_ground", F::Bool),
             ],
         ),

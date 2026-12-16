@@ -1104,6 +1104,7 @@ fn reseat(session: &mut PlayerSession, setback: &VehicleSetback) {
         position,
         yaw,
         pitch,
+        head_yaw: yaw,
         on_ground: false,
     });
     session.send(&play::SetPassengers {

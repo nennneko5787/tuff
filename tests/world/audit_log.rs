@@ -265,6 +265,7 @@ fn session_with_outbound(
         events,
         packets,
         PermissionLevel::All,
+        false,
     );
     session.pose.position = [10.5, 70.0, -4.5];
     (session, received)

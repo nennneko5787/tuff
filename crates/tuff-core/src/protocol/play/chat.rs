@@ -67,8 +67,10 @@ impl Encode for Commands<'_> {
                 w.write_var_int(*parser);
                 w.write_bytes(properties);
             }
-            if let Some(suggestions) = node.suggestions {
-                w.write_string(suggestions);
+            if let Some(_suggestion) = node.suggestions {
+                // 26.4 sends the SerializableCustomSuggestion registry ID.
+                // This server only uses `minecraft:ask_server` (ID 0).
+                w.write_var_int(0);
             }
         }
         w.write_var_int(self.root);

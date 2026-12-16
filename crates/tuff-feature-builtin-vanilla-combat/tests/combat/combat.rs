@@ -2699,6 +2699,7 @@ async fn skin_parts_reach_viewers_at_spawn_and_after_a_change() {
         player_events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     std::mem::forget(outbound_rx);
 

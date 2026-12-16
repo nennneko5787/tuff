@@ -61,6 +61,7 @@ pub enum CoordinatorMessage {
         /// The client's self-reported brand, if it sent one.
         brand: Option<String>,
         address: IpAddr,
+        bedrock: bool,
         outbound: mpsc::UnboundedSender<Bytes>,
         /// Lets commands move the connection between play and configuration.
         phase: mpsc::UnboundedSender<PhaseRequest>,

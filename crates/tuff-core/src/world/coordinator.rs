@@ -789,13 +789,14 @@ impl Coordinator {
                 info,
                 brand,
                 address,
+                bedrock,
                 outbound,
                 phase,
                 reply,
             } => {
                 self.phases.retain(|_, phase| !phase.is_closed());
                 self.phases.insert(profile.id, phase);
-                let _ = reply.send(self.join(profile, info, brand, address, outbound));
+                let _ = reply.send(self.join(profile, info, brand, address, bedrock, outbound));
             }
             CoordinatorMessage::Phase { player, request } => {
                 if let Some(phase) = self.phases.get(&player) {

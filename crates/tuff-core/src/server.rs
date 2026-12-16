@@ -1045,6 +1045,7 @@ async fn handle_login(
             signature: Some(skin.signature),
         });
     }
+    let bedrock = crate::floodgate::is_bedrock_player(&server_address, profile.id);
     let user = NameAndId {
         uuid: profile.id,
         name: profile.name.clone(),
@@ -1074,7 +1075,7 @@ async fn handle_login(
     }
     conn.trace_state(ConnState::Configuration);
 
-    let client = configure(context, &mut conn, profile.id).await?;
+    let client = configure(context, &mut conn, profile.id, bedrock).await?;
     Ok(Some((conn, profile, client, address)))
 }
 
@@ -1140,11 +1141,15 @@ async fn configure(
     context: &ConnectionContext,
     conn: &mut Connection,
     player: u128,
+    bedrock: bool,
 ) -> Result<ClientDetails> {
     let mut client = ClientDetails::default();
+    client.bedrock = bedrock;
     synchronize(context, conn, &mut client).await?;
     negotiate_code_of_conduct(context, conn, &mut client).await?;
-    negotiate_resource_packs(context, conn, player, &mut client).await?;
+    if !client.bedrock {
+        negotiate_resource_packs(context, conn, player, &mut client).await?;
+    }
     finish_configuration(conn, &mut client).await?;
     Ok(client)
 }
@@ -1282,6 +1287,7 @@ struct ClientDetails {
     info: ClientInformation,
     language: String,
     brand: Option<String>,
+    bedrock: bool,
 }
 
 impl ClientDetails {
@@ -1439,6 +1445,7 @@ async fn play(
                 client.info,
                 client.brand.clone(),
                 address,
+                client.bedrock,
                 outbound,
                 phase.clone(),
             )

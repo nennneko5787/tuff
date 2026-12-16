@@ -288,8 +288,9 @@ mod tests {
             (4, PlayerActionStatus::DropAllItems),
             (5, PlayerActionStatus::DropItem),
             (6, PlayerActionStatus::ReleaseUseItem),
-            (7, PlayerActionStatus::SwapItemWithOffhand),
-            (8, PlayerActionStatus::Stab),
+            (7, PlayerActionStatus::CancelUseItem),
+            (8, PlayerActionStatus::SwapItemWithOffhand),
+            (9, PlayerActionStatus::Stab),
         ];
 
         for (id, status) in expected {
@@ -316,7 +317,7 @@ mod tests {
         }
 
         assert!(PlayerActionStatus::from_id(-1).is_err());
-        assert!(PlayerActionStatus::from_id(9).is_err());
+        assert!(PlayerActionStatus::from_id(10).is_err());
 
         let mut w = PacketWriter::new();
         w.write_var_int(ServerId::PlayerAction.id());

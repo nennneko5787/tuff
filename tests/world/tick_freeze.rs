@@ -35,6 +35,7 @@ fn connected(world: &TestWorld, id: i32) -> Connected {
         events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     session.net.keep_alive_interval = Duration::from_millis(50);
     session.net.keep_alive_timeout = Duration::from_secs(2);

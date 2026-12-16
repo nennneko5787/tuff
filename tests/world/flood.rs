@@ -32,6 +32,7 @@ fn session(
         events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     (session, packets, outbound_rx)
 }

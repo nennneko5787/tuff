@@ -553,6 +553,7 @@ async fn players_travel_into_plugin_dimensions_with_their_type() {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::Owners,
+        false,
     );
     let sky = world.dimension(SKY);
     let target = [4.5, GROUND as f64 + 1.0, 4.5];

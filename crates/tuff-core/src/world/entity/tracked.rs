@@ -18,6 +18,7 @@ fn position_sync(base: &EntityBase, position: [f64; 3]) -> Bytes {
         position,
         yaw: base.yaw,
         pitch: base.pitch,
+        head_yaw: base.yaw,
         on_ground: base.on_ground,
     })
 }
@@ -29,8 +30,10 @@ fn position_sync_path(base: &EntityBase, path: &[play::PositionStep]) -> Bytes {
     framed(&play::EntityPositionSyncStepped {
         entity_id: base.id,
         steps: path,
+        start_immediately: false,
         yaw: base.yaw,
         pitch: base.pitch,
+        head_yaw: base.yaw,
         on_ground: base.on_ground,
     })
 }

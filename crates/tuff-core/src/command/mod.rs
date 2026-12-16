@@ -1063,7 +1063,10 @@ mod tests {
                 _ => String::new(),
             };
             let suggestions =
-                (flags & command_node::SUGGESTIONS != 0).then(|| r.read_string().unwrap());
+                (flags & command_node::SUGGESTIONS != 0).then(|| match r.read_var_int().unwrap() {
+                    0 => ASK_SERVER.to_owned(),
+                    id => format!("suggestion:{id}"),
+                });
             arguments.push((name, parser, properties, suggestions));
         }
         assert_eq!(r.read_var_int().unwrap(), 0, "root index");

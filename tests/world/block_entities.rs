@@ -888,6 +888,7 @@ async fn clicked_sign_commands_run_only_where_op_features_are_allowed() {
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::All,
+        false,
     );
     session
         .on_event(PlayerEvent::SignCommands {

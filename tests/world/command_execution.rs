@@ -264,6 +264,7 @@ fn session(world: &TestWorld, id: i32) -> (PlayerSession, mpsc::UnboundedReceive
         events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     (session, outbound_rx)
 }

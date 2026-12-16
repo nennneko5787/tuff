@@ -33,6 +33,7 @@ fn peer(shared: &Arc<Shared>, id: i32, name: &str) -> Peer {
         events,
         packets,
         PermissionLevel::Owners,
+        false,
     );
     Peer {
         session,

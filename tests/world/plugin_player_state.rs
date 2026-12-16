@@ -29,6 +29,7 @@ fn session(shared: &Arc<Shared>) -> PlayerSession {
         session_events,
         packets,
         PermissionLevel::Owners,
+        false,
     )
 }
 

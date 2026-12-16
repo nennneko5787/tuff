@@ -36,6 +36,7 @@ fn player(level: PermissionLevel) -> (PlayerSession, Permissions) {
         events,
         packets,
         level,
+        false,
     );
     (session, permissions)
 }

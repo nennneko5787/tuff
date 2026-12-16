@@ -196,6 +196,7 @@ fn session_named(world: &TestWorld, name: &str) -> PlayerSession {
         events,
         packets,
         PermissionLevel::All,
+        false,
     )
 }
 

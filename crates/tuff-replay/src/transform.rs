@@ -434,6 +434,7 @@ impl Transformer {
             position: self.position,
             yaw,
             pitch,
+            head_yaw: yaw,
             on_ground: false,
         }));
         out.push(encode(&RotateHead {
@@ -469,6 +470,7 @@ impl Transformer {
                 position: *position,
                 yaw: *yaw,
                 pitch: *pitch,
+                head_yaw: *head_yaw,
                 on_ground: false,
             }));
             out.push(encode(&RotateHead {
@@ -559,7 +561,7 @@ impl Transformer {
                 f[2] = degrees(head);
             }
         } else if id == C::EntityPositionSync.id() {
-            let read = |r: &mut PacketReader| -> Option<(i32, [f64; 3], f32, f32)> {
+            let read = |r: &mut PacketReader| -> Option<(i32, [f64; 3], [f32; 3])> {
                 let entity = r.read_var_int().ok()?;
                 let mut at = [0.0; 3];
                 match r.read_var_int().ok()? {
@@ -579,18 +581,28 @@ impl Transformer {
                             }
                             r.read_var_int().ok()?;
                         }
+                        r.read_bool().ok()?;
                     }
                     _ => return None,
                 }
-                Some((entity, at, r.read_float().ok()?, r.read_float().ok()?))
+                Some((
+                    entity,
+                    at,
+                    [
+                        r.read_float().ok()?,
+                        r.read_float().ok()?,
+                        r.read_float().ok()?,
+                    ],
+                ))
             };
-            if let Some((entity, [x, y, z], yaw, pitch)) = read(&mut r)
+            if let Some((entity, [x, y, z], [yaw, pitch, head_yaw])) = read(&mut r)
                 && let Some((_, position)) = self.located.get_mut(&entity)
             {
                 *position = [x, y, z];
                 if let Some(f) = self.facing.get_mut(&entity) {
                     f[0] = yaw;
                     f[1] = pitch;
+                    f[2] = head_yaw;
                 }
             }
         } else if id == C::TeleportEntity.id() {
@@ -828,7 +840,6 @@ fn spawn_game_mode_offset(info: &Bytes) -> Option<usize> {
     let mut r = PacketReader::new(info.clone());
     r.read_var_int().ok()?;
     r.read_string().ok()?;
-    r.read_long().ok()?;
     let at = info.len() - r.remaining();
     (at < info.len()).then_some(at)
 }
@@ -837,10 +848,8 @@ fn spawn_info_len(info: &Bytes) -> Option<usize> {
     let mut r = PacketReader::new(info.clone());
     r.read_var_int().ok()?;
     r.read_string().ok()?;
-    r.read_long().ok()?;
-    r.read_byte().ok()?;
-    r.read_byte().ok()?;
-    r.read_bool().ok()?;
+    r.read_var_int().ok()?;
+    r.read_var_int().ok()?;
     r.read_bool().ok()?;
     if r.read_bool().ok()? {
         r.read_string().ok()?;
@@ -1034,14 +1043,13 @@ mod tests {
             w.write_bool(false);
             w.write_var_int(0);
             w.write_string("minecraft:overworld");
-            w.write_long(0);
-            w.write_byte(0);
-            w.write_byte(-1);
-            w.write_bool(false);
+            w.write_var_int(0);
+            w.write_var_int(0);
             w.write_bool(false);
             w.write_bool(false);
             w.write_var_int(0);
             w.write_var_int(63);
+            w.write_bool(false);
             w.write_bool(false);
         })
     }
@@ -1102,12 +1110,14 @@ mod tests {
                 position: [4.0, 5.0, 6.0],
                 yaw: 45.0,
                 pitch: -10.0,
+                head_yaw: 30.0,
                 on_ground: true,
             })),
             &mut out,
         );
         assert_eq!(t.located[&5].1, [4.0, 5.0, 6.0]);
         assert_eq!(t.facing[&5][..2], [45.0, -10.0]);
+        assert_eq!(t.facing[&5][2], 30.0);
         let steps = [
             PositionStep {
                 position: [7.0, 8.0, 9.0],
@@ -1122,13 +1132,16 @@ mod tests {
             &Event::Packet(encode(&EntityPositionSyncStepped {
                 entity_id: 5,
                 steps: &steps,
+                start_immediately: false,
                 yaw: 90.0,
                 pitch: 20.0,
+                head_yaw: 70.0,
                 on_ground: false,
             })),
             &mut out,
         );
         assert_eq!(t.located[&5].1, [10.0, 11.0, 12.0]);
         assert_eq!(t.facing[&5][..2], [90.0, 20.0]);
+        assert_eq!(t.facing[&5][2], 70.0);
     }
 }

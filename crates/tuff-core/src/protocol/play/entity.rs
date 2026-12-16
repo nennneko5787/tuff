@@ -138,6 +138,7 @@ pub struct EntityPositionSync {
     pub position: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
+    pub head_yaw: f32,
     pub on_ground: bool,
 }
 
@@ -152,6 +153,7 @@ impl Encode for EntityPositionSync {
         }
         w.write_float(self.yaw);
         w.write_float(self.pitch);
+        w.write_float(self.head_yaw);
         w.write_bool(self.on_ground);
     }
 }
@@ -168,8 +170,10 @@ pub struct PositionStep {
 pub struct EntityPositionSyncStepped<'a> {
     pub entity_id: i32,
     pub steps: &'a [PositionStep],
+    pub start_immediately: bool,
     pub yaw: f32,
     pub pitch: f32,
+    pub head_yaw: f32,
     pub on_ground: bool,
 }
 
@@ -186,8 +190,10 @@ impl Encode for EntityPositionSyncStepped<'_> {
             }
             w.write_var_int(step.tick_offset);
         }
+        w.write_bool(self.start_immediately);
         w.write_float(self.yaw);
         w.write_float(self.pitch);
+        w.write_float(self.head_yaw);
         w.write_bool(self.on_ground);
     }
 }
@@ -582,7 +588,19 @@ impl Encode for SetEntityData<'_> {
                 MetadataValue::Vector3(v) => v.iter().for_each(|c| w.write_float(*c)),
                 MetadataValue::Quaternion(q) => q.iter().for_each(|c| w.write_float(*c)),
                 MetadataValue::ResolvableProfile(profile) => profile.encode(w),
-                MetadataValue::Holder { id, .. } => w.write_var_int(*id),
+                MetadataValue::Holder { serializer, id } => {
+                    // Painting variants use the holder codec (reference id + 1),
+                    // while the other variant serializers sent here use the
+                    // registry codec (raw id).
+                    let id = if *serializer
+                        == tuff_vanilla_data::entity::data_serializer::PAINTING_VARIANT
+                    {
+                        *id + 1
+                    } else {
+                        *id
+                    };
+                    w.write_var_int(id);
+                }
                 MetadataValue::VillagerData {
                     kind,
                     profession,
@@ -1053,16 +1071,38 @@ mod stepped_sync_tests {
                 position: [1.0, 2.0, 3.0],
                 tick_offset: 4,
             }],
+            start_immediately: true,
             yaw: 0.0,
             pitch: 0.0,
+            head_yaw: 0.0,
             on_ground: true,
         })
         .into_bytes();
-        let tail = 3 * 8 + 1 + 4 + 4 + 1;
+        let tail = 3 * 8 + 1 + 1 + 4 + 4 + 4 + 1;
         let body = &bytes[bytes.len() - tail - 3..];
         assert_eq!(&body[..3], &[5, 1, 1]);
         assert_eq!(&body[3..11], &1.0f64.to_be_bytes());
         assert_eq!(body[27], 4);
+        assert_eq!(body[28], 1);
         assert_eq!(body[body.len() - 1], 1);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn painting_variant_holder_metadata_uses_the_reference_id() {
+        let bytes = encode_packet(&SetEntityData {
+            entity_id: 5,
+            values: &[(
+                9,
+                MetadataValue::Holder {
+                    serializer: tuff_vanilla_data::entity::data_serializer::PAINTING_VARIANT,
+                    id: 3,
+                },
+            )],
+        })
+        .into_bytes();
+        let tail = &bytes[bytes.len() - 2..];
+        assert_eq!(tail[0], 4);
+        assert_eq!(tail[1], 0xFF);
     }
 }

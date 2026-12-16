@@ -230,9 +230,10 @@ fn entity_movement_and_riding_packets_round_trip() {
             position: [1.0, 2.0, 3.0],
             yaw: 45.0,
             pitch: -10.0,
+            head_yaw: 30.0,
             on_ground: true,
         }),
-        &["position: [1.0, 2.0, 3.0], yaw: 45.0, pitch: -10.0, on_ground: true"],
+        &["position: [1.0, 2.0, 3.0], yaw: 45.0, pitch: -10.0, head_yaw: 30.0, on_ground: true"],
     );
     assert_eq!(
         play(&SetPassengers {
@@ -317,7 +318,6 @@ fn player_state_packets_round_trip() {
             reduced_debug_info: true,
             hardcore: true,
             last_death: None,
-            is_debug: false,
             is_flat: true,
             portal_cooldown: 5,
         }),
@@ -340,15 +340,10 @@ fn player_state_packets_round_trip() {
             sea_level: 0,
             data_kept: 1,
             last_death: None,
-            is_debug: true,
             is_flat: false,
             portal_cooldown: 0,
         }),
-        &[
-            "previous_game_mode: creative",
-            "data_kept: 1",
-            "debug: true",
-        ],
+        &["previous_game_mode: creative", "data_kept: 1"],
     );
     assert_eq!(
         play(&SetHealth {

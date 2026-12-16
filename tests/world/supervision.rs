@@ -288,6 +288,7 @@ async fn a_panicking_session_leaves_normally() {
         events,
         packets_rx,
         PermissionLevel::Owners,
+        false,
     );
     let (done, mut finished) = tokio::sync::watch::channel(false);
     let running = tokio::spawn(session.run(

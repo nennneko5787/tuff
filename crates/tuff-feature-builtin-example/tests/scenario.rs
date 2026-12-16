@@ -159,6 +159,7 @@ fn session(
         events,
         packets_rx,
         tuff_storage::admin::PermissionLevel::Owners,
+        false,
     );
     (session, outbound_rx)
 }

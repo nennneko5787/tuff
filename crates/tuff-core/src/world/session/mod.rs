@@ -632,6 +632,7 @@ pub struct PlayerSession {
     pub ext: hooks::Extensions,
     pub id: PlayerId,
     pub profile: GameProfile,
+    pub bedrock: bool,
     pub info: ClientInformation,
     /// The server tick this player last ran; it goes on while frozen.
     pub tick: u64,
@@ -680,6 +681,7 @@ impl PlayerSession {
         events: mpsc::UnboundedReceiver<PlayerEvent>,
         packets: mpsc::Receiver<Serverbound>,
         permission: PermissionLevel,
+        bedrock: bool,
     ) -> Self {
         let net = net::Net::new(&shared.live.network(), Instant::now());
         let clock = shared.clock.clone();
@@ -694,6 +696,7 @@ impl PlayerSession {
             ext: hooks::Extensions::default(),
             id,
             profile,
+            bedrock,
             info,
             tick,
             rng: StdRng::from_entropy(),
@@ -794,12 +797,14 @@ impl PlayerSession {
         self.lease = Some(lease);
         match self.load().await {
             Ok(()) => {
-                let states = self
-                    .shared
-                    .resource_packs
-                    .player_joined(self.profile.id, self.conn.handle.clone())
-                    .await;
-                self.joined_pack_states(states);
+                if !self.bedrock {
+                    let states = self
+                        .shared
+                        .resource_packs
+                        .player_joined(self.profile.id, self.conn.handle.clone())
+                        .await;
+                    self.joined_pack_states(states);
+                }
                 let mut played = CatchUnwind::new(self.enter_boxed()).await;
                 if played.is_ok() {
                     played = CatchUnwind::new(self.play_boxed()).await;
@@ -1014,7 +1019,6 @@ impl PlayerSession {
             reduced_debug_info: shared.rule_bool("reduced_debug_info"),
             hardcore,
             last_death: last_death.as_ref().map(|(d, p)| (d.as_str(), *p)),
-            is_debug: dimension.is_debug(),
             is_flat: dimension.is_flat(),
             portal_cooldown: self.actions.portal_cooldown.min(i32::MAX as u32) as i32,
         });

@@ -1285,6 +1285,7 @@ impl World {
         info: ClientInformation,
         brand: Option<String>,
         address: std::net::IpAddr,
+        bedrock: bool,
         outbound: mpsc::UnboundedSender<Bytes>,
         phase: mpsc::UnboundedSender<messages::PhaseRequest>,
     ) -> io::Result<Result<Joined, TextComponent>> {
@@ -1296,6 +1297,7 @@ impl World {
                 info,
                 brand,
                 address,
+                bedrock,
                 outbound,
                 phase,
                 reply,

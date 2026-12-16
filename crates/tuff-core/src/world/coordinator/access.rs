@@ -326,6 +326,7 @@ impl Coordinator {
         info: crate::protocol::configuration::ClientInformation,
         brand: Option<String>,
         address: IpAddr,
+        bedrock: bool,
         outbound: mpsc::UnboundedSender<Bytes>,
     ) -> Result<Joined, TextComponent> {
         let user = NameAndId {
@@ -343,7 +344,9 @@ impl Coordinator {
             )));
         }
         let permission = self.can_login(&user, address)?;
-        Ok(self.admit(profile, info, brand, address, outbound, permission, None))
+        Ok(self.admit(
+            profile, info, brand, address, outbound, permission, bedrock, None,
+        ))
     }
 
     pub(super) fn spawn_fake(
@@ -396,6 +399,7 @@ impl Coordinator {
             IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
             outbound,
             PermissionLevel::All,
+            false,
             Some((owner.clone(), spec, driver)),
         );
         let _ = joined
@@ -438,6 +442,7 @@ impl Coordinator {
         address: IpAddr,
         outbound: mpsc::UnboundedSender<Bytes>,
         permission: PermissionLevel,
+        bedrock: bool,
         fake: Option<(
             String,
             crate::world::fake::FakeSpec,
@@ -470,6 +475,7 @@ impl Coordinator {
             events,
             packets_rx,
             permission,
+            bedrock,
         );
         let mut owner = None;
         if let Some((name, spec, driver)) = fake {

@@ -59,6 +59,22 @@ whitelist, operators, plugins and the web panel see the real identity and
 address. A connection without valid forwarding data (a direct client, a
 proxy with a different secret or another forwarding mode) is refused.
 
+To let Bedrock players in through [Geyser](https://geysermc.org/) with
+[Floodgate](https://geysermc.org/download#floodgate):
+
+1. Run Geyser with `auth-type: floodgate` and forward it to this server.
+2. Optionally set `tuff.floodgate.enabled=true` and point
+   `tuff.floodgate.keyFile` at Floodgate's `key.pem` so tuff fetches the
+   Bedrock player's uploaded skin. Both are read at startup.
+3. For a Bedrock-facing proxy, keep this server's port reachable only from
+   Geyser.
+
+tuff identifies Floodgate players from the handshake data (or the Floodgate
+UUID) and skips Java resource pack offers for them, since Bedrock clients
+cannot load Java packs; use Geyser's `packs/` directory or its resource pack
+settings for Bedrock packs. Floodgate authentication, skins without the
+upload key, and any proxy setup remain Geyser/Floodgate's responsibility.
+
 ## Restarting
 
 `/tuff restart [seconds|cancel]` (permission `tuff.command.restart`, ops by

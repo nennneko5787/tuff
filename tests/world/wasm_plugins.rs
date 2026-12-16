@@ -317,6 +317,7 @@ impl Client {
             events,
             packets,
             level,
+            false,
         );
         Client { session, frames }
     }

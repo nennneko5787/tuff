@@ -40,6 +40,7 @@ fn peer(shared: &Arc<Shared>, index: usize) -> Peer {
         session_events,
         packets,
         PermissionLevel::Owners,
+        false,
     );
     Peer {
         session,

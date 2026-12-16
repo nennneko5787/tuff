@@ -31,6 +31,7 @@ fn operator(level: PermissionLevel) -> PlayerSession {
         events,
         packets,
         level,
+        false,
     )
 }
 
