@@ -24,8 +24,7 @@ async fn core_without_features_boots_serves_logins_and_stops() {
     assert_eq!(ping(server.addr).await["description"]["text"], "Test MOTD");
 
     let mut conn = encrypted_login(server.addr, "TestUser", Some(&session)).await;
-    let compression: SetCompression = conn.expect().await.unwrap();
-    conn.enable_compression(compression.threshold as usize);
+    let _: SetCompression = conn.expect().await.unwrap();
     let mut success = PacketReader::new(conn.read_packet().await.unwrap().unwrap());
     assert_eq!(
         success.read_var_int().unwrap(),

@@ -129,8 +129,7 @@ async fn assert_refused(conn: &mut Connection) {
 async fn a_signed_answer_logs_in_with_the_forwarded_identity() {
     let server = start_forwarding(TempDir::flat()).await;
     let mut conn = answer(server.addr, Some(signed("203.0.113.9"))).await;
-    let compression: SetCompression = conn.expect().await.unwrap();
-    conn.enable_compression(compression.threshold as usize);
+    let _: SetCompression = conn.expect().await.unwrap();
     let mut r = PacketReader::new(conn.read_packet().await.unwrap().unwrap());
     r.read_var_int().unwrap();
     assert_eq!(r.read_uuid().unwrap(), UUID);

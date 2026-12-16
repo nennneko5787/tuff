@@ -134,7 +134,6 @@ async fn greet(mut conn: Connection, script: &Script) -> Result<Option<(Connecti
         threshold: COMPRESSION_THRESHOLD as i32,
     })
     .await?;
-    conn.enable_compression(COMPRESSION_THRESHOLD);
     let profile = GameProfile {
         id: offline_uuid(&start.name),
         name: start.name.clone(),
@@ -147,6 +146,7 @@ async fn greet(mut conn: Connection, script: &Script) -> Result<Option<(Connecti
     })
     .await?;
     conn.expect::<LoginAcknowledged>().await?;
+    conn.enable_compression(COMPRESSION_THRESHOLD);
     let compression = conn.compression();
     for payload in &script.config {
         conn.send_raw(&frame(payload, compression)).await?;

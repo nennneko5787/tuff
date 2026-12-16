@@ -30,23 +30,30 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
 
 ## Configure
 
-1. Create a Discord webhook in the channel you want the logs in.
-2. Set the webhook URL (secret setting):
+1. Create a Discord bot with the MESSAGE CONTENT intent and invite it to the
+   server with permission to manage webhooks in the channel.
+2. Set the bot token and channel id (both are secrets):
    ```
-   /tuff config plugins.discord-srv.webhook <url>
+   /tuff config plugins.discord-srv.bot-token <token>
+   /tuff config plugins.discord-srv.channel-id <channel_id>
    ```
    or in `tuff.properties`:
    ```
-   plugins.discord-srv.webhook=<url>
+   plugins.discord-srv.bot-token=<token>
+   plugins.discord-srv.channel-id=<channel_id>
    ```
-3. Grant the capabilities (the plugin requests `discord.com/api/webhooks/`
-   and `cap.player-write` for the damage filter that learns the killer):
+3. Grant the requested capabilities:
    ```
-   /tuff plugin grant discord-srv http discord.com/api/webhooks/
-   /tuff plugin grant discord-srv player-write all
+   /tuff plugin grant discord-srv http all-requested
+   /tuff plugin grant discord-srv websocket all-requested
+   /tuff plugin grant discord-srv player-write all-requested
    ```
-   (or `all-requested`).
-4. Load it: `/tuff plugin load discord-srv` (or restart).
+4. Load or reload the plugin:
+   ```
+   /tuff plugin reload discord-srv
+   ```
+   (or `/tuff plugin load discord-srv` / restart).
+   `/tuff plugin grants discord-srv` shows what is granted.
 
 ## Notes
 

@@ -66,7 +66,6 @@ async fn authenticated_login_enables_compression_and_succeeds() {
     let mut conn = encrypted_login(server.addr, "TestUser", Some(&session)).await;
     let compression: SetCompression = conn.expect().await.unwrap();
     assert_eq!(compression.threshold, 256);
-    conn.enable_compression(compression.threshold as usize);
 
     let mut success = PacketReader::new(conn.read_packet().await.unwrap().unwrap());
     assert_eq!(

@@ -1059,7 +1059,6 @@ async fn handle_login(
     let options = if threshold >= 0 { 2 } else { 0 };
     if threshold >= 0 {
         conn.send(&SetCompression { threshold }).await?;
-        conn.enable_compression(threshold as usize);
     }
     conn.send(&LoginSuccess {
         profile: &profile,
@@ -1067,7 +1066,12 @@ async fn handle_login(
         options,
     })
     .await?;
+    // 26.4 applies connection options when the client acknowledges them:
+    // LoginFinished itself and the acknowledgement are still uncompressed.
     conn.expect::<LoginAcknowledged>().await?;
+    if threshold >= 0 {
+        conn.enable_compression(threshold as usize);
+    }
     conn.trace_state(ConnState::Configuration);
 
     let client = configure(context, &mut conn, profile.id).await?;
@@ -1591,19 +1595,7 @@ async fn disconnect(mut conn: Connection, reason: impl Into<TextComponent>) -> R
 }
 
 #[cfg(test)]
-mod log_ip_tests {
-    use super::*;
-
-    #[tuff_core::watchdog]
-    #[test]
-    fn the_peer_address_is_logged_only_when_log_ips_is_on() {
-        let err = anyhow::anyhow!("boom");
-        let addr: SocketAddr = "203.0.113.9:5000".parse().unwrap();
-        assert!(disconnect_message(Some(addr), &err).contains("203.0.113.9"));
-        let hidden = disconnect_message(None, &err);
-        assert!(!hidden.contains("203.0.113.9") && hidden.contains("boom"));
-    }
-}
+mod log_ip_tests;
 
 #[cfg(test)]
 mod offline_name_tests {

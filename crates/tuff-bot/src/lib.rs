@@ -599,13 +599,13 @@ async fn join(
     })
     .await?;
     let compression: SetCompression = conn.expect().await?;
-    conn.enable_compression(compression.threshold as usize);
     let id = next_id(&mut conn).await?;
     anyhow::ensure!(
         id == LoginSuccess::ID,
         "expected login success, got {id:#04x}"
     );
     conn.send(&LoginAcknowledged).await?;
+    conn.enable_compression(compression.threshold as usize);
 
     let compression = conn.compression();
     let info = configuration::Serverbound::ClientInformation(
