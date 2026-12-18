@@ -939,6 +939,7 @@ impl RegionActor {
                 let cause = BlockCause::entity(&*tracked.entity);
                 self.with_cause(cause, |region| region.apply_effects(id, from, took_effects));
             }
+            self.send_equipment(&mut tracked);
             for (holder, block) in std::mem::take(&mut self.ents.taken_blocks) {
                 if holder == id {
                     tracked.entity.receive_held(block);

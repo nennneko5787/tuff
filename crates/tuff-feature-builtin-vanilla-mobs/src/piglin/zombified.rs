@@ -82,6 +82,9 @@ impl ZombifiedPiglin {
                 old.burn(tuff_item::item::BurnReason::Discarded);
             }
         }
+        if let Some(held) = core.equipment.get(slot) {
+            core.equip_feedback(slot, held, rng, effects);
+        }
         if let Some(rest) = rest {
             core.drop_item_with_rng(rest, 0.0, rng, effects);
         }
@@ -347,6 +350,10 @@ impl Species for ZombifiedPiglin {
     }
 
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.pick_up_items(core, cx);
+    }
+
+    fn custom_ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         self.track_target(core, cx);
         if core.anger.is_some() {
             if !core.is_baby() {
@@ -383,7 +390,6 @@ impl Species for ZombifiedPiglin {
                 self.next_alert = cx.rng.gen_range(80..=120);
             }
         }
-        self.pick_up_items(core, cx);
     }
 
     fn took_item(&mut self, core: &mut MobCore, stack: ItemStack, cx: &mut TookItemContext) {

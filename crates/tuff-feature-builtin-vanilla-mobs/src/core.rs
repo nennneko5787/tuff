@@ -1135,16 +1135,64 @@ impl MobCore {
         effects: &mut Vec<Effect>,
     ) {
         let [x, y, z] = self.base.position;
+        // Vanilla's spawnAtLocation creates an ItemEntity whose own random
+        // picks its spawn velocity; keep the picking mob's random stream to
+        // the drop roll alone.
+        let mut item_rng = rng.clone();
         let velocity = [
-            rng.r#gen::<f64>() * 0.2 - 0.1,
+            item_rng.r#gen::<f64>() * 0.2 - 0.1,
             0.2,
-            rng.r#gen::<f64>() * 0.2 - 0.1,
+            item_rng.r#gen::<f64>() * 0.2 - 0.1,
         ];
         effects.push(Effect::DropItem {
             stack,
             position: [x, y + offset_y, z],
             velocity,
             pickup_delay: tuff_core::world::items::BLOCK_DROP_PICKUP_DELAY,
+        });
+    }
+
+    /// The equip sound and game event `LivingEntity.onEquipItem` emits when
+    /// a newly equipped stack differs from the old one. The mob's first
+    /// tick emits neither.
+    pub fn equip_feedback(
+        &self,
+        slot: tuff_vanilla_data::item::EquipmentSlot,
+        stack: &ItemStack,
+        rng: &mut StdRng,
+        effects: &mut Vec<Effect>,
+    ) {
+        if self.tick_count <= 1 {
+            return;
+        }
+        let equippable = stack.equippable();
+        if let Some(equippable) = equippable.as_ref()
+            && !self.base.silent
+            && equippable.slot == slot
+        {
+            let packet = framed(&play::Sound {
+                sound_event: equippable.equip_sound.id(),
+                category: self.sound_category(),
+                position: self.base.position,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: rng.r#gen(),
+            });
+            effects.push(Effect::NearbyPackets {
+                center: self.base.position,
+                range: 16.0,
+                packets: packets([packet]),
+            });
+        }
+        let event = if equippable.is_some() {
+            tuff_core::world::game_event::GameEvent::Equip
+        } else {
+            tuff_core::world::game_event::GameEvent::Unequip
+        };
+        effects.push(Effect::GameEvent {
+            event,
+            position: self.base.position,
+            source: Some(self.base.id),
         });
     }
 

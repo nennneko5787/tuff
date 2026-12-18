@@ -9,7 +9,7 @@ fn an_angry_zombified_piglin_speeds_up_and_a_calm_one_does_not() {
     use tuff_vanilla_data::registry::Attribute;
     crate::tests::with_context(|core, cx| {
         let mut piglin = ZombifiedPiglin::default();
-        piglin.ai_step(core, cx);
+        piglin.custom_ai_step(core, cx);
         assert_eq!(
             core.modifier_amount(Attribute::MovementSpeed, ATTACKING_MODIFIER),
             None
@@ -19,13 +19,13 @@ fn an_angry_zombified_piglin_speeds_up_and_a_calm_one_does_not() {
             ticks: 400,
             universal: false,
         });
-        piglin.ai_step(core, cx);
+        piglin.custom_ai_step(core, cx);
         assert_eq!(
             core.modifier_amount(Attribute::MovementSpeed, ATTACKING_MODIFIER),
             Some(0.05)
         );
         core.anger = None;
-        piglin.ai_step(core, cx);
+        piglin.custom_ai_step(core, cx);
         assert_eq!(
             core.modifier_amount(Attribute::MovementSpeed, ATTACKING_MODIFIER),
             None
