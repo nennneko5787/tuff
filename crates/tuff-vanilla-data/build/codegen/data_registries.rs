@@ -106,19 +106,24 @@ pub fn generate(input: &Input) -> Result<(String, Vec<u8>)> {
     for registry in &synchronized {
         let key = registry.key.as_str();
         let entries = registries.get(key).expect("key from datapack.json");
+        let dumped: BTreeMap<&str, &[u8]> = registry
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.data.as_slice()))
+            .collect();
         ensure!(
-            entries.len() == registry.entries.len()
+            entries.len() == dumped.len()
                 && entries
                     .iter()
-                    .zip(&registry.entries)
-                    .all(|((id, _), dumped)| id == &dumped.id),
+                    .all(|(id, _)| dumped.contains_key(id.as_str())),
             "NetworkRegistries.java entries for {key} do not match the built-in data pack"
         );
         let mut offsets = Vec::with_capacity(entries.len() + 1);
         offsets
             .push(u32::try_from(network_data.len()).expect("network registry data fits in 4 GiB"));
-        for entry in &registry.entries {
-            network_data.extend_from_slice(&entry.data);
+        for (id, _) in entries {
+            let data = dumped[id.as_str()];
+            network_data.extend_from_slice(data);
             offsets.push(
                 u32::try_from(network_data.len()).expect("network registry data fits in 4 GiB"),
             );
