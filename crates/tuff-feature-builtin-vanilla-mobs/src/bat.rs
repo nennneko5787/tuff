@@ -352,6 +352,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         };
         with_context_over(&ceiling, &[player], |core, cx| {
             Bat::configure(core);

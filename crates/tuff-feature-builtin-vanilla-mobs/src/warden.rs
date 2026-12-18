@@ -118,9 +118,18 @@ struct Suspects {
     known: Vec<Suspect>,
     /// Saved suspects not seen since loading, by UUID.
     saved: Vec<(u128, i32)>,
+    /// Anger ticks before saved suspects are looked up in the world again.
+    conversion_delay: i32,
 }
 
 impl Suspects {
+    fn with_conversion_delay(rng: &mut rand::rngs::StdRng) -> Self {
+        Self {
+            conversion_delay: rng.gen_range(0..=2),
+            ..Self::default()
+        }
+    }
+
     fn sort(&mut self) {
         self.known
             .sort_by_key(|s| (s.anger < ANGRY, !s.player, -s.anger));
@@ -165,14 +174,9 @@ impl Suspects {
         self.known.retain(|s| s.id != id);
     }
 
-    /// The periodic decay: everyone's anger drops by one; suspects gone
-    /// from view keep theirs by UUID, ones it may not target are dropped.
-    fn tick(&mut self, cx: &TickContext, mob: &MobCore) {
-        self.saved.retain_mut(|(_, anger)| {
-            *anger -= 1;
-            *anger > 0
-        });
-        for (uuid, anger) in std::mem::take(&mut self.saved) {
+    fn convert_from_uuids(&mut self, cx: &TickContext) {
+        let saved = std::mem::take(&mut self.saved);
+        for (uuid, anger) in saved {
             match find_uuid(cx, uuid) {
                 Some(view) => self.known.push(Suspect {
                     id: view.id,
@@ -183,16 +187,33 @@ impl Suspects {
                 None => self.saved.push((uuid, anger)),
             }
         }
+    }
+
+    /// The periodic decay: first saved UUIDs are converted when loaded,
+    /// then their anger drops by one, then known suspects are kept and
+    /// decayed while targetable and dropped or saved otherwise.
+    fn tick(&mut self, cx: &TickContext, mob: &MobCore) {
+        self.conversion_delay -= 1;
+        if self.conversion_delay <= 0 {
+            self.convert_from_uuids(cx);
+            self.conversion_delay = 2;
+        }
+        self.saved.retain_mut(|(_, anger)| {
+            *anger -= 1;
+            *anger > 0
+        });
         let mut kept = Vec::with_capacity(self.known.len());
         for mut suspect in std::mem::take(&mut self.known) {
-            let view = target::view(cx, suspect.id);
-            match view {
+            match target::view(cx, suspect.id) {
                 Some(view) if suspect.anger > 1 && can_target(mob, &view, cx) => {
                     suspect.anger -= 1;
                     kept.push(suspect);
                 }
-                None if suspect.anger > 1 => self.saved.push((suspect.uuid, suspect.anger - 1)),
-                _ => {}
+                Some(_) => {}
+                None if suspect.anger > 1 && !present(cx, suspect.id) => {
+                    self.saved.push((suspect.uuid, suspect.anger - 1));
+                }
+                None => {}
             }
         }
         self.known = kept;
@@ -247,6 +268,10 @@ fn find_uuid(cx: &TickContext, uuid: u128) -> Option<TargetView> {
     target::view(cx, entity.id)
 }
 
+fn present(cx: &TickContext, id: i32) -> bool {
+    cx.players.iter().any(|p| p.id == id) || cx.entities.iter().any(|e| e.id == id)
+}
+
 /// Whether it may be angry at or attack `view` at all: a living, mortal
 /// non-Warden that is not in creative or spectator mode or an ally.
 fn can_target(mob: &MobCore, view: &TargetView, cx: &TickContext) -> bool {
@@ -257,6 +282,10 @@ fn can_target(mob: &MobCore, view: &TargetView, cx: &TickContext) -> bool {
         && view.kind != EntityType::ArmorStand
         && view.kind != EntityType::Warden
         && !mob.allied_to(view, cx)
+        && cx.shared.dimension(cx.dimension).border().contains_box(
+            [view.bounds[0], view.bounds[2]],
+            [view.bounds[3], view.bounds[5]],
+        )
 }
 
 fn closer_than(from: [f64; 3], to: [f64; 3], xz: f64, y: f64) -> bool {
@@ -266,6 +295,21 @@ fn closer_than(from: [f64; 3], to: [f64; 3], xz: f64, y: f64) -> bool {
 
 fn block_of(position: [f64; 3]) -> BlockPos {
     super::physics::block_pos(position)
+}
+
+fn vehicle_root(cx: &TickContext, mut id: i32, mut vehicle: Option<i32>) -> i32 {
+    for _ in 0..16 {
+        let Some(next) = vehicle else {
+            break;
+        };
+        id = next;
+        vehicle = cx
+            .entities
+            .iter()
+            .find(|entity| entity.id == next)
+            .and_then(|entity| entity.vehicle);
+    }
+    id
 }
 
 #[derive(Debug)]
@@ -293,12 +337,16 @@ pub struct Warden {
     disturbance: Option<(BlockPos, i32)>,
     vibration_cooldown: i32,
     touch_cooldown: i32,
+    /// Ticks left on the recent-projectile memory.
+    recent_projectile: i32,
     /// Ticks into a sonic boom.
     booming: Option<i32>,
     boom_cooldown: i32,
     attack_cooling: i32,
     /// Where its target stood when it last set off after it.
     chase_at: Option<BlockPos>,
+    /// The last spot it looked toward while investigating.
+    investigate_look: Option<BlockPos>,
     /// Brain memories this server does not use, kept as saved.
     other_memories: Compound,
 }
@@ -392,24 +440,46 @@ impl Warden {
     }
 
     fn set_disturbance(&mut self, core: &mut MobCore, at: BlockPos, cx: &TickContext) {
-        if self.angry_at(core, cx).is_some() || core.target.is_some() {
+        if !cx
+            .shared
+            .dimension(cx.dimension)
+            .border()
+            .contains_block(at)
+            || self.angry_at(core, cx).is_some()
+            || core.target.is_some()
+        {
             return;
         }
         self.refresh_dig_cooldown();
-        self.sniff_cooldown = self.sniff_cooldown.max(DISTURBANCE_TICKS);
+        self.sniff_cooldown = DISTURBANCE_TICKS;
         self.disturbance = Some((at, DISTURBANCE_TICKS));
+        self.investigate_look = Some(at);
         core.navigation.stop();
     }
 
     fn set_attack_target(&mut self, core: &mut MobCore, id: i32) {
         self.roar_target = None;
         core.target = Some(id);
+        core.navigation.cant_reach_since = None;
         self.boom_cooldown = NEW_TARGET_BOOM_COOLDOWN;
     }
 
     fn hear(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         for (source, at) in std::mem::take(&mut self.heard) {
-            if core.no_ai || !core.is_alive() || self.digging_or_emerging() {
+            if core.no_ai
+                || !core.is_alive()
+                || self.digging_or_emerging()
+                || self.vibration_cooldown > 0
+            {
+                continue;
+            }
+            let at = BlockPos::new(at[0], at[1], at[2]);
+            if !cx
+                .shared
+                .dimension(cx.dimension)
+                .border()
+                .contains_block(at)
+            {
                 continue;
             }
             let view = target::view(cx, source);
@@ -426,7 +496,7 @@ impl Warden {
             if !self.angry(core) {
                 let active = self.suspects.top(core, cx).map(|v| v.id);
                 if active.is_none() || active == Some(source) {
-                    self.set_disturbance(core, BlockPos::new(at[0], at[1], at[2]), cx);
+                    self.set_disturbance(core, at, cx);
                 }
             }
         }
@@ -434,26 +504,80 @@ impl Warden {
 
     /// Whatever its body bumps into angers it and draws its attention.
     fn touch(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        if core.no_ai || self.touch_cooldown > 0 || self.digging_or_emerging() {
+        if core.no_ai
+            || self.touch_cooldown > 0
+            || self.digging_or_emerging()
+            || !core.base.riders.is_empty()
+            || !core.base.entity_riders.is_empty()
+            || !core.pushable_now(cx)
+            || !crate::crowd::pushes_this_tick(core)
+        {
             return;
         }
         let bounds = core.bounds();
-        let player = cx
-            .players
-            .iter()
-            .find(|p| super::physics::intersects(bounds, p.bounds()))
-            .map(|p| p.id);
-        let entity = || {
-            cx.entities
-                .iter()
-                .find(|e| {
-                    e.id != core.base.id
-                        && e.living.is_some_and(|l| l.alive)
-                        && super::physics::intersects(bounds, e.bounds)
-                })
-                .map(|e| e.id)
+        let own_member = target::team_member(
+            cx,
+            core.base.uuid,
+            core.tame.as_ref().and_then(|tame| tame.owner),
+        );
+        let teams = cx.shared.scoreboard.teams();
+        let own_root = vehicle_root(cx, core.base.id, core.base.vehicle.as_ref().map(|m| m.id));
+        let co_riders: &[i32] = core
+            .base
+            .vehicle
+            .as_ref()
+            .map_or(&[], |mount| &mount.passengers);
+        let own_rider = |id: i32| {
+            core.base.riders.iter().any(|rider| rider.id == id)
+                || core.base.entity_riders.contains(&id)
+                || co_riders.contains(&id)
         };
-        let Some(view) = player.or_else(entity).and_then(|id| target::view(cx, id)) else {
+        let mut chosen = None;
+        for player in cx.players {
+            if own_rider(player.id) || !super::physics::intersects(bounds, player.bounds()) {
+                continue;
+            }
+            if player
+                .vehicle
+                .is_some_and(|vehicle| vehicle_root(cx, player.id, Some(vehicle)) == own_root)
+            {
+                continue;
+            }
+            if !teams.pushes(own_member, target::team_member(cx, player.uuid, None)) {
+                continue;
+            }
+            chosen = target::view(cx, player.id);
+            if chosen.is_some() {
+                break;
+            }
+        }
+        if chosen.is_none() {
+            for entity in cx.entities {
+                if entity.id == core.base.id
+                    || own_rider(entity.id)
+                    || !entity.living.is_some_and(|living| living.alive)
+                    || !super::physics::intersects(bounds, entity.bounds)
+                    || vehicle_root(cx, entity.id, entity.vehicle) == own_root
+                {
+                    continue;
+                }
+                if !teams.pushes(
+                    own_member,
+                    target::team_member(
+                        cx,
+                        entity.uuid,
+                        entity.living.and_then(|living| living.owner),
+                    ),
+                ) {
+                    continue;
+                }
+                chosen = target::view(cx, entity.id);
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(view) = chosen else {
             return;
         };
         self.touch_cooldown = TOUCH_COOLDOWN;
@@ -527,6 +651,7 @@ impl Warden {
             Activity::Emerge if self.pose == Pose::Emerging => {
                 self.set_pose(core, Pose::Standing);
             }
+            Activity::Investigate => self.investigate_look = None,
             _ => {}
         }
         core.navigation.stop();
@@ -582,7 +707,7 @@ impl Warden {
     }
 
     fn look_at_block(core: &mut MobCore, at: BlockPos) {
-        core.look.set_look_at(at.center(), 45.0, 90.0);
+        core.look_at_point(at.center());
     }
 
     fn run(&mut self, core: &mut MobCore, cx: &mut TickContext) {
@@ -604,7 +729,8 @@ impl Warden {
                 let Some((at, _)) = self.disturbance else {
                     return;
                 };
-                Self::look_at_block(core, at);
+                let look = self.investigate_look.unwrap_or(at);
+                Self::look_at_block(core, look);
                 let here = block_of(core.base.position);
                 let close = {
                     let (dx, dy, dz) = (at.x - here.x, at.y - here.y, at.z - here.z);
@@ -616,6 +742,8 @@ impl Warden {
                         at.y,
                         at.z + cx.rng.gen_range(-1..=1),
                     );
+                    self.investigate_look = Some(to);
+                    Self::look_at_block(core, to);
                     core.move_to_block(to, 2, INVESTIGATE_SPEED, cx);
                 }
             }
@@ -686,7 +814,7 @@ impl Warden {
                 self.roaring = Some(0);
                 core.navigation.stop();
                 if let Some(view) = target::view(cx, id) {
-                    core.look.set_look_at(view.eye, 30.0, 30.0);
+                    core.look_at_point(view.eye);
                     self.set_pose(core, Pose::Roaring);
                     self.increase_anger(core, &view, ROAR_ANGER, false, cx);
                 } else {
@@ -720,7 +848,7 @@ impl Warden {
             return;
         };
         core.set_aggressive(true);
-        core.look.set_look_at(target.eye, 30.0, 30.0);
+        core.look_at_point(target.eye);
         let visible = core.has_line_of_sight(&target, cx);
         if visible && core.within_melee_range(&target) {
             core.navigation.stop();
@@ -766,7 +894,7 @@ impl Warden {
         };
         *ticks += 1;
         let at = *ticks;
-        core.look.set_look_at(target.position, 30.0, 30.0);
+        core.look_at_point(target.position);
         if at == SONIC_BOOM_FIRE_AT
             && can_target(core, target, cx)
             && closer_than(
@@ -786,7 +914,10 @@ impl Warden {
 
     fn spread_darkness(&self, core: &MobCore, cx: &mut TickContext) {
         for player in cx.players {
+            let view = TargetView::of_player(player);
             if player.creative
+                || player.invulnerable
+                || core.allied_to(&view, cx)
                 || tuff_core::world::distance_sq(core.base.position, player.position)
                     >= DARKNESS_RADIUS * DARKNESS_RADIUS
             {
@@ -804,6 +935,7 @@ impl Warden {
             &mut self.sniff_cooldown,
             &mut self.vibration_cooldown,
             &mut self.touch_cooldown,
+            &mut self.recent_projectile,
             &mut self.boom_cooldown,
             &mut self.attack_cooling,
         ] {
@@ -819,6 +951,7 @@ impl Warden {
             *left -= 1;
             if *left <= 0 {
                 self.disturbance = None;
+                self.investigate_look = None;
             }
         }
     }
@@ -882,6 +1015,7 @@ const IS_SNIFFING_KEY: &str = "minecraft:is_sniffing";
 const SNIFF_COOLDOWN_KEY: &str = "minecraft:sniff_cooldown";
 const VIBRATION_COOLDOWN_KEY: &str = "minecraft:vibration_cooldown";
 const TOUCH_COOLDOWN_KEY: &str = "minecraft:touch_cooldown";
+const RECENT_PROJECTILE_KEY: &str = "minecraft:recent_projectile";
 const SONIC_BOOM_COOLDOWN_KEY: &str = "minecraft:sonic_boom_cooldown";
 
 fn memory_ttl(memory: &Tag) -> Option<i64> {
@@ -913,16 +1047,21 @@ impl Species for Warden {
             Activity::Sniff => "sniff",
             Activity::Idle => "idle",
         };
+        let mut memories = Vec::new();
+        if self.recent_projectile > 0 {
+            memories.push("recent_projectile: true".to_owned());
+        }
         crate::brain_debug::BrainState {
             activity: Some(activity),
             anger_level: Some(self.client_anger),
+            memories,
             ..Default::default()
         }
     }
 
-    fn create(_rng: &mut rand::rngs::StdRng) -> Self {
+    fn create(rng: &mut rand::rngs::StdRng) -> Self {
         Self {
-            suspects: Suspects::default(),
+            suspects: Suspects::with_conversion_delay(rng),
             heard: Vec::new(),
             pose: Pose::Standing,
             client_anger: 0,
@@ -939,10 +1078,12 @@ impl Species for Warden {
             disturbance: None,
             vibration_cooldown: 0,
             touch_cooldown: 0,
+            recent_projectile: 0,
             booming: None,
             boom_cooldown: 0,
             attack_cooling: 0,
             chase_at: None,
+            investigate_look: None,
             other_memories: Compound::new(),
         }
     }
@@ -972,36 +1113,40 @@ impl Species for Warden {
         core.goals = goals;
     }
 
-    fn load(&mut self, _core: &mut MobCore, nbt: &mut Compound) {
+    fn load(&mut self, core: &mut MobCore, nbt: &mut Compound) {
         if let Some(list) = take(nbt, "anger", |t| {
             t.as_compound()?
                 .get("suspects")?
                 .as_list()
                 .map(<[Tag]>::to_vec)
         }) {
+            let conversion_delay = self.suspects.conversion_delay;
             self.suspects = Suspects::load(&list);
+            self.suspects.conversion_delay = conversion_delay;
         }
-        let Some(brain) = take(nbt, "Brain", |t| t.as_compound().cloned()) else {
-            return;
-        };
-        let mut memories = brain.get_compound(MEMORIES).cloned().unwrap_or_default();
-        let mut ttl = |key: &str| {
-            let ttl = memories.get(key).and_then(memory_ttl);
-            memories.remove(key);
-            ttl
-        };
-        let clamp = |ttl: i64| i32::try_from(ttl.max(0)).unwrap_or(i32::MAX);
-        self.dig_cooldown = ttl(DIG_COOLDOWN_KEY);
-        self.emerging = ttl(IS_EMERGING_KEY).map_or(0, clamp);
-        self.sniffing = ttl(IS_SNIFFING_KEY).map(|_| 0);
-        self.sniff_cooldown = ttl(SNIFF_COOLDOWN_KEY).map_or(0, clamp);
-        self.vibration_cooldown = ttl(VIBRATION_COOLDOWN_KEY).map_or(0, clamp);
-        self.touch_cooldown = ttl(TOUCH_COOLDOWN_KEY).map_or(0, clamp);
-        self.boom_cooldown = ttl(SONIC_BOOM_COOLDOWN_KEY).map_or(0, clamp);
-        if self.emerging > 0 {
-            self.pose = Pose::Emerging;
+        let brain = take(nbt, "Brain", |t| t.as_compound().cloned());
+        if let Some(brain) = brain {
+            let mut memories = brain.get_compound(MEMORIES).cloned().unwrap_or_default();
+            let mut ttl = |key: &str| {
+                let ttl = memories.get(key).and_then(memory_ttl);
+                memories.remove(key);
+                ttl
+            };
+            let clamp = |ttl: i64| i32::try_from(ttl.max(0)).unwrap_or(i32::MAX);
+            self.dig_cooldown = ttl(DIG_COOLDOWN_KEY);
+            self.emerging = ttl(IS_EMERGING_KEY).map_or(0, clamp);
+            self.sniffing = ttl(IS_SNIFFING_KEY).map(|_| 0);
+            self.sniff_cooldown = ttl(SNIFF_COOLDOWN_KEY).map_or(0, clamp);
+            self.vibration_cooldown = ttl(VIBRATION_COOLDOWN_KEY).map_or(0, clamp);
+            self.touch_cooldown = ttl(TOUCH_COOLDOWN_KEY).map_or(0, clamp);
+            self.recent_projectile = ttl(RECENT_PROJECTILE_KEY).map_or(0, clamp);
+            self.boom_cooldown = ttl(SONIC_BOOM_COOLDOWN_KEY).map_or(0, clamp);
+            if self.emerging > 0 {
+                self.pose = Pose::Emerging;
+            }
+            self.other_memories = memories;
         }
-        self.other_memories = memories;
+        self.client_anger = self.active_anger(core);
     }
 
     fn save(&self, _core: &MobCore, out: &mut Compound) {
@@ -1020,6 +1165,7 @@ impl Species for Warden {
         timed(SNIFF_COOLDOWN_KEY, i64::from(self.sniff_cooldown));
         timed(VIBRATION_COOLDOWN_KEY, i64::from(self.vibration_cooldown));
         timed(TOUCH_COOLDOWN_KEY, i64::from(self.touch_cooldown));
+        timed(RECENT_PROJECTILE_KEY, i64::from(self.recent_projectile));
         timed(SONIC_BOOM_COOLDOWN_KEY, i64::from(self.boom_cooldown));
         if self.sniffing.is_some() {
             memories.insert(IS_SNIFFING_KEY, unit_memory(None));
@@ -1064,6 +1210,10 @@ impl Species for Warden {
         false
     }
 
+    fn accepts_rider(&self, _core: &MobCore) -> bool {
+        false
+    }
+
     fn heard(&mut self, core: &mut MobCore, notice: Notice) {
         let Notice::Heard { at, source } = notice else {
             return;
@@ -1100,7 +1250,7 @@ impl Species for Warden {
             self.increase_anger(core, &view, ON_HURT_ANGER, false, cx);
             let near =
                 core.distance_sq(view.position) < HURT_TARGET_DISTANCE * HURT_TARGET_DISTANCE;
-            if core.target.is_none() && (damage.projectile.is_none() || near) {
+            if core.target.is_none() && (damage.context(core.kind()).is_direct || near) {
                 self.set_attack_target(core, view.id);
             }
         }
@@ -1126,7 +1276,7 @@ impl Species for Warden {
             return;
         }
         self.count_down();
-        if core.persistence_required {
+        if core.persistence_required || core.base.vehicle.is_some() || core.leash.is_some() {
             self.refresh_dig_cooldown();
         }
         if core.no_ai {

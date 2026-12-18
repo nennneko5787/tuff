@@ -74,14 +74,20 @@ pub enum CoordinatorMessage {
         request: PhaseRequest,
     },
     /// The player's Login packet has been sent; it can now receive the player
-    /// list and be announced. `written` fires once every client has been sent
-    /// its tab list entry: clients ignore a player entity spawned before that,
-    /// so the player must not appear in the world until then.
+    /// list. `written` fires once every client has been sent its tab list
+    /// entry: clients ignore a player entity spawned before that, so the player
+    /// must not appear in the world until then. `JoinAnnouncement` sends the
+    /// yellow join line after the joined hooks ran.
     Spawned {
         player: PlayerId,
         entry: PlayerInfoEntry,
         listed: bool,
         written: oneshot::Sender<()>,
+    },
+    /// Sends the vanilla yellow join announcement for `player` unless plugins
+    /// cancelled the `join` event. Sent after `joined` hooks ran.
+    JoinAnnouncement {
+        player: PlayerId,
     },
     Info {
         player: PlayerId,
@@ -176,9 +182,12 @@ pub enum CoordinatorMessage {
         player: PlayerId,
         mask: u32,
     },
-    /// Sent after the player's data has been saved.
+    /// Sent after the player's data has been saved. `announce` is false
+    /// when plugins cancelled the `leave` event and suppressed the vanilla
+    /// yellow leave announcement.
     Left {
         player: PlayerId,
+        announce: bool,
     },
     /// A session's current state, for selectors and commands.
     PlayerState {

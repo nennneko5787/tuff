@@ -8,7 +8,7 @@ use tuff_vanilla_data::block::{Facing, Support};
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 
 use super::goal::{Flags, Goal, GoalSelector};
-use super::goals::{AvoidPlayer, LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goals::{AvoidPlayer, Float, LookAtMob, LookAtPlayer, RandomLookAround, RandomStroll};
 use super::illager::{self, CastSpell};
 use super::raider;
 use super::target::{HurtByTarget, NearestAttackablePlayer, TargetView};
@@ -137,7 +137,19 @@ fn find_floor(x: f64, z: f64, min_y: f64, max_y: f64, cx: &TickContext) -> Optio
         let below = BlockPos::new(bx, y - 1, bz);
         let state = (cx.block)(below)?;
         if state.is_face_sturdy(Facing::Up, Support::Full) {
-            return Some(f64::from(y));
+            let pos = BlockPos::new(bx, y, bz);
+            let offset = (cx.block)(pos)
+                .filter(|s| !tuff_world_model::chunk::is_air(*s))
+                .map(|s| s.collision_boxes())
+                .filter(|boxes| !boxes.is_empty())
+                .map(|boxes| {
+                    boxes
+                        .iter()
+                        .map(|b| f64::from(b[4]))
+                        .fold(0.0_f64, f64::max)
+                })
+                .unwrap_or(0.0);
+            return Some(f64::from(y) + offset);
         }
         y -= 1;
     }
@@ -204,6 +216,7 @@ fn few_vexes_nearby(mob: &MobCore, cx: &mut TickContext) -> bool {
         .filter(|e| {
             e.kind == EntityType::Vex
                 && e.living.as_ref().is_some_and(|l| l.alive)
+                && mob.distance_sq(e.position) <= VEX_COUNT_RANGE * VEX_COUNT_RANGE
                 && super::physics::intersects(area, e.bounds)
         })
         .count();
@@ -240,6 +253,17 @@ fn cast_summon_vex(mob: &mut MobCore, _target: &TargetView, cx: &mut TickContext
         child
             .species
             .bind(&mut child.core, mob.base.uuid, origin, life);
+        let team = cx
+            .shared
+            .scoreboard
+            .teams()
+            .team_of(tuff_core::world::scoreboard::Member::Entity(mob.base.uuid))
+            .map(|team| team.name.clone());
+        if let Some(name) = team {
+            cx.shared
+                .scoreboard
+                .join_entity_to_team(child.core.base.uuid, name);
+        }
         cx.effects.push(Effect::Spawn(Box::new(child)));
     }
 }
@@ -256,24 +280,17 @@ impl Species for Evoker {
         core.make_monster();
         core.xp_reward = 10;
         let mut goals = GoalSelector::default();
+        goals.add(0, Float::new(core));
         goals.add(2, AvoidPlayer::new(8.0, 0.6, 1.0));
         goals.add(3, AvoidPlayer::entities(illager::CREAKING, 8.0, 0.6, 1.0));
-        goals.add(1, HurtByTarget::new(&[]).alerting(illager::RAIDERS));
+        goals.add(
+            1,
+            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Evoker]),
+        );
         goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
         illager::add_villager_targets(&mut goals, 3, false, false);
         goals.add(
-            1,
-            CastSpell::new(
-                illager::spell::FANGS,
-                FANGS_CASTING,
-                FANGS_INTERVAL,
-                SoundEvent::EntityEvokerCastSpell,
-                cast_fangs,
-            )
-            .prepare_sound(SoundEvent::EntityEvokerPrepareAttack),
-        );
-        goals.add(
-            1,
+            4,
             CastSpell::new(
                 illager::spell::SUMMON_VEX,
                 SUMMON_CASTING,
@@ -284,9 +301,21 @@ impl Species for Evoker {
             .prepare_sound(SoundEvent::EntityEvokerPrepareSummon)
             .then(few_vexes_nearby),
         );
+        goals.add(
+            5,
+            CastSpell::new(
+                illager::spell::FANGS,
+                FANGS_CASTING,
+                FANGS_INTERVAL,
+                SoundEvent::EntityEvokerCastSpell,
+                cast_fangs,
+            )
+            .prepare_sound(SoundEvent::EntityEvokerPrepareAttack),
+        );
         goals.add(6, Wololo::default());
-        goals.add(8, RandomStroll::water_avoiding(0.6));
-        goals.add(9, LookAtPlayer::new(3.0));
+        goals.add(8, RandomStroll::with_interval(0.6, RandomStroll::INTERVAL));
+        goals.add(9, LookAtPlayer::with_probability(3.0, 1.0));
+        goals.add(10, LookAtMob::new(8.0));
         goals.add(9, RandomLookAround::default());
         raider::add_goals(&mut goals);
         core.goals = goals;
@@ -358,6 +387,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,

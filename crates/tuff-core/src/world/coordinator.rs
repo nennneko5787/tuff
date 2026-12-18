@@ -818,6 +818,7 @@ impl Coordinator {
                 self.spawned(player, entry, listed);
                 let _ = written.send(());
             }
+            CoordinatorMessage::JoinAnnouncement { player } => self.announce_joined(player),
             CoordinatorMessage::Info {
                 player,
                 actions,
@@ -1101,7 +1102,7 @@ impl Coordinator {
                     online.debug = mask;
                 }
             }
-            CoordinatorMessage::Left { player } => {
+            CoordinatorMessage::Left { player, announce } => {
                 self.index_stale = true;
                 let Some(online) = self.players.remove(&player) else {
                     return;
@@ -1126,16 +1127,18 @@ impl Coordinator {
                 }
                 if online.entry.is_some() {
                     self.broadcast(&play::PlayerInfoRemove(&[online.profile.id]));
-                    let name = self
-                        .shared
-                        .scoreboard
-                        .teams()
-                        .player_name(&online.profile.name, online.profile.id);
-                    self.broadcast(&play::SystemChat {
-                        content: &TextComponent::translate("multiplayer.player.left", [name])
-                            .color("yellow"),
-                        overlay: false,
-                    });
+                    if announce {
+                        let name = self
+                            .shared
+                            .scoreboard
+                            .teams()
+                            .player_name(&online.profile.name, online.profile.id);
+                        self.broadcast(&play::SystemChat {
+                            content: &TextComponent::translate("multiplayer.player.left", [name])
+                                .color("yellow"),
+                            overlay: false,
+                        });
+                    }
                     self.publish_status();
                 }
             }

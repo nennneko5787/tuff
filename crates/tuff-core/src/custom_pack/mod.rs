@@ -182,16 +182,23 @@ fn merge_value(into: &mut Value, from: &Value, at: &mut String) -> Result<(), St
     }
 }
 
-/// The pack's `pack.mcmeta`, declaring exactly the running game's resource
-/// pack format.
+/// The oldest resource pack format the generated pack declares: 1.21.4,
+/// which ViaBackwards translates to this server.
+pub const MIN_PACK_FORMAT: i32 = 46;
+
+/// The pack's `pack.mcmeta`: the 26.4 format pair plus the legacy fields
+/// older clients (1.21.4 and above) read to accept the pack.
 pub fn pack_mcmeta() -> Vec<u8> {
     let version = tuff_vanilla_data::version::RESOURCE_PACK_VERSION;
-    let format = serde_json::json!([version.major, version.minor]);
+    let min_format = serde_json::json!([MIN_PACK_FORMAT, 0]);
+    let max_format = serde_json::json!([version.major, version.minor]);
     serde_json::to_vec(&serde_json::json!({
         "pack": {
             "description": DESCRIPTION,
-            "min_format": format,
-            "max_format": format,
+            "pack_format": MIN_PACK_FORMAT,
+            "supported_formats": [MIN_PACK_FORMAT, version.major],
+            "min_format": min_format,
+            "max_format": max_format,
         }
     }))
     .expect("static json serialises")

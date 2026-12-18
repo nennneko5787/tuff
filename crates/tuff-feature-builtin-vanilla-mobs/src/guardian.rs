@@ -3,6 +3,9 @@
 //! sting back anyone who melees them while they hold still, and (elder
 //! guardians only) periodically curse nearby players with Mining Fatigue.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tuff_vanilla_data::damage_type;
 use tuff_vanilla_data::registry::{EntityType, MobEffect, SoundEvent};
 
@@ -26,6 +29,7 @@ use tuff_core::world::player::Difficulty;
 const ELDER_HOME_RADIUS: i32 = 16;
 const SWIM_SPEED: f64 = 1.0;
 const STROLL_INTERVAL: i32 = 80;
+const ELDER_STROLL_INTERVAL: i32 = 400;
 const STROKE: f32 = 0.1;
 
 /// Entity data after the shared fields: whether it is actively swimming
@@ -75,14 +79,158 @@ fn attack_duration(core: &MobCore) -> i32 {
     }
 }
 
+/// The random stroll goal, shareable with goals that trigger it (the attack
+/// goal and taking damage both call `RandomStrollGoal.trigger`).
+#[derive(Debug)]
+struct GuardianStroll {
+    stroll: RandomStroll,
+    trigger: Arc<AtomicBool>,
+}
+
+impl GuardianStroll {
+    fn new(stroll: RandomStroll) -> (Self, Arc<AtomicBool>) {
+        let trigger = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                stroll,
+                trigger: trigger.clone(),
+            },
+            trigger,
+        )
+    }
+
+    fn request(&self) {
+        self.trigger.store(true, Ordering::Release);
+    }
+
+    fn trigger_now(&mut self) {
+        self.stroll.force_trigger();
+    }
+}
+
+impl Goal for GuardianStroll {
+    fn flags(&self) -> Flags {
+        self.stroll.flags()
+    }
+
+    fn debug_name(&self) -> String {
+        self.stroll.debug_name()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.trigger.swap(false, Ordering::AcqRel) {
+            self.trigger_now();
+        }
+        self.stroll.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.stroll.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.stroll.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.stroll.stop(mob, cx);
+    }
+
+    fn every_tick(&self) -> bool {
+        self.stroll.every_tick()
+    }
+}
+
+/// Looks at another guardian (or elder guardian) now and then, the vanilla
+/// `LookAtPlayerGoal(Guardian, 12.0, 0.01)`.
+#[derive(Debug, Default)]
+struct LookAtGuardian {
+    target: Option<i32>,
+    look_time: i32,
+}
+
+impl Goal for LookAtGuardian {
+    fn flags(&self) -> Flags {
+        Flags::LOOK
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if cx.rng.r#gen::<f32>() >= 0.01 {
+            return false;
+        }
+        let area = super::physics::inflate(mob.bounds(), [12.0, 3.0, 12.0]);
+        let eye = mob.eye_position();
+        let mut found: Option<(f64, i32)> = None;
+        for e in cx.entities {
+            if e.id == mob.base.id
+                || !matches!(e.kind, EntityType::Guardian | EntityType::ElderGuardian)
+                || !super::physics::intersects(area, e.bounds)
+            {
+                continue;
+            }
+            let Some(target) = super::target::view(cx, e.id) else {
+                continue;
+            };
+            if !target.alive
+                || mob.distance_sq(target.position) > 12.0 * 12.0
+                || !mob.has_line_of_sight(&target, cx)
+            {
+                continue;
+            }
+            let distance = tuff_core::world::distance_sq(eye, target.position);
+            if found.is_none_or(|(best, _)| distance < best) {
+                found = Some((distance, e.id));
+            }
+        }
+        self.target = found.map(|(_, id)| id);
+        self.target.is_some()
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        let Some(target) = self.target.and_then(|id| super::target::view(cx, id)) else {
+            return false;
+        };
+        target.alive && mob.distance_sq(target.position) <= 12.0 * 12.0 && self.look_time > 0
+    }
+
+    fn start(&mut self, _mob: &mut MobCore, cx: &mut TickContext) {
+        self.look_time = self.adjusted_delay(40 + cx.rng.gen_range(0..40));
+    }
+
+    fn stop(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.target = None;
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some(target) = self.target.and_then(|id| super::target::view(cx, id)) else {
+            return;
+        };
+        if !target.alive {
+            return;
+        }
+        mob.look_at_point(target.eye);
+        self.look_time -= 1;
+    }
+}
+
 /// Charges a beam at its target for [`attack_duration`] ticks (the beam
 /// becomes visible to viewers after [`ATTACK_LOCK_ON`] of those), then
 /// deals a fixed magic hit plus a normal melee-equivalent hit and lets go
 /// of the target, same as the game's own attack: losing sight cancels the
 /// charge immediately.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct BeamAttack {
     attack_time: i32,
+    stroll_trigger: Arc<AtomicBool>,
+}
+
+impl Default for BeamAttack {
+    fn default() -> Self {
+        Self {
+            attack_time: 0,
+            stroll_trigger: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl Goal for BeamAttack {
@@ -119,6 +267,7 @@ impl Goal for BeamAttack {
             mob.changed(ATTACK_TARGET);
         }
         mob.target = None;
+        self.stroll_trigger.store(true, Ordering::Release);
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -135,7 +284,9 @@ impl Goal for BeamAttack {
         if self.attack_time == 0 {
             mob.signal = target.id;
             mob.changed(ATTACK_TARGET);
-            mob.entity_event(ATTACK_BEAM_START, cx);
+            if !mob.base.silent {
+                mob.entity_event(ATTACK_BEAM_START, cx);
+            }
         } else if self.attack_time >= attack_duration(mob) {
             let hard = LocalDifficulty::at(cx, mob.base.position).base == Difficulty::Hard;
             let mut magic = if hard { 3.0 } else { 1.0 };
@@ -176,7 +327,8 @@ impl Species for Guardian {
             sinks: Sinking::WhenIdle,
         };
         core.walk_value = Some(walk_target_value);
-        if core.kind() == EntityType::ElderGuardian {
+        let elder = core.kind() == EntityType::ElderGuardian;
+        if elder {
             // Elder guardians never despawn, unconditionally, the way the
             // game sets it up when one is constructed (fresh or loaded).
             core.persistence_required = true;
@@ -188,13 +340,24 @@ impl Species for Guardian {
                 .with_players()
                 .filtered(far_enough),
         );
-        goals.add(4, BeamAttack::default());
-        goals.add(5, super::goals::MoveTowardsHome::new(1.0).looking());
+        let interval = if elder {
+            ELDER_STROLL_INTERVAL
+        } else {
+            STROLL_INTERVAL
+        };
+        let (stroll, stroll_trigger) =
+            GuardianStroll::new(RandomStroll::with_interval(SWIM_SPEED, interval).looking());
         goals.add(
-            7,
-            RandomStroll::with_interval(SWIM_SPEED, STROLL_INTERVAL).looking(),
+            4,
+            BeamAttack {
+                stroll_trigger,
+                ..BeamAttack::default()
+            },
         );
+        goals.add(5, super::goals::MoveTowardsHome::new(1.0).looking());
+        goals.add(7, stroll);
         goals.add(8, LookAtPlayer::new(8.0));
+        goals.add(8, LookAtGuardian::default());
         goals.add(9, RandomLookAround::default());
         core.goals = goals;
     }
@@ -237,29 +400,19 @@ impl Species for Guardian {
                 cx.players
                     .iter()
                     .filter(|player| {
-                        player.effects & 1u64 << MobEffect::MiningFatigue.id() == 0
-                            && !player.creative
+                        !player.creative
                             && !player.invulnerable
                             && !teams.allied(
                                 own,
                                 tuff_core::world::scoreboard::Member::Player(player.name),
                             )
                             && tuff_core::world::distance_sq(core.base.position, player.position)
-                                <= ELDER_EFFECT_RADIUS_SQ
+                                < ELDER_EFFECT_RADIUS_SQ
                     })
                     .map(|player| player.id)
                     .collect()
             };
             for player in targets {
-                cx.effects.push(Effect::TellPlayer {
-                    player,
-                    event: Box::new(PlayerEvent::Packets(tuff_core::world::packets([
-                        tuff_core::world::framed(&tuff_core::protocol::play::GameEvent {
-                            event: tuff_core::protocol::play::game_event::GUARDIAN_ELDER_EFFECT,
-                            value: if silent { 0.0 } else { 1.0 },
-                        }),
-                    ]))),
-                });
                 tuff_core::world::effects::apply_potion(
                     player,
                     true,
@@ -275,30 +428,53 @@ impl Species for Guardian {
                     culprit.clone(),
                     cx,
                 );
+                cx.effects.push(Effect::TellPlayer {
+                    player,
+                    event: Box::new(PlayerEvent::Packets(tuff_core::world::packets([
+                        tuff_core::world::framed(&tuff_core::protocol::play::GameEvent {
+                            event: tuff_core::protocol::play::game_event::GUARDIAN_ELDER_EFFECT,
+                            value: if silent { 0.0 } else { 1.0 },
+                        }),
+                    ]))),
+                });
             }
         }
     }
 
     /// A guardian that just took a hit while its spikes are up (not
     /// swimming) stings back whoever hit it directly, the way its body
-    /// spikes do; thorns and hits it is already immune to don't trigger
-    /// this, and only a direct attacker (never a projectile) can be hit.
-    fn after_hurt(&mut self, core: &mut MobCore, damage: &super::Damage, cx: &mut TickContext) {
-        if self.moving || damage.projectile.is_some() {
-            return;
+    /// spikes do; thorns and hits tagged to avoid them don't trigger this,
+    /// and only a direct living attacker (never a projectile) can be hit.
+    /// Like the game's `hurtServer`, the spikes sting back before the hit
+    /// itself is accepted, and every hurt also triggers a random stroll.
+    fn incoming_damage(
+        &mut self,
+        core: &mut MobCore,
+        damage: &super::Damage,
+        _amount: f32,
+        cx: &mut TickContext,
+    ) {
+        if !self.moving
+            && damage.projectile.is_none()
+            && damage.kind.name != damage_type::THORNS.name
+            && !damage.is("avoids_guardian_thorns")
+            && let Some((attacker, kind)) = damage.attacker
+            && (kind == EntityType::Player
+                || cx
+                    .entities
+                    .iter()
+                    .any(|e| e.id == attacker && e.living.is_some()))
+        {
+            let mut hit = EntityHit::new(THORNS_DAMAGE, &damage_type::THORNS);
+            hit.attacker = Some(Culprit::entity(&core.base));
+            cx.effects.push(Effect::Hurt {
+                target: attacker,
+                hit: Box::new(hit),
+            });
         }
-        if damage.kind.name == damage_type::THORNS.name || damage.is("avoids_guardian_thorns") {
-            return;
+        if let Some(stroll) = core.goals.find_mut::<GuardianStroll>() {
+            stroll.request();
         }
-        let Some((attacker, _)) = damage.attacker else {
-            return;
-        };
-        let mut hit = EntityHit::new(THORNS_DAMAGE, &damage_type::THORNS);
-        hit.attacker = Some(Culprit::entity(&core.base));
-        cx.effects.push(Effect::Hurt {
-            target: attacker,
-            hit: Box::new(hit),
-        });
     }
 
     fn metadata(&self, core: &MobCore) -> Vec<(u8, tuff_core::protocol::play::MetadataValue)> {
@@ -409,12 +585,13 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 
     #[tuff_core::watchdog]
     #[test]
-    fn the_elder_curse_skips_players_who_hold_it_and_non_survival_players() {
+    fn the_elder_curse_reaches_and_refreshes_survival_players() {
         let block = |_: BlockPos| Some(tuff_vanilla_data::Block::Water.default_state());
         let held = 1u64 << MobEffect::MiningFatigue.id();
         let players = [
@@ -435,7 +612,62 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(told, vec![1]);
+            assert_eq!(told, vec![1, 2]);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_resting_guardian_stings_a_melee_attacker_and_triggers_a_stroll() {
+        crate::tests::with_context(|core, cx| {
+            core.base.kind = EntityType::Guardian;
+            Guardian::configure(core);
+            let mut guardian = Guardian::default();
+            let mut damage = crate::Damage::of(&damage_type::GENERIC);
+            damage.attacker = Some((9, EntityType::Player));
+            guardian.incoming_damage(core, &damage, 1.0, cx);
+            assert!(cx.effects.iter().any(|effect| match effect {
+                Effect::Hurt { target, hit } => {
+                    *target == 9
+                        && hit.kind.name == damage_type::THORNS.name
+                        && hit.amount == THORNS_DAMAGE
+                }
+                _ => false,
+            }));
+            let requested = core
+                .goals
+                .find_mut::<GuardianStroll>()
+                .unwrap()
+                .trigger
+                .load(std::sync::atomic::Ordering::Acquire);
+            assert!(requested);
+
+            guardian.moving = true;
+            cx.effects.clear();
+            guardian.incoming_damage(core, &damage, 1.0, cx);
+            assert!(
+                !cx.effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Hurt { .. }))
+            );
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn stopping_a_beam_triggers_the_random_stroll() {
+        crate::tests::with_context(|core, cx| {
+            let trigger = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let mut beam = BeamAttack {
+                attack_time: 0,
+                stroll_trigger: trigger.clone(),
+            };
+            core.signal = 42;
+            core.target = Some(7);
+            beam.stop(core, cx);
+            assert_eq!(core.signal, 0);
+            assert_eq!(core.target, None);
+            assert!(trigger.load(std::sync::atomic::Ordering::Acquire));
         });
     }
 }

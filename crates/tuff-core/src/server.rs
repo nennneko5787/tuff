@@ -1189,41 +1189,15 @@ async fn synchronize(
         }
     }
     let has_core = client_has_core_pack(&known_packs, &core);
-    let (keep_own, force) = {
-        let config = context.world.config();
-        (
-            config
-                .get_bool(crate::config::KEEP_CLIENT_REGISTRIES)
-                .unwrap_or(true),
-            config
-                .get_bool(crate::config::FORCE_KEEP_CLIENT_REGISTRIES)
-                .unwrap_or(false),
-        )
-    };
-    if force || (keep_own && !has_core) {
-        if force {
-            log::warn!(
-                "keeping every client's own registries and tags: {} is on",
-                crate::config::FORCE_KEEP_CLIENT_REGISTRIES
-            );
-        } else {
-            log::warn!(
-                "client does not carry the {} core pack (it reported: {}); \
-                 keeping its own registries and tags",
-                core.version,
-                known_packs_summary(&known_packs)
-            );
-        }
-        return send_server_links(context, conn).await;
-    }
     if !has_core {
         log::warn!(
             "client does not carry the {} core pack (it reported: {}); \
-             registry entries sent by reference may not load",
+             sending every registry entry with its data",
             core.version,
             known_packs_summary(&known_packs)
         );
     }
+    let with_data = !has_core;
 
     let custom = context.world.custom_dimensions();
     let registries = context.world.registries();
@@ -1234,6 +1208,7 @@ async fn synchronize(
                 conn.send(&configuration::RuntimeRegistryData {
                     registry: frozen,
                     extra: &extra,
+                    with_data,
                 })
                 .await?
             }
@@ -1242,6 +1217,7 @@ async fn synchronize(
                     registry: registry.key,
                     entries: registry.entries,
                     custom: &extra,
+                    with_data,
                 })
                 .await?
             }
@@ -1391,6 +1367,9 @@ async fn negotiate_resource_packs(
                     )
                     .await;
                 if required && status.is_failure() {
+                    log::warn!(
+                        "player {player} reported {status:?} for required resource pack {id:032x}"
+                    );
                     conn.send(&ConfigDisconnect(&refuse)).await?;
                     bail!("client refused required resource pack");
                 }

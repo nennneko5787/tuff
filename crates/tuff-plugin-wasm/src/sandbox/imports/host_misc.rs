@@ -214,6 +214,55 @@ impl State {
         Ok(Ok(()))
     }
 
+    pub(in crate::sandbox) fn host_set_announcement(
+        &mut self,
+        message: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.deciding_announcement {
+            return Ok(Err(HostError::WrongContext));
+        }
+        if !self.running() {
+            return Ok(Err(HostError::WrongPhase));
+        }
+        if self.messages() >= self.limits.messages {
+            return Ok(Err(HostError::LimitReached));
+        }
+        let message = tuff_core::world::commands::text(message);
+        self.effects.announcement = Some(Announcement::Message(message));
+        self.effects.event_cancelled = true;
+        Ok(Ok(()))
+    }
+
+    pub(in crate::sandbox) fn host_set_announcement_minimessage(
+        &mut self,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.deciding_announcement {
+            return Ok(Err(HostError::WrongContext));
+        }
+        if !self.running() {
+            return Ok(Err(HostError::WrongPhase));
+        }
+        if self.messages() >= self.limits.messages {
+            return Ok(Err(HostError::LimitReached));
+        }
+        let message = tuff_core::minimessage::parse(text);
+        self.effects.announcement = Some(Announcement::Message(message));
+        self.effects.event_cancelled = true;
+        Ok(Ok(()))
+    }
+
+    pub(in crate::sandbox) fn host_suppress_announcement(
+        &mut self,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.deciding_announcement {
+            return Ok(Err(HostError::WrongContext));
+        }
+        self.effects.announcement = Some(Announcement::Suppress);
+        self.effects.event_cancelled = true;
+        Ok(Ok(()))
+    }
+
     pub(in crate::sandbox) fn host_reply(
         &mut self,
         message: &str,

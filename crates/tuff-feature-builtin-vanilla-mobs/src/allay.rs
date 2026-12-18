@@ -7,8 +7,7 @@
 //! the pickup cooldown are allay state goals cannot see); idle flying and
 //! looking around are ordinary goals that wait while it runs an errand.
 //! Known gaps: dropped items are matched by item only (potion contents are
-//! not visible on item summaries), and the allay_drop_item_on_block
-//! advancement trigger is not fired yet.
+//! not visible on item summaries).
 
 use rand::Rng;
 use rand::rngs::StdRng;
@@ -356,7 +355,7 @@ impl Allay {
                     tuff_core::world::messages::AdvancementEvent::AllayDropItemOnBlock {
                         item: tuff_item::item::ItemSnapshot::of(&one),
                         location: tuff_core::world::predicate::LocationFacts {
-                            position: [deposit.point[0], deposit.point[1] - 2.1, deposit.point[2]],
+                            position: [deposit.point[0], deposit.point[1] - 1.0, deposit.point[2]],
                             ..Default::default()
                         },
                     },
@@ -762,7 +761,12 @@ impl Species for Allay {
         }
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         let fits = core
             .equipment
             .main_hand()

@@ -497,7 +497,7 @@ impl NearestAttackableEntity {
     }
 
     /// Looks for targets in the mob's box grown by `search` instead of the
-    /// usual flat area.
+    /// usual area grown by its follow range on every axis.
     pub fn searching(mut self, search: fn(&MobCore) -> [f64; 3]) -> Self {
         self.search = Some(search);
         self
@@ -527,34 +527,44 @@ impl NearestAttackableEntity {
         self
     }
 
-    /// Only entities within 4 blocks up or down are looked for, so it
-    /// does not set off after something in a cave far below.
     fn find(&self, mob: &MobCore, cx: &TickContext) -> Option<i32> {
         let eye = mob.eye_position();
         let range = mob.follow_range();
-        let grow = self
-            .search
-            .map_or([range, 4.0, range], |search| search(mob));
+        let grow = self.search.map_or([range; 3], |search| search(mob));
         let area = super::physics::inflate(mob.bounds(), grow);
-        let players = cx
-            .players
-            .iter()
-            .filter(|_| self.players)
-            .filter_map(|p| Some((view(cx, p.id)?, p.visibility(mob.kind()))));
-        let entities = cx
+        let accept = |t: &TargetView, visibility: f64| {
+            self.filter.is_none_or(|f| f(mob, t, cx))
+                && mob.targetable(t, visibility, self.must_see, cx)
+        };
+        let mut nearest: Option<(f64, i32)> = None;
+        let mut consider = |t: &TargetView, visibility: f64| {
+            if !accept(t, visibility) {
+                return;
+            }
+            let distance = tuff_core::world::distance_sq(eye, t.position);
+            if nearest.is_none_or(|(best, _)| distance < best) {
+                nearest = Some((distance, t.id));
+            }
+        };
+        // Players are searched by follow range without a vertical box (the
+        // vanilla player branch calls getNearestPlayer directly).
+        for p in cx.players.iter().filter(|_| self.players) {
+            if let Some(t) = view(cx, p.id) {
+                consider(&t, p.visibility(mob.kind()));
+            }
+        }
+        for e in cx
             .entities
             .iter()
             .filter(|e| self.kinds.is_empty() && e.living.is_some() || self.kinds.contains(&e.kind))
             .filter(|e| self.only.is_none_or(|only| only(e)))
-            .filter_map(|e| Some((view(cx, e.id)?, 1.0)));
-        players
-            .chain(entities)
-            .filter(|(t, _)| super::physics::intersects(area, t.bounds))
-            .filter(|(t, _)| self.filter.is_none_or(|f| f(mob, t, cx)))
-            .filter(|(t, visibility)| mob.targetable(t, *visibility, self.must_see, cx))
-            .map(|(t, _)| (tuff_core::world::distance_sq(eye, t.position), t.id))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, id)| id)
+            .filter(|e| super::physics::intersects(area, e.bounds))
+        {
+            if let Some(t) = view(cx, e.id) {
+                consider(&t, 1.0);
+            }
+        }
+        nearest.map(|(_, id)| id)
     }
 }
 
@@ -692,7 +702,8 @@ impl Goal for HurtByTarget {
                 let helps = other.id != mob.base.id
                     && kinds.contains(&other.kind)
                     && other.living.is_some_and(|l| l.alive && l.target.is_none())
-                    && super::physics::intersects(other.bounds, area);
+                    && super::physics::intersects(other.bounds, area)
+                    && view(cx, other.id).is_some_and(|other| !other.allied_to(&target, cx));
                 if helps {
                     cx.effects.push(Effect::Notify {
                         target: other.id,
@@ -1073,6 +1084,7 @@ pub(crate) mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -1294,8 +1306,8 @@ pub(crate) mod tests {
 
     #[tuff_core::watchdog]
     #[test]
-    fn entity_targets_are_looked_for_only_a_few_blocks_up_or_down() {
-        assert_eq!(nearest_found(&[zombie(7, [8.5, 54.0, 0.5])]), None);
+    fn entity_targets_use_the_follow_range_on_every_axis() {
+        assert_eq!(nearest_found(&[zombie(7, [8.5, 54.0, 0.5])]), Some(7));
         assert_eq!(nearest_found(&[zombie(7, [8.5, 66.0, 0.5])]), Some(7));
     }
 }

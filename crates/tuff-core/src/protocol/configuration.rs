@@ -202,14 +202,17 @@ impl Encode for KnownPacks<'_> {
     }
 }
 
-/// Lists a registry's entries without data, so the client sources their
-/// contents from a known pack.
+/// Lists a registry's entries, either by reference (so the client sources
+/// their contents from a known pack) or with their generated network NBT.
 pub struct RegistryData<'a> {
     pub registry: &'a str,
-    /// Entries the client takes from its known packs.
+    /// Entries in network order.
     pub entries: &'a [&'a str],
     /// Entries sent with their data (network NBT), after `entries`.
     pub custom: &'a [(&'a str, &'a [u8])],
+    /// Whether built-in entries carry their generated network NBT instead of
+    /// being sent by reference.
+    pub with_data: bool,
 }
 
 impl Encode for RegistryData<'_> {
@@ -218,9 +221,22 @@ impl Encode for RegistryData<'_> {
     fn encode(&self, w: &mut PacketWriter) {
         w.write_string(self.registry);
         w.write_var_int((self.entries.len() + self.custom.len()) as i32);
-        for entry in self.entries {
-            w.write_string(entry);
-            w.write_bool(false);
+        if self.with_data {
+            let registry = tuff_vanilla_data::data_registry::DataRegistry::get(self.registry)
+                .expect("registry data names a data registry");
+            for entry in self.entries {
+                w.write_string(entry);
+                w.write_bool(true);
+                let data = registry
+                    .network_data(entry)
+                    .expect("every built-in entry has network data");
+                w.write_bytes(data);
+            }
+        } else {
+            for entry in self.entries {
+                w.write_string(entry);
+                w.write_bool(false);
+            }
         }
         for (entry, data) in self.custom {
             w.write_string(entry);
@@ -231,11 +247,15 @@ impl Encode for RegistryData<'_> {
 }
 
 /// A registry's entries as the data packs left them, in network order:
-/// built-in ones by reference, pack ones with their network NBT, then
-/// `extra` entries (plugin dimensions) with data.
+/// built-in ones by reference or with generated network NBT, pack ones with
+/// their network NBT when they have it, then `extra` entries (plugin
+/// dimensions) with data.
 pub struct RuntimeRegistryData<'a> {
     pub registry: &'a tuff_item::registries::RuntimeRegistry<tuff_item::registries::RawEntry>,
     pub extra: &'a [(&'a str, &'a [u8])],
+    /// Whether built-in entries carry their generated network NBT instead of
+    /// being sent by reference.
+    pub with_data: bool,
 }
 
 impl Encode for RuntimeRegistryData<'_> {
@@ -246,7 +266,20 @@ impl Encode for RuntimeRegistryData<'_> {
         w.write_var_int((self.registry.len() + self.extra.len()) as i32);
         for (id, entry, _) in self.registry.network_iter() {
             w.write_string(id);
-            match entry.value().network.get() {
+            let data = match entry {
+                tuff_item::registries::Entry::Builtin(_) if self.with_data => {
+                    let registry =
+                        tuff_vanilla_data::data_registry::DataRegistry::get(self.registry.key())
+                            .expect("runtime registry names a data registry");
+                    Some(
+                        registry
+                            .network_data(id)
+                            .expect("every built-in entry has network data"),
+                    )
+                }
+                _ => entry.value().network.get().map(Vec::as_slice),
+            };
+            match data {
                 Some(data) => {
                     w.write_bool(true);
                     w.write_bytes(data);
@@ -626,21 +659,30 @@ mod tests {
     fn unmodified_registries_encode_like_the_generated_ones() {
         let registries = tuff_item::registries::Registries::vanilla();
         let extra: &[(&str, &[u8])] = &[("a:extra", &[10, 0])];
-        for registry in tuff_vanilla_data::data_registry::SYNCHRONIZED {
-            let mut old = PacketWriter::new();
-            RegistryData {
-                registry: registry.key,
-                entries: registry.entries,
-                custom: extra,
+        for with_data in [false, true] {
+            for registry in tuff_vanilla_data::data_registry::SYNCHRONIZED {
+                let mut old = PacketWriter::new();
+                RegistryData {
+                    registry: registry.key,
+                    entries: registry.entries,
+                    custom: extra,
+                    with_data,
+                }
+                .encode(&mut old);
+                let mut new = PacketWriter::new();
+                RuntimeRegistryData {
+                    registry: registries.get(registry.key).unwrap(),
+                    extra,
+                    with_data,
+                }
+                .encode(&mut new);
+                assert_eq!(
+                    old.into_bytes(),
+                    new.into_bytes(),
+                    "{} with_data={with_data}",
+                    registry.key
+                );
             }
-            .encode(&mut old);
-            let mut new = PacketWriter::new();
-            RuntimeRegistryData {
-                registry: registries.get(registry.key).unwrap(),
-                extra,
-            }
-            .encode(&mut new);
-            assert_eq!(old.into_bytes(), new.into_bytes(), "{}", registry.key);
         }
     }
 
@@ -658,25 +700,32 @@ mod tests {
         );
         let frozen = loader.freeze().unwrap();
         let registry = frozen.get("minecraft:damage_type").unwrap();
-        let mut w = PacketWriter::new();
-        RuntimeRegistryData {
-            registry,
-            extra: &[],
-        }
-        .encode(&mut w);
-        let mut r = PacketReader::new(w.into_bytes());
-        assert_eq!(r.read_string().unwrap(), "minecraft:damage_type");
-        assert_eq!(r.read_var_int().unwrap() as usize, damage.entries.len());
-        for id in damage.entries {
-            assert_eq!(r.read_string().unwrap(), *id);
-            let has_data = r.read_bool().unwrap();
-            assert_eq!(has_data, *id == "minecraft:cactus");
-            if has_data {
-                let data = registry.entry(id).unwrap().value().network.get().unwrap();
-                assert_eq!(&r.read_bytes(data.len()).unwrap()[..], &data[..]);
+        for with_data in [false, true] {
+            let mut w = PacketWriter::new();
+            RuntimeRegistryData {
+                registry,
+                extra: &[],
+                with_data,
             }
+            .encode(&mut w);
+            let mut r = PacketReader::new(w.into_bytes());
+            assert_eq!(r.read_string().unwrap(), "minecraft:damage_type");
+            assert_eq!(r.read_var_int().unwrap() as usize, damage.entries.len());
+            for id in damage.entries {
+                assert_eq!(r.read_string().unwrap(), *id);
+                let has_data = r.read_bool().unwrap();
+                assert_eq!(has_data, with_data || *id == "minecraft:cactus");
+                if has_data {
+                    let data: &[u8] = if with_data && *id != "minecraft:cactus" {
+                        damage.network_data(id).unwrap()
+                    } else {
+                        registry.entry(id).unwrap().value().network.get().unwrap()
+                    };
+                    assert_eq!(&r.read_bytes(data.len()).unwrap()[..], data);
+                }
+            }
+            assert_eq!(r.remaining(), 0);
         }
-        assert_eq!(r.remaining(), 0);
     }
 
     #[tuff_core::watchdog]

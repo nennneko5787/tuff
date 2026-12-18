@@ -420,6 +420,8 @@ pub struct LivingSummary {
     /// Others neither push it nor count it toward cramming: it climbs,
     /// carries a rider (horses), or never takes pushes (bats).
     pub unpushable: bool,
+    /// How much it resists being knocked back (0 none, 1 immune).
+    pub knockback_resistance: f64,
 }
 
 /// What `/debugpath` found for an entity.
@@ -438,6 +440,14 @@ pub struct ContainerInfo {
     pub locked: bool,
     /// Players and mobs with it open now.
     pub openers: usize,
+}
+
+/// What an entity's [`RegionEntity::took_item`] may draw and emit beyond
+/// the stack it took: the entity's random source for the rest of this tick
+/// and the effects to apply when it returns.
+pub struct TookItemContext<'a> {
+    pub rng: &'a mut StdRng,
+    pub effects: &'a mut Vec<Effect>,
 }
 
 /// What an entity may look at and use while it ticks.

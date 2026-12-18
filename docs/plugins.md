@@ -207,8 +207,10 @@ backend that emits a core module can target it.
 - Commands: up to 32 per plugin, each 1 to 32 of `a-z 0-9 - _`. The
   plugin receives the whole command line without the slash, can reply to
   the player who ran it, and returns the command's result.
-- Events: player join and leave, chat before it is sent, and commands
-  before they run. A listener can cancel the cancelable ones.
+- Events: player join and leave, with `set-announcement` /
+  `set-announcement-minimessage` / `suppress-announcement` to replace or
+  suppress only the vanilla yellow announcement; chat before it is sent,
+  and commands before they run. A listener can cancel the cancelable ones.
 - Broadcasting a message to every player.
 - Timers: a callback with a plugin-chosen token after a delay of up to a
   day of server ticks (1,728,000), with at most 1024 pending per plugin.

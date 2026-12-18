@@ -72,7 +72,7 @@ pub struct Vanilla {
     /// Output of `MapProperties.java`: map colours and decoration types.
     pub map_properties: PathBuf,
     /// Output of `NetworkRegistries.java`: the data registries synchronized
-    /// to clients, in send order.
+    /// to clients and every entry's network NBT, in send order.
     pub network_registries: PathBuf,
 }
 
@@ -82,15 +82,17 @@ pub struct Vanilla {
 struct Dumper {
     class: &'static str,
     prefix: &'static str,
+    extension: &'static str,
     source: &'static str,
 }
 
 impl Dumper {
     fn output(&self, dir: &Path) -> PathBuf {
         dir.join(format!(
-            "{}-{}.txt",
+            "{}-{}.{}",
             self.prefix,
-            sha1_hex(self.source.as_bytes())
+            sha1_hex(self.source.as_bytes()),
+            self.extension
         ))
     }
 }
@@ -98,81 +100,97 @@ impl Dumper {
 const LIGHT_DUMPER: Dumper = Dumper {
     class: "LightProperties",
     prefix: "light",
+    extension: "txt",
     source: include_str!("LightProperties.java"),
 };
 const BLOCK_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "BlockProperties",
     prefix: "block-properties",
+    extension: "txt",
     source: include_str!("BlockProperties.java"),
 };
 const ITEM_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "ItemProperties",
     prefix: "item-properties",
+    extension: "txt",
     source: include_str!("ItemProperties.java"),
 };
 const GAME_RULES_DUMPER: Dumper = Dumper {
     class: "GameRuleProperties",
     prefix: "game-rules",
+    extension: "txt",
     source: include_str!("GameRuleProperties.java"),
 };
 const WORLD_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "WorldProperties",
     prefix: "world-properties",
+    extension: "txt",
     source: include_str!("WorldProperties.java"),
 };
 const ENTITY_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "EntityProperties",
     prefix: "entity-properties",
+    extension: "txt",
     source: include_str!("EntityProperties.java"),
 };
 const ATTRIBUTE_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "AttributeProperties",
     prefix: "attribute-properties",
+    extension: "txt",
     source: include_str!("AttributeProperties.java"),
 };
 const BLOCK_ENTITY_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "BlockEntityProperties",
     prefix: "block-entity-properties",
+    extension: "txt",
     source: include_str!("BlockEntityProperties.java"),
 };
 const FLUID_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "FluidProperties",
     prefix: "fluid-properties",
+    extension: "txt",
     source: include_str!("FluidProperties.java"),
 };
 const POTION_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "PotionProperties",
     prefix: "potion-properties",
+    extension: "txt",
     source: include_str!("PotionProperties.java"),
 };
 const VILLAGER_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "VillagerProperties",
     prefix: "villager-properties",
+    extension: "txt",
     source: include_str!("VillagerProperties.java"),
 };
 const MAP_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "MapProperties",
     prefix: "map-properties",
+    extension: "txt",
     source: include_str!("MapProperties.java"),
 };
 const REDSTONE_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "RedstoneProperties",
     prefix: "redstone-properties",
+    extension: "txt",
     source: include_str!("RedstoneProperties.java"),
 };
 const GROWTH_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "GrowthProperties",
     prefix: "growth-properties",
+    extension: "txt",
     source: include_str!("GrowthProperties.java"),
 };
 const NETWORK_REGISTRIES_DUMPER: Dumper = Dumper {
     class: "NetworkRegistries",
     prefix: "network-registries",
+    extension: "bin",
     source: include_str!("NetworkRegistries.java"),
 };
 const DRAGON_PROPERTIES_DUMPER: Dumper = Dumper {
     class: "DragonProperties",
     prefix: "dragon-properties",
+    extension: "txt",
     source: include_str!("DragonProperties.java"),
 };
 
@@ -305,7 +323,7 @@ fn run_dumper(java: &Path, dir: &Path, dumper: &Dumper, output: &Path) -> Result
     let temp = cache::TempDir::new_in(dir)?;
     let source = temp.path().join(format!("{}.java", dumper.class));
     fs::write(&source, dumper.source)?;
-    let partial = temp.path().join("output.txt");
+    let partial = temp.path().join("output");
     let result = Command::new(java)
         .arg("-cp")
         .arg(&classpath)

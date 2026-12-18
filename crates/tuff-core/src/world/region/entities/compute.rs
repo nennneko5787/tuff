@@ -41,6 +41,9 @@ pub(super) struct Computed {
     pub(super) base: entity::BaseTick,
     pub(super) outcome: Tick,
     pub(super) effects: Vec<Effect>,
+    /// The entity's random source after its tick, continued by effects
+    /// applied while it is out of the entity map (a pickup's equip roll).
+    pub(super) rng: rand::rngs::StdRng,
 }
 
 /// An entity's own random source for one tick, from the region's draw for
@@ -441,6 +444,7 @@ impl Frame<'_> {
         // re-checked across that call too, or the flag never reaches
         // viewers until something else happens to resend it.
         let flags_before_tick = tracked.entity.base().flags();
+        let mut rng = entity_rng(seed, id);
         let (outcome, effects) = if base.destroyed {
             let position = tracked.entity.base().position;
             let spill = tracked
@@ -461,7 +465,6 @@ impl Frame<'_> {
                 .path_credit
                 .saturating_add(credit.share)
                 .min(credit.cap.max(credit.share));
-            let mut rng = entity_rng(seed, id);
             let result = self.run(
                 summaries,
                 Some(grid),
@@ -484,6 +487,7 @@ impl Frame<'_> {
             base,
             outcome,
             effects,
+            rng,
         }
     }
 }

@@ -212,11 +212,14 @@ impl Species for Silverfish {
         )
     }
 
-    fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, _cx: &mut TickContext) {
-        let triggers = damage.attacker.is_some() || damage.is("always_triggers_silverfish");
+    fn before_hurt(&mut self, core: &mut MobCore, damage: &Damage, _cx: &mut TickContext) -> bool {
+        let triggers = damage.attacker.is_some()
+            || damage.player.is_some()
+            || damage.is("always_triggers_silverfish");
         if triggers && core.signal == 0 {
             core.signal = reduced_delay(20);
         }
+        true
     }
 
     fn tick(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
@@ -317,5 +320,24 @@ mod tests {
     #[test]
     fn friends_are_searched_from_the_middle_out() {
         assert_eq!(outward(2).collect::<Vec<_>>(), [0, 1, -1, 2, -2]);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_hurt_silverfish_wakes_friends_before_the_damage_lands() {
+        super::super::tests::with_context(|core, cx| {
+            let mut silverfish = Silverfish;
+            let mut damage = Damage::of(&tuff_vanilla_data::damage_type::GENERIC);
+            assert!(silverfish.before_hurt(core, &damage, cx));
+            assert_eq!(core.signal, 0);
+            damage.attacker = Some((9, EntityType::Player));
+            assert!(silverfish.before_hurt(core, &damage, cx));
+            assert_eq!(core.signal, reduced_delay(20));
+            core.signal = 0;
+            damage.attacker = None;
+            damage.player = Some((9, 9));
+            assert!(silverfish.before_hurt(core, &damage, cx));
+            assert_eq!(core.signal, reduced_delay(20));
+        });
     }
 }

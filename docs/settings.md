@@ -192,8 +192,6 @@ Login and operators:
 | `tuff.offlineOps` | `false` | Honour `ops.json` for unverified names (offline mode without proxy forwarding); anyone can claim an operator's name |
 | `tuff.allowPublicOffline` | `false` | Start in offline mode on a non-loopback address without proxy forwarding; read at start-up |
 | `tuff.refuseDuplicateLogin` | `false` | Refuse a login whose player is already online instead of kicking the online player |
-| `tuff.compat.keepClientRegistries` | `true` | When a client's `KnownPacks` response lacks this server's core pack (for example an older client through ViaBackwards), send no registry or tag data so the client keeps its own built-in registries; custom registry entries and tags are not sent to such a client |
-| `tuff.compat.forceKeepClientRegistries` | `false` | Send no registry or tag data to every client, even one that reports this server's core pack; for testing the older-client fallback, at the cost of custom registry entries and tags |
 
 Backups:
 

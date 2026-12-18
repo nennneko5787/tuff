@@ -9,16 +9,21 @@ use tuff_vanilla_data::registry::{EntityType, MobEffect, SoundEvent};
 use tuff_vanilla_data::{Item, tag};
 
 use super::control::MoveStyle;
-use super::goal::{Flags, Goal, GoalSelector};
-use super::goals::{FollowMob, FollowOwner, LookAtPlayer, RandomLookAround, RandomStroll, Sit};
+use super::goal::{Flags, Goal, GoalSelector, reduced_delay};
+use super::goals::{Float, FollowMob, FollowOwner, LookAtPlayer, Panic, Sit};
 use super::navigation::NavKind;
-use super::{MobCore, MobSounds, Species, data};
+use super::physics::block_pos;
+use super::{Damage, MobCore, MobSounds, Species, data, random_pos};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::effects::ActiveEffect;
-use tuff_core::world::entity::{Effect, EntityInteraction, InteractOutcome, TickContext, take};
+use tuff_core::world::entity::{
+    Culprit, Effect, EntityInteraction, InteractOutcome, TickContext, take,
+};
 use tuff_core::world::messages::HandEffect;
 use tuff_item::item::ItemStack;
 use tuff_nbt::{Compound, Tag};
+use tuff_vanilla_data::entity::PathType;
+use tuff_world_model::BlockPos;
 
 const VARIANT: u8 = data::SPECIES + 2;
 const TAME_CHANCE: f64 = 0.1;
@@ -65,6 +70,99 @@ impl Goal for LandOnOwnersShoulder {
 
 const IMITATE_RANGE: f64 = 20.0;
 const IMITATE_ODDS: i32 = 400;
+const WANDER_INTERVAL: i32 = 120;
+const WANDER_SPEED: f64 = 1.0;
+
+/// Flies around, toward nearby trees, or to a random spot in the air.
+#[derive(Debug, Default)]
+struct ParrotWander {
+    target: [f64; 3],
+}
+
+impl ParrotWander {
+    fn tree_pos(mob: &MobCore, cx: &mut TickContext) -> Option<[f64; 3]> {
+        let origin = block_pos(mob.base.position);
+        let [x, y, z] = mob.base.position;
+        let min = BlockPos::new(
+            (x - 3.0).floor() as i32,
+            (y - 6.0).floor() as i32,
+            (z - 3.0).floor() as i32,
+        );
+        let max = BlockPos::new(
+            (x + 3.0).floor() as i32,
+            (y + 6.0).floor() as i32,
+            (z + 3.0).floor() as i32,
+        );
+        let air = |pos: BlockPos| (cx.block)(pos).is_some_and(tuff_world_model::chunk::is_air);
+        for candidate in BlockPos::between_closed(min, max) {
+            if candidate == origin {
+                continue;
+            }
+            let below = BlockPos::new(candidate.x, candidate.y - 1, candidate.z);
+            let leafy = (cx.block)(below).is_some_and(|state| {
+                tuff_datapack::tags::is(tuff_vanilla_data::tag::block::key::LEAVES, state.block())
+                    || tuff_datapack::tags::is(
+                        tuff_vanilla_data::tag::block::key::LOGS,
+                        state.block(),
+                    )
+            });
+            let above = BlockPos::new(candidate.x, candidate.y + 1, candidate.z);
+            if leafy && air(candidate) && air(above) {
+                return Some([
+                    candidate.x as f64 + 0.5,
+                    candidate.y as f64,
+                    candidate.z as f64 + 0.5,
+                ]);
+            }
+        }
+        None
+    }
+
+    fn position(mob: &MobCore, cx: &mut TickContext) -> Option<[f64; 3]> {
+        let mut target = if mob.body.in_water {
+            random_pos::land_pos(mob, 15, 15, cx)
+        } else {
+            None
+        };
+        if cx.rng.r#gen::<f32>() >= 0.001
+            && let Some(tree) = Self::tree_pos(mob, cx)
+        {
+            target = Some(tree);
+        }
+        target.or_else(|| random_pos::flying_pos(mob, super::ghast::view_vector(mob), cx))
+    }
+}
+
+impl Goal for ParrotWander {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob.no_action_time >= 100 || cx.rng.gen_range(0..reduced_delay(WANDER_INTERVAL)) != 0 {
+            return false;
+        }
+        match Self::position(mob, cx) {
+            Some(target) => {
+                self.target = target;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        !mob.navigation.is_done()
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        mob.move_to_position(self.target, WANDER_SPEED, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        mob.navigation.stop();
+    }
+}
 
 /// The sound a parrot makes for a mob of this kind, if it imitates it.
 /// A happy ghast is imitated silently.
@@ -159,19 +257,23 @@ impl Species for Parrot {
         core.make_animal();
         core.make_tameable(data::SPECIES);
         core.omnidirectional_air = true;
+        core.set_path_malus(PathType::FireInNeighbor, -1.0);
+        core.set_path_malus(PathType::Fire, -1.0);
+        core.set_path_malus(PathType::AvoidInAir, -1.0);
         core.navigation.kind = NavKind::Fly;
         core.move_style = MoveStyle::Flying {
             hovers: false,
             max_turn: 10.0,
         };
         let mut goals = GoalSelector::default();
-        goals.add(0, Sit);
-        goals.add(1, FollowOwner::flying(1.0));
+        goals.add(0, Panic::new(1.25));
+        goals.add(0, Float::new(core));
+        goals.add(1, LookAtPlayer::new(8.0));
+        goals.add(2, Sit);
+        goals.add(2, FollowOwner::flying(1.0));
+        goals.add(2, ParrotWander::default());
         goals.add(3, LandOnOwnersShoulder);
         goals.add(3, FollowMob::new(1.0, 3.0, 7.0));
-        goals.add(2, RandomStroll::flying(1.0, RandomStroll::INTERVAL));
-        goals.add(3, LookAtPlayer::new(8.0));
-        goals.add(4, RandomLookAround::default());
         core.goals = goals;
     }
 
@@ -217,9 +319,11 @@ impl Species for Parrot {
         Some(SoundEvent::EntityParrotEat)
     }
 
-    fn is_food<M: tuff_item::item::Mode>(&self, stack: &ItemStack<M>) -> bool {
-        parrot_food(stack.item())
+    fn is_food<M: tuff_item::item::Mode>(&self, _stack: &ItemStack<M>) -> bool {
+        false
     }
+
+    const RANDOM_BABIES: bool = false;
 
     fn interact(
         &mut self,
@@ -231,13 +335,27 @@ impl Species for Parrot {
         let tamed = core.tame.as_ref().is_some_and(|t| t.is_tamed());
         if let Some(stack) = stack {
             if !tamed && parrot_food(stack.item()) {
-                core.try_tame(interaction.player_uuid, TAME_CHANCE, cx);
+                let pitch = (cx.rng.r#gen::<f32>() - cx.rng.r#gen::<f32>()) * 0.2 + 1.0;
+                core.sound(SoundEvent::EntityParrotEat, 1.0, pitch, cx);
+                if core.try_tame(interaction.player_uuid, TAME_CHANCE, cx) {
+                    core.set_sitting(false);
+                }
                 return Some(HandEffect::Consume(1));
             }
             if poisonous(stack.item()) {
-                core.effects
-                    .add(ActiveEffect::timed(MobEffect::Poison, POISON_TICKS, 0));
-                core.hurt_later(f32::MAX, &damage_type::GENERIC);
+                core.add_effect(ActiveEffect::timed(MobEffect::Poison, POISON_TICKS, 0));
+                if interaction.creative || !core.base.invulnerable {
+                    let name = cx
+                        .players
+                        .iter()
+                        .find(|p| p.id == interaction.player || p.uuid == interaction.player_uuid)
+                        .map_or("", |p| p.name);
+                    core.pending_blamed_hurts.push((
+                        f32::MAX,
+                        &damage_type::PLAYER_ATTACK,
+                        Culprit::player(interaction.player, interaction.player_uuid, name),
+                    ));
+                }
                 return Some(HandEffect::Consume(1));
             }
         }
@@ -247,6 +365,14 @@ impl Species for Parrot {
             return Some(HandEffect::None);
         }
         None
+    }
+
+    fn before_hurt(&mut self, core: &mut MobCore, damage: &Damage, _cx: &mut TickContext) -> bool {
+        if damage.kind == &damage_type::FALL {
+            return false;
+        }
+        core.set_sitting(false);
+        true
     }
 
     fn experience(&self, _core: &MobCore, rng: &mut StdRng) -> i32 {
@@ -365,6 +491,10 @@ mod tests {
                 assert!(matches!(effect, Some(HandEffect::Consume(1))));
                 if core.tame.as_ref().unwrap().is_tamed() {
                     tamed = true;
+                    assert!(
+                        !core.tame.as_ref().unwrap().sitting,
+                        "taming does not order it to sit"
+                    );
                     break;
                 }
             }
@@ -378,13 +508,67 @@ mod tests {
             core.base.on_ground = true;
             let effect = parrot.interact(core, &interaction(1, None), cx);
             assert!(matches!(effect, Some(HandEffect::None)));
-            assert!(!core.tame.as_ref().unwrap().sitting);
+            assert!(core.tame.as_ref().unwrap().sitting);
 
-            let effect = parrot.interact(core, &interaction(1, Some(Item::Cookie)), cx);
+            let cookie = interaction(1, Some(Item::Cookie));
+            let effect = parrot.interact(core, &cookie, cx);
+            assert!(matches!(effect, Some(HandEffect::Consume(1))));
+            assert_eq!(core.effects.amplifier(MobEffect::Poison), Some(0));
+            assert!(
+                core.pending_effects.iter().any(|change| {
+                    matches!(
+                        change,
+                        tuff_core::world::effects::EffectChange::Added(effect)
+                            | tuff_core::world::effects::EffectChange::Updated(effect)
+                            if effect.effect == MobEffect::Poison
+                    )
+                }),
+                "the poison is broadcast to viewers"
+            );
+            assert!(
+                core.pending_blamed_hurts
+                    .iter()
+                    .any(|(amount, kind, culprit)| {
+                        *amount == f32::MAX
+                            && *kind == &damage_type::PLAYER_ATTACK
+                            && culprit.player_name() == Some("")
+                    }),
+                "a cookie is a lethal player attack"
+            );
+
+            core.pending_blamed_hurts.clear();
+            core.base.invulnerable = true;
+            let effect = parrot.interact(core, &cookie, cx);
             assert!(matches!(effect, Some(HandEffect::Consume(1))));
             assert!(
-                core.pending_hurts.iter().any(|(a, _)| *a == f32::MAX),
-                "a cookie is lethal to a parrot"
+                core.pending_blamed_hurts.is_empty(),
+                "an invulnerable parrot ignores a non-creative cookie"
+            );
+            let mut creative_cookie = interaction(1, Some(Item::Cookie));
+            creative_cookie.creative = true;
+            let effect = parrot.interact(core, &creative_cookie, cx);
+            assert!(matches!(effect, Some(HandEffect::Consume(1))));
+            assert!(
+                core.pending_blamed_hurts.iter().any(|(amount, kind, _)| {
+                    *amount == f32::MAX && *kind == &damage_type::PLAYER_ATTACK
+                }),
+                "a creative player's cookie still hurts an invulnerable parrot"
+            );
+
+            core.base.invulnerable = false;
+            core.set_sitting(true);
+            assert!(
+                !parrot.before_hurt(core, &Damage::of(&damage_type::FALL), cx),
+                "parrots take no fall damage"
+            );
+            assert!(
+                core.tame.as_ref().unwrap().sitting,
+                "fall immunity leaves the sit order alone"
+            );
+            assert!(parrot.before_hurt(core, &Damage::of(&damage_type::GENERIC), cx));
+            assert!(
+                !core.tame.as_ref().unwrap().sitting,
+                "being hurt clears the sit order"
             );
         });
     }

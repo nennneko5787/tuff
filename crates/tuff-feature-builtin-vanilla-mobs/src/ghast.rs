@@ -14,7 +14,7 @@ use super::control::{MoveStyle, Operation};
 use super::goal::{Flags, Goal, GoalSelector};
 use super::monster;
 use super::physics::block_pos;
-use super::target::NearestAttackablePlayer;
+use super::target::{NearestAttackablePlayer, TargetView};
 use super::{Damage, MobCore, MobSounds, OwnAirRules, Species, data};
 use tuff_core::protocol::play::{self, MetadataValue};
 use tuff_core::world::entity::{
@@ -24,6 +24,7 @@ use tuff_core::world::messages::HandEffect;
 use tuff_core::world::projectile::{self, Launch, Owner, Shot};
 use tuff_core::world::{framed, packets};
 use tuff_nbt::Compound;
+use tuff_world_model::BlockPos;
 
 const CHARGING: u8 = data::BABY;
 const WARNING_EVENT: i32 = 1015;
@@ -49,9 +50,51 @@ pub(super) fn view_vector(mob: &MobCore) -> [f64; 3] {
 
 /// Picks a point up to 16 blocks away on each axis whenever it has none
 /// or is there or too far from it; over open ground below its height it
-/// flies down rather than up.
+/// flies down rather than up. A non-zero `distance_to_blocks` also prefers
+/// points in air with a block within that many blocks along one of the six
+/// axes (happy ghasts look for some nearby surface).
 #[derive(Debug, Default)]
-pub struct RandomFloatAround;
+pub struct RandomFloatAround {
+    distance_to_blocks: i32,
+}
+
+impl RandomFloatAround {
+    pub fn with_distance(distance_to_blocks: i32) -> Self {
+        Self { distance_to_blocks }
+    }
+
+    fn random_target(rng: &mut StdRng, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        let mut offset = || f64::from((rng.r#gen::<f32>() * 2.0 - 1.0) * WANDER);
+        [x + offset(), y + offset(), z + offset()]
+    }
+
+    fn good_target(cx: &TickContext, pos: BlockPos, distance_to_blocks: i32) -> bool {
+        if distance_to_blocks <= 0 {
+            return true;
+        }
+        let air = |pos: BlockPos| (cx.block)(pos).is_some_and(tuff_world_model::chunk::is_air);
+        if !air(pos) {
+            return false;
+        }
+        const DIRECTIONS: [[i32; 3]; 6] = [
+            [0, -1, 0],
+            [0, 1, 0],
+            [0, 0, -1],
+            [0, 0, 1],
+            [-1, 0, 0],
+            [1, 0, 0],
+        ];
+        DIRECTIONS.iter().any(|direction| {
+            (1..distance_to_blocks).any(|step| {
+                !air(BlockPos::new(
+                    pos.x + direction[0] * step,
+                    pos.y + direction[1] * step,
+                    pos.z + direction[2] * step,
+                ))
+            })
+        })
+    }
+}
 
 impl Goal for RandomFloatAround {
     fn flags(&self) -> Flags {
@@ -72,27 +115,37 @@ impl Goal for RandomFloatAround {
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         let [x, y, z] = mob.base.position;
+        let mut target = None;
+        let mut last = None;
         for _ in 0..64 {
-            let mut offset = || f64::from((cx.rng.r#gen::<f32>() * 2.0 - 1.0) * WANDER);
-            let mut target = [x + offset(), y + offset(), z + offset()];
-            let pos = block_pos(target);
+            let candidate = Self::random_target(cx.rng, [x, y, z]);
+            let pos = block_pos(candidate);
             if !mob.within_home(pos) {
                 continue;
             }
-            let top = super::spawning::heightmap_top(
-                Heightmap::MotionBlocking,
-                pos.x,
-                pos.z,
-                cx.max_y,
-                cx.min_y,
-                cx.block,
-            );
-            if top < pos.y && top > cx.min_y {
-                target[1] = y - (y - target[1]).abs();
+            last = Some(candidate);
+            if !Self::good_target(cx, pos, self.distance_to_blocks) {
+                continue;
             }
-            mob.movement.set_wanted(target, 1.0);
-            return;
+            target = Some(candidate);
+            break;
         }
+        let mut target = target
+            .or(last)
+            .unwrap_or_else(|| Self::random_target(cx.rng, [x, y, z]));
+        let pos = block_pos(target);
+        let top = super::spawning::heightmap_top(
+            Heightmap::MotionBlocking,
+            pos.x,
+            pos.z,
+            cx.max_y,
+            cx.min_y,
+            cx.block,
+        );
+        if top < pos.y && top > cx.min_y {
+            target[1] = y - (y - target[1]).abs();
+        }
+        mob.movement.set_wanted(target, 1.0);
     }
 }
 
@@ -114,7 +167,7 @@ impl Goal for FaceMovement {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        match mob.target_view(cx) {
+        match current_target(mob, cx) {
             None => {
                 let [vx, _, vz] = mob.base.velocity;
                 mob.base.yaw = -(vx.atan2(vz) as f32).to_degrees();
@@ -130,6 +183,13 @@ impl Goal for FaceMovement {
     }
 }
 
+/// The target the ghast is actually after: `getTarget()` drops dead or
+/// otherwise invalid targets.
+fn current_target(mob: &MobCore, cx: &TickContext) -> Option<TargetView> {
+    mob.target_view(cx)
+        .filter(|target| target.alive && mob.can_attack(target, cx))
+}
+
 /// Charges for a second while it sees its target, warns halfway, then
 /// shoots and waits two seconds.
 #[derive(Debug, Default)]
@@ -137,13 +197,21 @@ pub struct ShootFireball {
     charge: i32,
 }
 
+fn set_charging(mob: &mut MobCore, charging: bool) {
+    let value = i32::from(charging);
+    if mob.signal != value {
+        mob.signal = value;
+        mob.changed(CHARGING);
+    }
+}
+
 impl Goal for ShootFireball {
     fn flags(&self) -> Flags {
         Flags::NONE
     }
 
-    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
-        mob.target.is_some()
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        current_target(mob, cx).is_some()
     }
 
     fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
@@ -151,7 +219,7 @@ impl Goal for ShootFireball {
     }
 
     fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
-        mob.signal = 0;
+        set_charging(mob, false);
     }
 
     fn every_tick(&self) -> bool {
@@ -159,7 +227,7 @@ impl Goal for ShootFireball {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
+        let Some(target) = current_target(mob, cx) else {
             return;
         };
         let level_event = |event: i32, mob: &MobCore, cx: &mut TickContext| {
@@ -211,18 +279,16 @@ impl Goal for ShootFireball {
         } else if self.charge > 0 {
             self.charge -= 1;
         }
-        mob.signal = i32::from(self.charge > 10);
+        set_charging(mob, self.charge > 10);
     }
 }
 
 #[derive(Debug)]
-pub struct Ghast {
-    charging: bool,
-}
+pub struct Ghast;
 
 impl Species for Ghast {
     fn create(_rng: &mut StdRng) -> Self {
-        Self { charging: false }
+        Self
     }
 
     fn configure(core: &mut MobCore) {
@@ -236,7 +302,7 @@ impl Species for Ghast {
             1,
             NearestAttackablePlayer::with_interval(10, true, Some(within_height)),
         );
-        goals.add(5, RandomFloatAround);
+        goals.add(5, RandomFloatAround::default());
         goals.add(7, FaceMovement);
         goals.add(7, ShootFireball::default());
         core.goals = goals;
@@ -250,8 +316,8 @@ impl Species for Ghast {
         out.insert("ExplosionPower", core.explosion_power as i8);
     }
 
-    fn metadata(&self, _core: &MobCore) -> Vec<(u8, MetadataValue)> {
-        vec![(CHARGING, MetadataValue::Boolean(self.charging))]
+    fn metadata(&self, core: &MobCore) -> Vec<(u8, MetadataValue)> {
+        vec![(CHARGING, MetadataValue::Boolean(core.signal > 0))]
     }
 
     fn sounds(&self, _core: &MobCore) -> MobSounds {
@@ -273,11 +339,6 @@ impl Species for Ghast {
     }
 
     fn ai_step(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
-        let charging = core.signal > 0;
-        if charging != self.charging {
-            self.charging = charging;
-            core.changed(CHARGING);
-        }
         if core.movement.operation == Operation::Wait {
             core.body.zza = 0.0;
         }
@@ -295,6 +356,8 @@ pub struct HappyGhast {
     riders: usize,
     /// Ticks it still shows it holds a lead tied at four corners.
     leash_holder_time: i32,
+    /// Mirrors `core.is_baby()` for `air_rules`, which only sees `self`.
+    baby: bool,
 }
 
 const IS_LEASH_HOLDER: u8 = data::SPECIES;
@@ -344,8 +407,26 @@ fn happy_ghast_tempts(core: &MobCore, item: tuff_vanilla_data::Item) -> bool {
     }
 }
 
-/// A baby follows the nearest player 3 to 17 blocks away, stopping 2 blocks
-/// short.
+fn happy_ghast_walk_value(_core: &MobCore, pos: BlockPos, cx: &TickContext) -> f32 {
+    let empty = |pos: BlockPos| (cx.block)(pos).is_some_and(tuff_world_model::chunk::is_air);
+    if !empty(pos) {
+        return 0.0;
+    }
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    let below2 = BlockPos::new(pos.x, pos.y - 2, pos.z);
+    if empty(below) && !empty(below2) {
+        10.0
+    } else {
+        5.0
+    }
+}
+
+fn player_visible(mob: &MobCore, player: &NearbyPlayer, cx: &TickContext) -> bool {
+    !player.invisible && mob.has_line_of_sight(&TargetView::of_player(player), cx)
+}
+
+/// A baby follows the nearest visible player within 16 blocks when it is at
+/// least 3 blocks away, stopping 2 blocks short.
 #[derive(Debug, Default)]
 struct FollowPlayer {
     player: Option<i32>,
@@ -353,9 +434,22 @@ struct FollowPlayer {
 }
 
 impl FollowPlayer {
-    fn in_range(mob: &MobCore, position: [f64; 3]) -> bool {
-        let distance = mob.distance_sq(position);
-        (9.0..289.0).contains(&distance)
+    fn in_range(distance: f64) -> bool {
+        (9.0..256.0).contains(&distance)
+    }
+
+    fn nearest_visible(mob: &MobCore, cx: &TickContext) -> Option<(f64, i32)> {
+        cx.players
+            .iter()
+            .filter(|p| mob.distance_sq(p.position) < 256.0)
+            .filter(|p| player_visible(mob, p, cx))
+            .map(|p| (mob.distance_sq(p.position), p.id))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    fn would_run(mob: &MobCore, cx: &TickContext) -> bool {
+        mob.is_baby()
+            && Self::nearest_visible(mob, cx).is_some_and(|(distance, _)| Self::in_range(distance))
     }
 }
 
@@ -365,18 +459,14 @@ impl Goal for FollowPlayer {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        let nearest = cx
-            .players
-            .iter()
-            .map(|p| (mob.distance_sq(p.position), p))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, p)| p);
-        match nearest {
-            Some(p) if mob.is_baby() && Self::in_range(mob, p.position) => {
-                self.player = Some(p.id);
-                true
-            }
-            _ => false,
+        let Some((distance, id)) = Self::nearest_visible(mob, cx) else {
+            return false;
+        };
+        if mob.is_baby() && Self::in_range(distance) {
+            self.player = Some(id);
+            true
+        } else {
+            false
         }
     }
 
@@ -385,7 +475,9 @@ impl Goal for FollowPlayer {
             && self
                 .player
                 .and_then(|id| cx.players.iter().find(|p| p.id == id))
-                .is_some_and(|p| Self::in_range(mob, p.position))
+                .is_some_and(|p| {
+                    Self::in_range(mob.distance_sq(p.position)) && player_visible(mob, p, cx)
+                })
     }
 
     fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
@@ -409,6 +501,144 @@ impl Goal for FollowPlayer {
             let eye = [p.position[0], p.position[1] + p.eye_height, p.position[2]];
             mob.move_to_entity_reach(eye, 2, 1.1, cx);
         }
+    }
+}
+
+/// A baby follows the nearest visible adult of its kind 3 to 16 blocks away
+/// when no player higher-priority tempt/follow is taking it somewhere.
+#[derive(Debug, Default)]
+struct FollowAdult {
+    adult: Option<i32>,
+    recalculate: i32,
+}
+
+impl FollowAdult {
+    fn in_range(distance: f64) -> bool {
+        (9.0..=256.0).contains(&distance)
+    }
+
+    fn nearest_visible(mob: &MobCore, cx: &TickContext) -> Option<(f64, i32)> {
+        let range = mob.follow_range();
+        let area = super::physics::inflate(mob.bounds(), [range; 3]);
+        let mut closest: Option<(f64, i32)> = None;
+        for other in cx.entities {
+            if other.id == mob.base.id
+                || other.kind != mob.base.kind
+                || !other.living.is_some_and(|l| l.alive && l.age >= 0)
+                || !super::physics::intersects(other.bounds, area)
+            {
+                continue;
+            }
+            let distance = mob.distance_sq(other.position);
+            if distance > 256.0 {
+                continue;
+            }
+            let Some(view) = super::target::view(cx, other.id) else {
+                continue;
+            };
+            if !mob.has_line_of_sight(&view, cx) {
+                continue;
+            }
+            if closest.is_none_or(|(best, _)| distance < best) {
+                closest = Some((distance, other.id));
+            }
+        }
+        closest
+    }
+}
+
+impl Goal for FollowAdult {
+    fn flags(&self) -> Flags {
+        Flags::NONE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if !mob.is_baby() || FollowPlayer::would_run(mob, cx) {
+            return false;
+        }
+        let Some((distance, id)) = Self::nearest_visible(mob, cx) else {
+            return false;
+        };
+        if Self::in_range(distance) {
+            self.adult = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if !mob.is_baby() || FollowPlayer::would_run(mob, cx) {
+            return false;
+        }
+        let Some(view) = self.adult.and_then(|id| super::target::view(cx, id)) else {
+            return false;
+        };
+        let Some(other) = cx.entities.iter().find(|e| e.id == view.id).copied() else {
+            return false;
+        };
+        other.kind == mob.base.kind
+            && other.living.is_some_and(|l| l.alive && l.age >= 0)
+            && Self::in_range(mob.distance_sq(view.position))
+            && mob.has_line_of_sight(&view, cx)
+    }
+
+    fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.recalculate = 0;
+    }
+
+    fn stop(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.adult = None;
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.recalculate -= 1;
+        if self.recalculate > 0 {
+            return;
+        }
+        self.recalculate = self.adjusted_delay(10);
+        if let Some(view) = self.adult.and_then(|id| super::target::view(cx, id)) {
+            mob.move_to_entity_reach(view.eye, 2, 1.1, cx);
+        }
+    }
+}
+
+/// The happy ghast's float goal: floats in water and lava unless it is
+/// meant to stay still.
+#[derive(Debug)]
+struct HappyFloat(super::goals::Float);
+
+impl Goal for HappyFloat {
+    fn flags(&self) -> Flags {
+        self.0.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        mob.signal <= 0 && self.0.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        mob.signal <= 0 && self.0.can_continue(mob, cx)
+    }
+
+    fn interruptable(&self) -> bool {
+        self.0.interruptable()
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.stop(mob, cx);
+    }
+
+    fn every_tick(&self) -> bool {
+        self.0.every_tick()
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.tick(mob, cx);
     }
 }
 
@@ -534,6 +764,7 @@ impl HappyGhast {
             core.changed(STAYS_STILL);
         }
         self.still_timeout = ticks;
+        core.signal = i32::from(ticks > 0);
     }
 
     /// A player (not riding it) stands on its back.
@@ -592,26 +823,29 @@ impl Species for HappyGhast {
         core.flying = true;
         core.flying_speed = Some(FLYING_SPEED * 5.0 / 3.0);
         core.move_style = MoveStyle::Float { duration: 0 };
+        core.walk_value = Some(happy_ghast_walk_value);
+        let float = HappyFloat(super::goals::Float::new(core));
         let mut goals = GoalSelector::default();
-        goals.add(0, BabyOnly(super::goals::Float));
+        goals.add(3, float);
         goals.add(1, BabyOnly(super::goals::Panic::new(2.0)));
         goals.add(
-            3,
+            4,
             super::goals::Tempt::for_mob(1.0, happy_ghast_tempts)
                 .baby_speed(1.25)
                 .without_pathfinding(7.0),
         );
-        goals.add(4, super::goals::Breed::new(1.0));
-        goals.add(5, RandomFloatAround);
+        goals.add(5, RandomFloatAround::with_distance(16));
         goals.add(6, FollowPlayer::default());
-        goals.add(6, super::goals::FollowParent::new(1.1));
+        goals.add(6, FollowAdult::default());
         goals.add(7, FaceMovement);
         goals.add(8, super::goals::RandomLookAround::default());
         core.goals = goals;
     }
 
-    fn load(&mut self, _core: &mut MobCore, nbt: &mut Compound) {
+    fn load(&mut self, core: &mut MobCore, nbt: &mut Compound) {
         self.still_timeout = take_number(nbt, "still_timeout").map_or(0, |v| v as i32);
+        core.signal = i32::from(self.still_timeout > 0);
+        self.baby = core.is_baby();
     }
 
     fn save(&self, _core: &MobCore, out: &mut Compound) {
@@ -655,16 +889,18 @@ impl Species for HappyGhast {
         happy_ghast_food(stack.item())
     }
 
+    fn can_fall_in_love(&self, _core: &MobCore) -> bool {
+        false
+    }
+
     fn experience(&self, _core: &MobCore, rng: &mut StdRng) -> i32 {
         1 + rng.gen_range(0..3)
     }
 
-    /// The game only ever breathes underwater unconditionally as a baby;
-    /// an adult falls back to the standard rule. That baby distinction
-    /// needs per-tick state `air_rules` does not have access to, so this
-    /// approximates it as never drowning at any age.
+    /// Only babies breathe underwater unconditionally (`canBreatheUnderwater`
+    /// is true for a baby and falls back to the standard rule as an adult).
     fn air_rules(&self) -> Option<OwnAirRules> {
-        Some(OwnAirRules::NEVER_LOSES_AIR)
+        self.baby.then_some(OwnAirRules::NEVER_LOSES_AIR)
     }
 
     fn remove_when_far_away(&self, _core: &MobCore) -> bool {
@@ -672,6 +908,7 @@ impl Species for HappyGhast {
     }
 
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.baby = core.is_baby();
         let riders = core.base.riders.len() + core.base.entity_riders.len();
         if riders > self.riders {
             if self.riders == 0 {
@@ -903,25 +1140,32 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         };
         for (distance, baby, follows) in [
             (2.0, true, false),
             (3.5, true, true),
             (5.0, true, true),
-            (16.5, true, true),
+            (15.5, true, true),
+            (16.5, true, false),
             (20.0, true, false),
             (5.0, false, false),
         ] {
-            crate::tests::with_players(&|_| None, &[], &[at(0.5 + distance)], |core, cx| {
-                HappyGhast::configure(core);
-                core.base.position = [0.5, 70.0, 0.5];
-                core.set_baby(baby);
-                let mut goal = FollowPlayer::default();
-                assert_eq!(goal.can_use(core, cx), follows, "{distance} {baby}");
-                if follows {
-                    assert!(goal.can_continue(core, cx));
-                }
-            });
+            crate::tests::with_players(
+                &|_| Some(tuff_vanilla_data::Block::Air.default_state()),
+                &[],
+                &[at(0.5 + distance)],
+                |core, cx| {
+                    HappyGhast::configure(core);
+                    core.base.position = [0.5, 70.0, 0.5];
+                    core.set_baby(baby);
+                    let mut goal = FollowPlayer::default();
+                    assert_eq!(goal.can_use(core, cx), follows, "{distance} {baby}");
+                    if follows {
+                        assert!(goal.can_continue(core, cx));
+                    }
+                },
+            );
         }
     }
 

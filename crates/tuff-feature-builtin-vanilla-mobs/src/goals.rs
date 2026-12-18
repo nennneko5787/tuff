@@ -123,6 +123,8 @@ pub struct Panic {
     /// Always runs for water this far away first, not only when burning
     /// (turtles).
     water_range: Option<i32>,
+    /// Damage types that set it off.
+    damage_tag: &'static str,
 }
 
 impl Panic {
@@ -131,6 +133,7 @@ impl Panic {
             speed,
             target: [0.0; 3],
             water_range: None,
+            damage_tag: "minecraft:panic_causes",
         }
     }
 
@@ -140,6 +143,12 @@ impl Panic {
             water_range: Some(range),
             ..Self::new(speed)
         }
+    }
+
+    /// Reacts to damage in `tag` instead of the usual panic causes.
+    pub fn caused_by(mut self, tag: &'static str) -> Self {
+        self.damage_tag = tag;
+        self
     }
 
     fn look_for_water(mob: &MobCore, range: i32, cx: &TickContext) -> Option<BlockPos> {
@@ -180,7 +189,7 @@ impl Goal for Panic {
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
         let scared = mob.last_damage.as_ref().is_some_and(|(damage, at)| {
             cx.tick.saturating_sub(*at) <= LAST_DAMAGE_MEMORY
-                && tuff_core::world::damage_type_in_tag(damage.kind, "minecraft:panic_causes")
+                && tuff_core::world::damage_type_in_tag(damage.kind, self.damage_tag)
         });
         if !scared {
             return false;
@@ -344,6 +353,10 @@ pub struct Tempt {
     calm_down: i32,
     stop_distance: f64,
     flying: bool,
+    /// Stops following when the player moves or turns sharply within six
+    /// blocks.
+    can_scare: bool,
+    last_player: Option<([f64; 3], f32, f32)>,
 }
 
 impl Tempt {
@@ -358,6 +371,8 @@ impl Tempt {
             calm_down: 0,
             stop_distance: 2.5,
             flying: false,
+            can_scare: false,
+            last_player: None,
         }
     }
 
@@ -387,6 +402,13 @@ impl Tempt {
     /// Goes at `speed` instead while out of water.
     pub fn on_land(mut self, speed: f64) -> Self {
         self.land_speed = Some(speed);
+        self
+    }
+
+    /// Whether it stops following when the player moves away from where it
+    /// was or turns sharply within six blocks.
+    pub fn can_scare(mut self, can_scare: bool) -> Self {
+        self.can_scare = can_scare;
         self
     }
 
@@ -423,10 +445,35 @@ impl Goal for Tempt {
         self.player.is_some()
     }
 
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.can_scare
+            && let Some(player) = self.player.and_then(|id| player(cx, id))
+        {
+            let near = mob.distance_sq(player.position) < 36.0;
+            if near
+                && let Some((position, yaw, pitch)) = self.last_player
+                && (tuff_core::world::distance_sq(position, player.position) > 0.01
+                    || (f64::from(player.yaw) - f64::from(yaw)).abs() > 5.0
+                    || (f64::from(player.pitch) - f64::from(pitch)).abs() > 5.0)
+            {
+                return false;
+            }
+            self.last_player = Some((player.position, player.yaw, player.pitch));
+        }
+        self.can_use(mob, cx)
+    }
+
     fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
         self.player = None;
+        self.last_player = None;
         self.stop_moving(mob);
         self.calm_down = reduced_delay(100);
+    }
+
+    fn start(&mut self, _mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(player) = self.player.and_then(|id| player(cx, id)) {
+            self.last_player = Some((player.position, player.yaw, player.pitch));
+        }
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -650,6 +697,7 @@ pub struct RandomStroll {
     target: [f64; 3],
     unless: Option<fn(&MobCore, &mut TickContext) -> bool>,
     heading: Option<Heading>,
+    force_trigger: bool,
 }
 
 impl RandomStroll {
@@ -664,7 +712,13 @@ impl RandomStroll {
             target: [0.0; 3],
             unless: None,
             heading: None,
+            force_trigger: false,
         }
+    }
+
+    /// Starts on the next AI step regardless of the usual idle wait.
+    pub fn force_trigger(&mut self) {
+        self.force_trigger = true;
     }
 
     /// Flies about, hovering above ground where it can, trying about every
@@ -742,12 +796,15 @@ impl Goal for RandomStroll {
         if self.unless.is_some_and(|unless| unless(mob, cx)) {
             return false;
         }
-        if mob.no_action_time >= 100 || cx.rng.gen_range(0..reduced_delay(self.interval)) != 0 {
+        if !self.force_trigger
+            && (mob.no_action_time >= 100 || cx.rng.gen_range(0..reduced_delay(self.interval)) != 0)
+        {
             return false;
         }
         match self.position(mob, cx) {
             Some(target) => {
                 self.target = target;
+                self.force_trigger = false;
                 true
             }
             None => false,

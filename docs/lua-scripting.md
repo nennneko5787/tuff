@@ -52,8 +52,7 @@ the id in the manifest is `lua-host`.
 
 Nothing a plugin requests is allowed until it is granted. This plugin needs
 `files` to read its scripts, `player-write` to message players, change their
-inventory or open menus, and `content` for the bundled Team Bed recipe and the
-join/leave text override:
+inventory or open menus, and `content` for the bundled Team Bed recipe:
 
 ```text
 /tuff plugin grant lua-host files all-requested
@@ -101,6 +100,7 @@ return M
 local greet = require("greet")
 
 tuff.on("join", function(ctx)
+    ctx:set_message({ text = "<yellow>" .. ctx.name .. "</yellow> joined", minimessage = true })
     greet.welcome(ctx.player)
 end)
 ```
@@ -197,8 +197,8 @@ The handler receives one context table. Player events put a player object in
 |---|---|---|
 | `chat` | `name`, `message`; call `ctx:cancel()` to drop the message | yes |
 | `command` | `name`, `command` (without its slash), `message` (the same line); call `ctx:cancel()` to refuse it | yes |
-| `join` | `name` | yes |
-| `leave` | `name` | yes |
+| `join` | `name`; runs before the vanilla yellow announcement; call `ctx:set_message(value)` to replace it or `ctx:set_message(nil)` to suppress it | yes |
+| `leave` | `name`; runs before the vanilla yellow announcement; call `ctx:set_message(value)` to replace it or `ctx:set_message(nil)` to suppress it | yes |
 | `block_break` | `location`, `state` | usually, but may be `nil` |
 | `block_place` | `location`, `state` | usually, but may be `nil` |
 | `block_break_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the break | yes |
@@ -236,10 +236,14 @@ fields.
 `drag`.
 
 Handlers observe events and cannot change them, except `chat`, `command`,
-`block_break_pre` and `block_place_pre`, which run before the server acts and
-may call `ctx:cancel()`. Any one handler can cancel the action. Block
-break/place events arrive after the change, and menu clicks never move an item
-by themselves.
+`join`, `leave`, `block_break_pre` and `block_place_pre`, which run before the
+server acts and may call `ctx:cancel()`. Any one handler can cancel the
+action. For `join`/`leave`, `ctx:set_message(value)` is the dedicated
+Spigot-like setter: it replaces the vanilla yellow announcement with `value`
+(a plain string or MessageTable) in one call, while `ctx:set_message(nil)`
+suppresses it. Cancelling and broadcasting separately still works but is not
+needed. Block break/place events arrive after the change, and menu clicks
+never move an item by themselves.
 
 `respawn` fires **after** the player has already respawned (at their old spawn
 point), not before. A script that wants to choose a bed opens a menu here and
@@ -249,6 +253,7 @@ teleports the player, or calls `player:set_respawn_point(...)` for next time.
 tuff.log("info", "scripts loaded")
 
 tuff.on("join", function(ctx)
+    ctx:set_message({ text = "<yellow>" .. ctx.name .. "</yellow> joined", minimessage = true })
     ctx.player:tell({ text = "<green>Welcome, " .. ctx.name .. "!", minimessage = true })
     ctx.player:show_title("Welcome", "Enjoy your stay", 10, 70, 20)
 end)
@@ -404,11 +409,12 @@ end)
 
 ## Text formatting
 
-`tell`, `broadcast`, `action_bar`, `title` and `show_title` take a plain
-string, or a table `{ text = "...", minimessage = true }` (also `mini = true`,
-or a `minimessage`/`mini` string) to parse MiniMessage markup such as `<green>`
-and `<gray>`. For titles and action bars the markup is converted to legacy
-formatting; `tell`/`broadcast` use the native MiniMessage path. Menu titles and
+`tell`, `broadcast`, `action_bar`, `title`, `show_title` and the join/leave
+`ctx:set_message` take a plain string, or a table `{ text = "...", minimessage = true }`
+(also `mini = true`, or a `minimessage`/`mini` string) to parse MiniMessage
+markup such as `<green>` and `<gray>`. For titles and action bars the markup is
+converted to legacy formatting; `tell`/`broadcast`/`set_message` use the native
+MiniMessage path. Menu titles and
 item names are plain text: MiniMessage tags appear literally, while legacy `§`
 formatting codes render. There is no `tuff.minimessage_parse`.
 
@@ -420,19 +426,18 @@ the `lua-host` and `minecraft` namespaces):
 - A shaped recipe, `lua-host:team_bed`: three white wool over three planks
   makes a white bed named **Team Bed** (a vanilla bed with an `item_name`
   component, so it still places and sleeps normally).
-- An `assets/minecraft/lang/en_us.json` override that blanks
-  `multiplayer.player.joined` and `multiplayer.player.left`. The custom content
-  pack is always required, so every client applies it and the default
-  join/leave lines disappear; a script that handles `join`/`leave` then supplies
-  the only message. If the script registers no handler, the host broadcasts a
-  plain fallback.
+
+Join and leave announcements are handled on the server, so scripts work in
+every client language without a resource-pack text override: the vanilla
+yellow broadcast is sent by default, and `ctx:set_message(value)` in
+`join`/`leave` replaces it once (or `ctx:set_message(nil)` suppresses it).
 
 The sample scripts (`main.lua`, `beds.lua`, `util.lua`) use vanilla scoreboard
 teams (`/team create|join|leave|list|modify`) and `player.team` to record
 beds placed or slept in per team, a `/beds` command, and a respawn menu that
-teleports the player to a chosen team bed. The `join`/`leave` handlers
-broadcast the Japanese messages `<name>がワールドに参加しました` /
-`<name>がワールドから退出しました`.
+teleports the player to a chosen team bed. The `join`/`leave` handlers use
+`ctx:set_message(...)` to replace the vanilla announcements with the Japanese
+messages `<name>がワールドに参加しました` / `<name>がワールドから退出しました`.
 
 ## The Lua environment
 
@@ -469,17 +474,15 @@ the server log; use `tuff.log`.
   need a reconnect to see it.
 - No entity queries or inventory reads; online players are available through
   `tuff.players.online()` (and by name/uuid).
-- Only `chat`, `command`, `block_break_pre` and `block_place_pre` can cancel;
-  every other event observes, and no event can change its action.
+- Cancelable events are `chat`, `command`, `join`, `leave`, `block_break_pre`
+  and `block_place_pre`; every other event observes, and no event can change
+  its action.
 - No asynchronous work; timers are the only deferral.
 - One handler per event, and player methods cannot report failure.
 - Runtime errors in handlers are not reported. Wrap risky work in `pcall` and
   log the result while developing.
 - Scripts have no Lua-level instruction budget. A runaway loop keeps the
   plugin busy until the sandbox's fuel limit stops it; keep handlers small.
-- The join/leave text override is a client-side resource-pack trick: it only
-  blanks the English (`en_us`) lines, and a script must handle `join`/`leave`
-  to show anything.
 
 ## Troubleshooting
 
@@ -494,7 +497,7 @@ the server log; use `tuff.log`.
 | A menu will not open | Check the grants, item id, count, lore count and text length. |
 | A menu click compares wrong | `ctx.slot` is an integer; compare it with `0` directly. |
 | The Team Bed recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
-| Default join/leave lines still show | The `content` grant (and the `minecraft` namespace) is missing, so the lang override was dropped. |
+| Default join/leave lines still show | In the `join`/`leave` handler call `ctx:set_message(value)` to replace the vanilla yellow line (or `ctx:set_message(nil)` to hide it). |
 
 ## See also
 

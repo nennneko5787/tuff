@@ -90,6 +90,8 @@ pub struct MeleeAttack {
     harmless: bool,
     /// It may lose interest while standing in the light (spiders).
     shy: bool,
+    /// It refuses to start while its mob is riding something (spiders).
+    not_riding: bool,
     /// Ticks between hits, when not the usual (hoglins).
     interval: Option<fn(&MobCore) -> i32>,
     /// Runs right after a hit lands (a bee marking itself stung).
@@ -117,6 +119,7 @@ impl MeleeAttack {
             unless_holding: None,
             harmless: false,
             shy: false,
+            not_riding: false,
             interval: None,
             on_hit: None,
             only_targets: None,
@@ -175,6 +178,12 @@ impl MeleeAttack {
         self
     }
 
+    /// Never starts while its mob is riding something (a spider jockey).
+    pub fn not_riding(mut self) -> Self {
+        self.not_riding = true;
+        self
+    }
+
     fn attack_interval(&self) -> i32 {
         self.adjusted_delay(ATTACK_INTERVAL)
     }
@@ -205,7 +214,8 @@ impl Goal for MeleeAttack {
         let path = mob.create_path(block_pos(target.position), 0, true, cx);
         let found = path.is_some();
         self.path = path;
-        found || mob.within_melee_range(&target)
+        let usable = found || mob.within_melee_range(&target);
+        usable && !(self.not_riding && mob.base.vehicle.is_some())
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
@@ -476,6 +486,7 @@ pub(crate) mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -502,6 +513,28 @@ pub(crate) mod tests {
             assert!(patient.can_continue(mob, cx));
             assert!(!giving_up.can_continue(mob, cx));
             assert_eq!(mob.target, None);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_melee_goal_may_refuse_to_start_while_riding() {
+        let mut other = villager(7);
+        other.position = [0.5, 64.0, 0.5];
+        other.bounds = [0.2, 64.0, 0.2, 0.8, 65.95, 0.8];
+        crate::tests::with_entities(&[other], |mob, cx| {
+            mob.base.position = [1.5, 64.0, 0.5];
+            mob.target = Some(7);
+            let mut goal = MeleeAttack::new(1.0, true).not_riding();
+            assert!(goal.can_use(mob, cx));
+            goal.last_can_use = None;
+            mob.base.vehicle = Some(tuff_core::world::entity::Mount {
+                id: 99,
+                passengers: Vec::new(),
+            });
+            assert!(!goal.can_use(mob, cx));
+            let mut ordinary = MeleeAttack::new(1.0, true);
+            assert!(ordinary.can_use(mob, cx));
         });
     }
 }

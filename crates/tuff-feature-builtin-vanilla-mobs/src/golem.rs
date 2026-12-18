@@ -6,6 +6,7 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use tuff_vanilla_data::entity::PathType;
 use tuff_vanilla_data::item::EquipmentSlot;
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 use tuff_vanilla_data::tag::block as tags;
@@ -32,6 +33,7 @@ use tuff_world_model::BlockPos;
 /// game's hostile marker interface; kept as one list shared by both species
 /// rather than duplicated.
 pub(super) const HOSTILE_MOBS: &[EntityType] = &[
+    EntityType::EnderDragon,
     EntityType::Zombie,
     EntityType::Husk,
     EntityType::Drowned,
@@ -41,22 +43,28 @@ pub(super) const HOSTILE_MOBS: &[EntityType] = &[
     EntityType::Stray,
     EntityType::WitherSkeleton,
     EntityType::Bogged,
+    EntityType::Parched,
     EntityType::Creeper,
     EntityType::Spider,
     EntityType::CaveSpider,
     EntityType::Enderman,
     EntityType::Endermite,
     EntityType::Silverfish,
+    EntityType::Giant,
     EntityType::Witch,
     EntityType::Blaze,
     EntityType::Ghast,
+    EntityType::Hoglin,
+    EntityType::Zoglin,
     EntityType::Slime,
     EntityType::MagmaCube,
     EntityType::ZombifiedPiglin,
+    EntityType::Piglin,
     EntityType::PiglinBrute,
     EntityType::Guardian,
     EntityType::ElderGuardian,
     EntityType::Phantom,
+    EntityType::Creaking,
     EntityType::Vex,
     EntityType::Vindicator,
     EntityType::Pillager,
@@ -72,6 +80,7 @@ pub(super) const HOSTILE_MOBS: &[EntityType] = &[
 /// Iron golems never pick a fight with a creeper (it would just explode on
 /// them); everything else in [`HOSTILE_MOBS`] is fair game.
 const IRON_GOLEM_ENEMIES: &[EntityType] = &[
+    EntityType::EnderDragon,
     EntityType::Zombie,
     EntityType::Husk,
     EntityType::Drowned,
@@ -81,21 +90,27 @@ const IRON_GOLEM_ENEMIES: &[EntityType] = &[
     EntityType::Stray,
     EntityType::WitherSkeleton,
     EntityType::Bogged,
+    EntityType::Parched,
     EntityType::Spider,
     EntityType::CaveSpider,
     EntityType::Enderman,
     EntityType::Endermite,
     EntityType::Silverfish,
+    EntityType::Giant,
     EntityType::Witch,
     EntityType::Blaze,
     EntityType::Ghast,
+    EntityType::Hoglin,
+    EntityType::Zoglin,
     EntityType::Slime,
     EntityType::MagmaCube,
     EntityType::ZombifiedPiglin,
+    EntityType::Piglin,
     EntityType::PiglinBrute,
     EntityType::Guardian,
     EntityType::ElderGuardian,
     EntityType::Phantom,
+    EntityType::Creaking,
     EntityType::Vex,
     EntityType::Vindicator,
     EntityType::Pillager,
@@ -123,9 +138,9 @@ fn immune_to_fall(core: &MobCore, damage: &Damage) -> bool {
 }
 
 fn common_goals(core: &mut MobCore) {
-    core.goals.add(7, RandomStroll::water_avoiding(1.0));
-    core.goals.add(8, LookAtPlayer::new(6.0));
-    core.goals.add(8, RandomLookAround::default());
+    core.goals.add(2, RandomStroll::water_avoiding(1.0));
+    core.goals.add(3, LookAtPlayer::new(6.0));
+    core.goals.add(4, RandomLookAround::default());
 }
 
 // ---------------------------------------------------------------------
@@ -873,7 +888,7 @@ impl Species for SnowGolem {
 
     fn sounds(&self, _core: &MobCore) -> MobSounds {
         MobSounds {
-            ambient: None,
+            ambient: Some(SoundEvent::EntitySnowGolemAmbient),
             hurt: Some(SoundEvent::EntitySnowGolemHurt),
             death: Some(SoundEvent::EntitySnowGolemDeath),
             step: None,
@@ -894,19 +909,56 @@ impl Species for SnowGolem {
         cx: &mut TickContext,
     ) -> InteractOutcome {
         let stack = interaction.stack.as_deref()?;
-        if stack.item() != Item::Shears {
+        if stack.item() != Item::Shears
+            || !self.has_pumpkin
+            || !core.is_alive()
+            || !self.shear_with(core, tuff_core::protocol::play::sound_category::PLAYERS, cx)
+        {
             return None;
         }
-        self.shear(core, cx).then_some(HandEffect::Damage(1))
+        cx.effects.push(Effect::GameEvent {
+            event: tuff_core::world::game_event::GameEvent::Shear,
+            position: core.base.position,
+            source: Some(interaction.player),
+        });
+        Some(HandEffect::Damage(1))
     }
 
     fn shear(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
-        if !self.has_pumpkin || !core.is_alive() {
-            return false;
+        self.has_pumpkin
+            && core.is_alive()
+            && self.shear_with(core, tuff_core::protocol::play::sound_category::BLOCKS, cx)
+    }
+
+    fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        // Matches the game: melting is purely a function of position (the
+        // `snow_golem_melts` biome attribute), not whether it has a
+        // pumpkin -- confirmed against vanilla rather
+        // than assumed.
+        if core.is_alive() && melts_at(cx, core.base.position) {
+            core.hurt_later(1.0, &tuff_vanilla_data::damage_type::ON_FIRE);
         }
+        let [x, _, z] = core.base.position;
+        let eye = super::physics::block_pos([x, core.eye_position()[1], z]);
+        let rained_on = cx.raining && core.can_see_sky(eye, cx);
+        if core.is_alive() && (core.body.in_water || rained_on) {
+            core.hurt_later(1.0, &tuff_vanilla_data::damage_type::DROWN);
+        }
+        if cx.shared.rule_bool("mob_griefing") {
+            leave_snow(core, cx);
+        }
+    }
+
+    fn remove_when_far_away(&self, _core: &MobCore) -> bool {
+        false
+    }
+}
+
+impl SnowGolem {
+    fn shear_with(&mut self, core: &mut MobCore, category: i32, cx: &mut TickContext) -> bool {
         self.has_pumpkin = false;
         core.changed(FLAGS);
-        core.sound(SoundEvent::EntitySnowGolemShear, 1.0, 1.0, cx);
+        core.sound_as(SoundEvent::EntitySnowGolemShear, category, 1.0, 1.0, cx);
         let facts = tuff_core::world::drops::EntityFacts {
             kind: Some(core.base.kind),
             tables: Some(cx.shared.loot_tables()),
@@ -926,23 +978,6 @@ impl Species for SnowGolem {
             });
         }
         true
-    }
-
-    fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        // Matches the game: melting is purely a function of position (the
-        // `snow_golem_melts` biome attribute), not whether it has a
-        // pumpkin -- confirmed against vanilla rather
-        // than assumed.
-        if core.is_alive() && melts_at(cx, core.base.position) {
-            core.hurt_later(1.0, &tuff_vanilla_data::damage_type::ON_FIRE);
-        }
-        if cx.shared.rule_bool("mob_griefing") {
-            leave_snow(core, cx);
-        }
-    }
-
-    fn remove_when_far_away(&self, _core: &MobCore) -> bool {
-        false
     }
 }
 
@@ -1005,6 +1040,14 @@ const STATE_GETTING_ITEM: i32 = 1;
 const STATE_GETTING_NO_ITEM: i32 = 2;
 const STATE_DROPPING_ITEM: i32 = 3;
 const STATE_DROPPING_NO_ITEM: i32 = 4;
+
+/// Changes the copper golem's action state and syncs it to viewers.
+pub(super) fn set_state(core: &mut MobCore, state: i32) {
+    if core.signal != state {
+        core.signal = state;
+        core.changed(GOLEM_STATE);
+    }
+}
 
 /// Chance per tick a fully oxidized, unwaxed copper golem standing fully in
 /// air turns into a statue.
@@ -1139,26 +1182,31 @@ impl Species for CopperGolem {
     }
 
     fn configure(core: &mut MobCore) {
+        core.persistence_required = true;
+        core.set_path_malus(PathType::FireInNeighbor, 16.0);
+        core.set_path_malus(PathType::DamagingInNeighbor, 16.0);
+        core.set_path_malus(PathType::Fire, -1.0);
+        core.navigation.can_open_doors = true;
+        core.set_required_path_length(48.0);
         let mut goals = GoalSelector::default();
         goals.add(0, super::goals::Panic::new(1.5));
         let cooldown = Cooldown::default();
         goals.add(
-            5,
+            1,
             TransportItems {
                 cooldown: cooldown.clone(),
                 ..TransportItems::default()
             },
         );
+        goals.add(1, LookAtPlayer::periodic(6.0, 40, 80));
         goals.add(
-            7,
+            2,
             IdleWander {
                 cooldown,
                 ..IdleWander::default()
             },
         );
         core.goals = goals;
-        core.goals.add(8, LookAtPlayer::periodic(6.0, 40, 80));
-        core.goals.add(8, RandomLookAround::default());
     }
 
     fn load(&mut self, _core: &mut MobCore, nbt: &mut Compound) {
@@ -1185,7 +1233,31 @@ impl Species for CopperGolem {
         cx: &mut TickContext,
     ) -> InteractOutcome {
         use tuff_core::protocol::play::level_event;
-        let stack = interaction.stack.as_deref()?;
+        let Some(stack) = interaction.stack.as_deref() else {
+            let Some(held) = core.equipment.take(EquipmentSlot::Mainhand) else {
+                return None;
+            };
+            let [x, y, z] = core.base.position;
+            let toward = [
+                interaction.position[0] - x,
+                interaction.position[1] - y,
+                interaction.position[2] - z,
+            ];
+            let length =
+                (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+            let unit = if length < 1.0e-4 {
+                [0.0; 3]
+            } else {
+                toward.map(|component| component / length)
+            };
+            cx.effects.push(Effect::DropItem {
+                stack: held,
+                position: [x, core.eye_position()[1] - 0.3, z],
+                velocity: unit.map(|component| component * 0.3),
+                pickup_delay: tuff_core::world::items::BLOCK_DROP_PICKUP_DELAY,
+            });
+            return Some(HandEffect::None);
+        };
         if stack.item() == Item::Shears
             && core
                 .equipment
@@ -1248,7 +1320,7 @@ impl Species for CopperGolem {
     fn heard(&mut self, core: &mut MobCore, notice: tuff_core::world::entity::Notice) {
         use tuff_core::world::entity::Notice;
         match notice {
-            Notice::Charged if self.oxidation > 0 => {
+            Notice::Charged if self.oxidation > 0 && !self.waxed() => {
                 self.next_weather = WEATHER_UNSET;
                 let previous = self.oxidation - 1;
                 self.set_oxidation(core, previous);
@@ -1268,7 +1340,12 @@ impl Species for CopperGolem {
         }
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         match core.equipment.get_mut(EquipmentSlot::Mainhand) {
             None => {
                 let none = core.equipment.replace(EquipmentSlot::Mainhand, Some(stack));
@@ -1288,6 +1365,14 @@ impl Species for CopperGolem {
         if core.is_alive() && self.weather(core, cx.tick as i64, cx) {
             Self::try_statue(core, cx);
         }
+    }
+
+    fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        core.sound(SoundEvent::EntityCopperGolemSpawn, 1.0, 1.0, cx);
+    }
+
+    fn after_hurt(&mut self, core: &mut MobCore, _damage: &Damage, _cx: &mut TickContext) {
+        set_state(core, STATE_IDLE);
     }
 
     fn metadata(&self, core: &MobCore) -> Vec<(u8, MetadataValue)> {

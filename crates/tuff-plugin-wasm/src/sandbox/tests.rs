@@ -1168,7 +1168,12 @@ fn a_login_listener_refuses_only_while_deciding_a_login() {
 #[test]
 fn listeners_cancel_only_while_deciding_a_cancelable_event() {
     let mut data = Data::new();
-    let kinds = EventKinds::LEFT_CLICK | EventKinds::CHAT | EventKinds::COMMAND | EventKinds::JOIN;
+    let kinds = EventKinds::LEFT_CLICK
+        | EventKinds::CHAT
+        | EventKinds::COMMAND
+        | EventKinds::JOIN
+        | EventKinds::LEAVE
+        | EventKinds::ENTITY_SPAWN;
     let subscribe = data.call("subscribe", &[kinds.to_value()]);
     let cancel = data.call("cancel-event", &[]);
     let body = format!(
@@ -1210,7 +1215,32 @@ fn listeners_cancel_only_while_deciding_a_cancelable_event() {
     );
     let join = Event::Join(steve().to_wit());
     assert!(
-        !sandbox.event(&join, Some(steve())).unwrap().event_cancelled,
+        sandbox.event(&join, Some(steve())).unwrap().event_cancelled,
+        "a join announcement can be suppressed"
+    );
+    let leave = Event::Leave(steve().to_wit());
+    assert!(
+        sandbox
+            .event(&leave, Some(steve()))
+            .unwrap()
+            .event_cancelled,
+        "a leave announcement can be suppressed"
+    );
+    let spawn = Event::EntitySpawn(wit::Entity {
+        uuid: wit::Uuid { high: 0, low: 9 },
+        kind: "minecraft:zombie".into(),
+        pos: wit::Vec3 {
+            x: 0.0,
+            y: 64.0,
+            z: 0.0,
+        },
+        dimension: "minecraft:overworld".into(),
+    });
+    assert!(
+        !sandbox
+            .event(&spawn, Some(steve()))
+            .unwrap()
+            .event_cancelled,
         "a non-cancelable event must not accept the cancel request"
     );
 }

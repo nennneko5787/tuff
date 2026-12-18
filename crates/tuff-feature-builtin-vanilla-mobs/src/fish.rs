@@ -806,11 +806,8 @@ impl Species for TropicalFish {
         false
     }
 
-    fn create(rng: &mut StdRng) -> Self {
-        Self {
-            parts: FishParts::default(),
-            variant: FishVariant::random(rng),
-        }
+    fn create(_rng: &mut StdRng) -> Self {
+        Self::default()
     }
 
     fn configure(core: &mut MobCore) {
@@ -821,36 +818,72 @@ impl Species for TropicalFish {
     /// from one of the common looks, the rest is one lone fish of any look.
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         let me = core.base.id;
-        let data = cx.state.get::<SpawnGroup>().data;
-        if let Some(GroupData::School { leader, variant }) = data {
-            if let Some(variant) = variant {
-                self.variant = FishVariant::unpacked(variant);
-            }
-            cx.state.get::<school::Schools>().follow(me, leader);
-            return;
-        }
-        let group = if f64::from(cx.rng.r#gen::<f32>()) < 0.9 {
-            self.variant = FishVariant::common(cx.rng);
-            SpawnGroup {
-                data: Some(GroupData::School {
-                    leader: me,
-                    variant: Some(self.variant.packed()),
-                }),
-                ..SpawnGroup::default()
-            }
-        } else {
-            self.variant = FishVariant::random(cx.rng);
-            SpawnGroup {
-                data: Some(GroupData::School {
-                    leader: me,
-                    variant: None,
-                }),
-                full: true,
-                ..SpawnGroup::default()
-            }
+        let (index, data) = {
+            let group = cx.state.get::<SpawnGroup>();
+            (group.index, group.data)
         };
-        let index = cx.state.get::<SpawnGroup>().index;
-        *cx.state.get::<SpawnGroup>() = SpawnGroup { index, ..group };
+        match data {
+            Some(GroupData::School {
+                leader,
+                variant: Some(variant),
+            }) => {
+                self.variant = FishVariant::unpacked(variant);
+                cx.state.get::<school::Schools>().follow(me, leader);
+            }
+            Some(GroupData::School {
+                leader,
+                variant: None,
+            }) => {
+                // The leader was a lone fish whose group data carries no
+                // look. The newcomer still follows it, and rolls a look of
+                // its own: usually a common one, in which case it becomes
+                // the group's look carrier for any fish after it.
+                cx.state.get::<school::Schools>().follow(me, leader);
+                let school = cx.rng.r#gen::<f32>() < 0.9;
+                let full = if school {
+                    self.variant = FishVariant::common(cx.rng);
+                    let group = cx.state.get::<SpawnGroup>();
+                    *group = SpawnGroup {
+                        index,
+                        data: Some(GroupData::School {
+                            leader: me,
+                            variant: Some(self.variant.packed()),
+                        }),
+                        full: false,
+                    };
+                    false
+                } else {
+                    self.variant = FishVariant::random(cx.rng);
+                    true
+                };
+                if full {
+                    cx.state.get::<SpawnGroup>().full = true;
+                }
+            }
+            _ => {
+                if cx.rng.r#gen::<f32>() < 0.9 {
+                    self.variant = FishVariant::common(cx.rng);
+                    *cx.state.get::<SpawnGroup>() = SpawnGroup {
+                        index,
+                        data: Some(GroupData::School {
+                            leader: me,
+                            variant: Some(self.variant.packed()),
+                        }),
+                        full: false,
+                    };
+                } else {
+                    self.variant = FishVariant::random(cx.rng);
+                    *cx.state.get::<SpawnGroup>() = SpawnGroup {
+                        index,
+                        data: Some(GroupData::School {
+                            leader: me,
+                            variant: None,
+                        }),
+                        full: true,
+                    };
+                }
+            }
+        }
     }
 
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {

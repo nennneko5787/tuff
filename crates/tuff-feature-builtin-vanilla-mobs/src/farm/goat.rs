@@ -13,9 +13,21 @@ pub struct Goat {
     pub(super) screaming: bool,
     pub(super) left_horn: bool,
     pub(super) right_horn: bool,
+    pub(super) baby: bool,
 }
 
 impl Goat {
+    fn sync_baby_damage(&mut self, core: &mut MobCore) {
+        let baby = core.is_baby();
+        if self.baby != baby {
+            self.baby = baby;
+            core.set_attribute_base(
+                tuff_vanilla_data::registry::Attribute::AttackDamage,
+                if baby { 1.0 } else { 2.0 },
+            );
+        }
+    }
+
     pub(super) fn drop_horn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if core.is_baby() || !(self.left_horn || self.right_horn) {
             return;
@@ -91,6 +103,7 @@ impl Species for Goat {
             screaming: false,
             left_horn: true,
             right_horn: true,
+            baby: false,
         }
     }
 
@@ -120,10 +133,14 @@ impl Species for Goat {
         core.goals = goals;
     }
 
-    fn load(&mut self, _core: &mut MobCore, nbt: &mut Compound) {
+    fn load(&mut self, core: &mut MobCore, nbt: &mut Compound) {
         self.screaming = take_bool(nbt, "IsScreamingGoat").unwrap_or(false);
         self.left_horn = take_bool(nbt, "HasLeftHorn").unwrap_or(true);
         self.right_horn = take_bool(nbt, "HasRightHorn").unwrap_or(true);
+        self.baby = core.is_baby();
+        if self.baby {
+            core.set_attribute_base(tuff_vanilla_data::registry::Attribute::AttackDamage, 1.0);
+        }
     }
 
     fn save(&self, _core: &MobCore, out: &mut Compound) {
@@ -161,7 +178,7 @@ impl Species for Goat {
     }
 
     fn ambient_sound_interval(&self) -> i32 {
-        170
+        120
     }
 
     fn is_food<M: tuff_item::item::Mode>(&self, stack: &ItemStack<M>) -> bool {
@@ -201,6 +218,7 @@ impl Species for Goat {
     }
 
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.sync_baby_damage(core);
         if let Some(jump) = core.goals.find_mut::<super::super::long_jump::LongJump>() {
             jump.screaming = self.screaming;
         }
@@ -224,10 +242,12 @@ impl Species for Goat {
             screaming: selected.screaming || rng.gen_range(0.0..1.0) < 0.02,
             left_horn: true,
             right_horn: true,
+            baby: false,
         }
     }
 
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.sync_baby_damage(core);
         self.screaming = cx.rng.r#gen::<f64>() < 0.02;
         if !core.is_baby() && cx.rng.r#gen::<f32>() < 0.1 {
             if cx.rng.r#gen() {

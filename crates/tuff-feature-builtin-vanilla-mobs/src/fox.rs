@@ -7,20 +7,21 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
-use tuff_item::item::BurnReason;
+use tuff_item::item::{BurnReason, ItemStack, MintReason};
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
-use tuff_vanilla_data::{Item, tag};
+use tuff_vanilla_data::{Block, Item, tag};
 
 use super::attack::{LeapAtTarget, MeleeAttack};
-use super::goal::{Flags, Goal, GoalSelector};
+use super::goal::{Flags, Goal, GoalSelector, reduced_delay};
 use super::goals::{
-    AvoidPlayer, Breed, FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll,
+    AvoidPlayer, Breed, Float, FollowParent, LookAtPlayer, MoveToBlock, Panic, RandomStroll,
+    bright_outside,
 };
-use super::target::{HurtByTarget, NearestAttackableEntity};
+use super::target::NearestAttackableEntity;
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
-use tuff_core::world::entity::{TickContext, take, take_bool};
-use tuff_item::item::ItemStack;
+use tuff_core::world::entity::{Effect, TickContext, take, take_bool};
+use tuff_core::world::game_event::GameEvent;
 use tuff_nbt::Compound;
 use tuff_vanilla_data::entity::MobCategory;
 use tuff_vanilla_data::item::EquipmentSlot;
@@ -44,12 +45,12 @@ const SLEEP_WAIT: i32 = 70;
 const SHELTER_INTERVAL: i32 = 100;
 const ALERT_RANGE: [f64; 3] = [12.0, 6.0, 12.0];
 
-fn bright_outside(cx: &TickContext) -> bool {
-    cx.sky_darken < 4 && cx.shared.dimensions.get(cx.dimension).has_sky_light()
-}
-
 fn thundering(cx: &TickContext) -> bool {
     cx.shared.weather.borrow().thundering
+}
+
+fn is_untamed(core: &MobCore) -> bool {
+    !core.tame.as_ref().is_some_and(|t| t.is_tamed())
 }
 
 fn has_shelter(mob: &MobCore, cx: &TickContext) -> bool {
@@ -214,6 +215,332 @@ impl Goal for SeekShelter {
     }
 }
 
+/// The fox's prey goals, whose priorities swap between the red and snow
+/// variants.
+#[derive(Debug)]
+struct FoxPrey<const PRIMARY: bool> {
+    variant: FoxVariant,
+    land: NearestAttackableEntity,
+    turtle: NearestAttackableEntity,
+    fish: NearestAttackableEntity,
+    active: Option<u8>,
+}
+
+impl<const PRIMARY: bool> FoxPrey<PRIMARY> {
+    fn new() -> Self {
+        Self {
+            variant: FoxVariant::Red,
+            land: NearestAttackableEntity::new(LAND_PREY, false),
+            turtle: NearestAttackableEntity::new(&[EntityType::Turtle], false)
+                .only(super::zombie::baby_on_land),
+            fish: NearestAttackableEntity::new(FISH_PREY, false),
+            active: None,
+        }
+    }
+
+    fn set_variant(&mut self, variant: FoxVariant) {
+        self.variant = variant;
+        self.active = None;
+    }
+
+    fn fish_first(&self) -> bool {
+        if PRIMARY {
+            self.variant == FoxVariant::Snow
+        } else {
+            self.variant == FoxVariant::Red
+        }
+    }
+}
+
+impl<const PRIMARY: bool> Goal for FoxPrey<PRIMARY> {
+    fn flags(&self) -> Flags {
+        Flags::TARGET
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.active = None;
+        if self.fish_first() {
+            if self.fish.can_use(mob, cx) {
+                self.active = Some(2);
+                return true;
+            }
+            return false;
+        }
+        if self.land.can_use(mob, cx) {
+            self.active = Some(0);
+            return true;
+        }
+        if self.turtle.can_use(mob, cx) {
+            self.active = Some(1);
+            return true;
+        }
+        false
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        match self.active {
+            Some(0) => self.land.can_continue(mob, cx),
+            Some(1) => self.turtle.can_continue(mob, cx),
+            Some(2) => self.fish.can_continue(mob, cx),
+            _ => false,
+        }
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        match self.active {
+            Some(0) => self.land.start(mob, cx),
+            Some(1) => self.turtle.start(mob, cx),
+            Some(2) => self.fish.start(mob, cx),
+            _ => {}
+        }
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        match self.active.take() {
+            Some(0) => self.land.stop(mob, cx),
+            Some(1) => self.turtle.stop(mob, cx),
+            Some(2) => self.fish.stop(mob, cx),
+            _ => {}
+        }
+    }
+}
+
+fn set_variant_targets(core: &mut MobCore, variant: FoxVariant) {
+    if let Some(goal) = core.goals.find_mut::<FoxPrey<true>>() {
+        goal.set_variant(variant);
+    }
+    if let Some(goal) = core.goals.find_mut::<FoxPrey<false>>() {
+        goal.set_variant(variant);
+    }
+}
+
+fn berry_target(_mob: &MobCore, pos: BlockPos, cx: &TickContext) -> bool {
+    (cx.block)(pos).is_some_and(|state| match state.block() {
+        Block::SweetBerryBush => state.age().is_some_and(|age| age >= 2),
+        Block::CaveVines | Block::CaveVinesPlant => state.berries() == Some(true),
+        _ => false,
+    })
+}
+
+/// Picks ripe berries off a bush or cave vines after waiting at it a
+/// little while.
+#[derive(Debug)]
+struct FoxEatBerries {
+    seek: MoveToBlock,
+    ticks_waited: i32,
+}
+
+impl FoxEatBerries {
+    fn new() -> Self {
+        let mut seek = MoveToBlock::new(1.2, 12, 1, berry_target);
+        seek.accepted_sq = 4.0;
+        seek.recalculate_every = 100;
+        Self {
+            seek,
+            ticks_waited: 0,
+        }
+    }
+
+    fn on_reached(&self, mob: &mut MobCore, cx: &mut TickContext) {
+        let pos = self.seek.pos;
+        let Some(state) = (cx.block)(pos) else {
+            return;
+        };
+        if !cx.shared.game_rules.borrow().bool("mob_griefing") {
+            return;
+        }
+        let center = [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ];
+        let dropped = |stacks: Vec<ItemStack>, cx: &mut TickContext| {
+            for stack in stacks {
+                cx.effects.push(Effect::DropItem {
+                    stack,
+                    position: center,
+                    velocity: [0.0; 3],
+                    pickup_delay: 10,
+                });
+            }
+        };
+        match state.block() {
+            Block::SweetBerryBush => {
+                let age = state.age().unwrap_or(0);
+                if age < 2 {
+                    return;
+                }
+                let mut count = 1 + cx.rng.gen_range(0..2) + if age == 3 { 1 } else { 0 };
+                let empty = mob
+                    .equipment
+                    .get(EquipmentSlot::Mainhand)
+                    .is_none_or(|stack| stack.count() == 0);
+                if empty {
+                    let _ = mob.equipment.replace(
+                        EquipmentSlot::Mainhand,
+                        Some(ItemStack::mint(Item::SweetBerries, 1, MintReason::Spawn)),
+                    );
+                    count -= 1;
+                }
+                if count > 0 {
+                    dropped(
+                        vec![ItemStack::mint(
+                            Item::SweetBerries,
+                            count as u8,
+                            MintReason::Spawn,
+                        )],
+                        cx,
+                    );
+                }
+                mob.sound(SoundEvent::BlockSweetBerryBushPickBerries, 1.0, 1.0, cx);
+                if let Some(picked) = state.with_age(1) {
+                    cx.effects.push(Effect::SetBlock { pos, state: picked });
+                }
+                cx.effects.push(Effect::GameEvent {
+                    event: GameEvent::BlockChange,
+                    position: center,
+                    source: Some(mob.base.id),
+                });
+            }
+            Block::CaveVines | Block::CaveVinesPlant if state.berries() == Some(true) => {
+                let stacks = cx.shared.block_loot().table(
+                    "minecraft:harvest/cave_vine",
+                    state,
+                    None,
+                    cx.rng,
+                );
+                dropped(stacks, cx);
+                let pitch = 0.8 + cx.rng.r#gen::<f32>() * 0.4;
+                let packet = tuff_core::world::framed(&tuff_core::protocol::play::Sound {
+                    sound_event: SoundEvent::BlockCaveVinesPickBerries.id(),
+                    category: tuff_core::protocol::play::sound_category::BLOCKS,
+                    position: center,
+                    volume: 1.0,
+                    pitch,
+                    seed: cx.rng.r#gen(),
+                });
+                cx.effects.push(Effect::NearbyPackets {
+                    center,
+                    range: 16.0,
+                    packets: tuff_core::world::packets([packet]),
+                });
+                if let Some(picked) = state.with_berries(false) {
+                    cx.effects.push(Effect::SetBlock { pos, state: picked });
+                }
+                cx.effects.push(Effect::GameEvent {
+                    event: GameEvent::BlockChange,
+                    position: center,
+                    source: Some(mob.base.id),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Goal for FoxEatBerries {
+    fn flags(&self) -> Flags {
+        self.seek.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        !mob.sleeping && self.seek.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        !mob.sleeping && self.seek.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.ticks_waited = 0;
+        self.seek.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        mob.navigation.stop();
+    }
+
+    fn every_tick(&self) -> bool {
+        self.seek.every_tick()
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.seek.reached() {
+            if self.ticks_waited >= 40 {
+                self.on_reached(mob, cx);
+            } else {
+                self.ticks_waited += 1;
+            }
+        } else if cx.rng.gen_range(0.0..1.0f32) < 0.05 {
+            mob.sound(SoundEvent::EntityFoxSniff, 1.0, 1.0, cx);
+        }
+        self.seek.tick(mob, cx);
+    }
+}
+
+fn nearest_allowed_item(mob: &MobCore, cx: &TickContext) -> Option<[f64; 3]> {
+    let area = super::physics::inflate(mob.bounds(), [8.0; 3]);
+    cx.entities
+        .iter()
+        .filter(|e| {
+            e.id != mob.base.id
+                && e.item.is_some_and(|(_, _, available)| available)
+                && super::physics::intersects(e.bounds, area)
+        })
+        .map(|e| e.position)
+        .next()
+}
+
+/// Picks up dropped items when its mouth is empty.
+#[derive(Debug, Default)]
+struct FoxSearchForItems;
+
+impl FoxSearchForItems {
+    fn move_to_item(mob: &mut MobCore, cx: &mut TickContext) {
+        let held = mob
+            .equipment
+            .main_hand()
+            .is_some_and(|stack| stack.count() > 0);
+        if held {
+            return;
+        }
+        if let Some(position) = nearest_allowed_item(mob, cx) {
+            mob.move_to_entity(position, 1.2, cx);
+        }
+    }
+}
+
+impl Goal for FoxSearchForItems {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob
+            .equipment
+            .main_hand()
+            .is_some_and(|stack| stack.count() > 0)
+            || mob.target.is_some()
+            || mob.last_hurt_by_mob.is_some()
+            || mob.sleeping
+        {
+            return false;
+        }
+        if cx.rng.gen_range(0..reduced_delay(10)) != 0 {
+            return false;
+        }
+        nearest_allowed_item(mob, cx).is_some()
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        Self::move_to_item(mob, cx);
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        Self::move_to_item(mob, cx);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FoxVariant {
     Red,
@@ -277,6 +604,7 @@ impl Fox {
             self.ticks_since_eaten = 0;
         } else if self.ticks_since_eaten > EAT_TICKS - 40 && cx.rng.gen_range(0.0..1.0f32) < 0.1 {
             core.sound(SoundEvent::EntityFoxEat, 1.0, 1.0, cx);
+            core.entity_event(45, cx);
         }
     }
 }
@@ -293,22 +621,27 @@ impl Species for Fox {
         core.make_animal();
         core.can_pick_up_loot = true;
         let mut goals = GoalSelector::default();
+        goals.add(0, Float::new(core));
         goals.add(0, super::goals::ClimbOnTopOfPowderSnow);
-        goals.add(0, HurtByTarget::new(&[]));
-        goals.add(4, NearestAttackableEntity::new(LAND_PREY, false));
-        goals.add(6, NearestAttackableEntity::new(FISH_PREY, false));
-        goals.add(1, MeleeAttack::new(1.2, true));
-        goals.add(3, AvoidPlayer::entities(FEARED, 8.0, 1.6, 1.4));
-        goals.add(3, AvoidPlayer::entities(FEARED_BEARS, 8.0, 1.6, 1.4));
-        goals.add(10, LeapAtTarget::new(0.4));
         goals.add(2, Panic::new(2.2));
         goals.add(3, Breed::new(1.0));
+        goals.add(4, AvoidPlayer::new(16.0, 1.6, 1.4));
+        goals.add(
+            4,
+            AvoidPlayer::entities(FEARED, 8.0, 1.6, 1.4).only_if(is_untamed),
+        );
+        goals.add(4, AvoidPlayer::entities(FEARED_BEARS, 8.0, 1.6, 1.4));
         goals.add(6, SeekShelter::new(1.25));
+        goals.add(7, MeleeAttack::new(1.2, true));
         goals.add(7, SleepGoal::new());
         goals.add(8, FollowParent::new(1.25));
-        goals.add(5, RandomStroll::water_avoiding(1.0));
-        goals.add(6, LookAtPlayer::new(10.0));
-        goals.add(7, RandomLookAround::default());
+        goals.add(10, FoxEatBerries::new());
+        goals.add(10, LeapAtTarget::new(0.4));
+        goals.add(11, RandomStroll::water_avoiding(1.0));
+        goals.add(11, FoxSearchForItems);
+        goals.add(12, LookAtPlayer::new(24.0));
+        goals.add(4, FoxPrey::<true>::new());
+        goals.add(6, FoxPrey::<false>::new());
         core.goals = goals;
     }
 
@@ -325,6 +658,7 @@ impl Species for Fox {
         }) {
             self.variant = variant;
         }
+        set_variant_targets(core, self.variant);
     }
 
     fn save(&self, core: &MobCore, out: &mut Compound) {
@@ -388,6 +722,7 @@ impl Species for Fox {
         let pos = super::physics::block_pos(core.base.position);
         let biome = (cx.biome)(pos).unwrap_or("minecraft:plains");
         self.variant = FoxVariant::by_biome(biome);
+        set_variant_targets(core, self.variant);
     }
 
     fn experience(&self, _core: &MobCore, rng: &mut StdRng) -> i32 {

@@ -345,6 +345,19 @@ impl Villager {
     /// Reputation and Hero of the Village discounts for the trading
     /// player, sent to their open screen.
     fn update_special_prices(&mut self, core: &MobCore, cx: &mut TickContext) {
+        if let Some(trader) = self.trading {
+            let hero_present = cx.players.iter().any(|player| {
+                player.id == trader.id
+                    && (player.effects & (1u64 << MobEffect::HeroOfTheVillage.id())) != 0
+            });
+            if let Some(trader) = &mut self.trading {
+                match hero_present {
+                    true if trader.hero.is_none() => trader.hero = Some(0),
+                    false => trader.hero = None,
+                    true => {}
+                }
+            }
+        }
         if self.apply_special_prices(core, cx.rng)
             && let Some(trader) = self.trading
         {
@@ -536,7 +549,8 @@ impl Villager {
     }
 
     pub fn can_breed(&self, core: &MobCore) -> bool {
-        self.food_level + self.food_in_inventory() >= BREEDING_FOOD_THRESHOLD
+        self.brain.sleeping.is_none()
+            && self.food_level + self.food_in_inventory() >= BREEDING_FOOD_THRESHOLD
             && core.age.as_ref().is_some_and(|a| a.age == 0)
     }
 
@@ -1088,15 +1102,27 @@ impl Species for Villager {
 
     fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
         self.wake_up(core, cx);
-        if let Some((_, uuid)) = damage.player {
-            self.reputation_event(core, Reputation::VillagerHurt, uuid, cx);
+        let source = damage.player.map(|(_, uuid)| uuid).or_else(|| {
+            damage
+                .attacker
+                .and_then(|(id, _)| cx.entities.iter().find(|e| e.id == id).map(|e| e.uuid))
+        });
+        if let Some(source) = source {
+            self.reputation_event(core, Reputation::VillagerHurt, source, cx);
+        }
+        if damage.player.is_some() {
             core.entity_event(event::ANGRY, cx);
         }
     }
 
     fn died(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
-        if let Some((_, uuid)) = damage.player {
-            self.tell_witnesses(core, uuid, cx);
+        let source = damage.player.map(|(_, uuid)| uuid).or_else(|| {
+            damage
+                .attacker
+                .and_then(|(id, _)| cx.entities.iter().find(|e| e.id == id).map(|e| e.uuid))
+        });
+        if let Some(source) = source {
+            self.tell_witnesses(core, source, cx);
         }
         self.wake_up(core, cx);
         if let Some((_, killer)) = damage.attacker
@@ -1162,9 +1188,12 @@ fn breed(
         .into_iter()
         .map(|(pos, _)| pos)
         .collect();
-    let bed = beds
-        .into_iter()
-        .find(|pos| mob.core.path_to_any(&[*pos], 1, cx).is_some());
+    let bed = beds.into_iter().find(|pos| {
+        let reach = tuff_vanilla_data::registry::PointOfInterestType::Home
+            .info()
+            .valid_range as i32;
+        mob.core.path_to_any(&[*pos], reach, cx).is_some()
+    });
     let Some(bed) = bed else {
         mob.core.entity_event(event::ANGRY, cx);
         partner.core.entity_event(event::ANGRY, cx);
@@ -1242,6 +1271,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,

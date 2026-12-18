@@ -1197,6 +1197,7 @@ fn configuration_packets_round_trip() {
                 registry: "minecraft:dimension_type",
                 entries: &["minecraft:overworld"],
                 custom: &[],
+                with_data: false,
             },
         ),
         &["entries: [{ id: \"minecraft:overworld\", data: None }]"],

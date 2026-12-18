@@ -174,6 +174,33 @@ bool tuff_broadcast_text(const tuff_text_t *text) {
     return tuff_broadcast_str(tuff_text_str(text));
 }
 
+bool tuff_set_announcement_str(plugin_string_t message) {
+    tuff_plugin_host_host_error_t err;
+    return sent(tuff_plugin_host_set_announcement(&message, &err), &err);
+}
+
+bool tuff_set_announcement(const char *message) {
+    return tuff_set_announcement_str(tuff_str(message));
+}
+
+bool tuff_set_announcement_text(const tuff_text_t *text) {
+    return tuff_set_announcement_str(tuff_text_str(text));
+}
+
+bool tuff_set_announcement_minimessage_str(plugin_string_t text) {
+    tuff_plugin_host_host_error_t err;
+    return sent(tuff_plugin_host_set_announcement_minimessage(&text, &err), &err);
+}
+
+bool tuff_set_announcement_minimessage(const char *text) {
+    return tuff_set_announcement_minimessage_str(tuff_str(text));
+}
+
+bool tuff_suppress_announcement(void) {
+    tuff_plugin_host_host_error_t err;
+    return sent(tuff_plugin_host_suppress_announcement(&err), &err);
+}
+
 bool tuff_tell_str(tuff_uuid_t player, plugin_string_t s) {
     tuff_plugin_host_host_error_t err;
     return sent(tuff_plugin_host_tell(&player, &s, &err), &err);

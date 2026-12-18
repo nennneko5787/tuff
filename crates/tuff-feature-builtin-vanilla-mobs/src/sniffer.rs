@@ -9,9 +9,7 @@ use tuff_vanilla_data::{Item, tag};
 
 use super::Mob;
 use super::goal::{Flags, Goal, GoalSelector};
-use super::goals::{
-    Breed, Float, FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt,
-};
+use super::goals::{Breed, Float, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt};
 use super::physics::block_pos;
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
@@ -324,7 +322,10 @@ impl Species for Sniffer {
         if core.no_ai {
             return;
         }
-        if self.state != IDLING && self.state != RISING && (core.panicking || in_love(core)) {
+        if self.state != IDLING
+            && self.state != RISING
+            && (core.panicking || in_love(core) || tempted(core, cx))
+        {
             self.reset(core, cx);
         }
         self.step(core, cx);
@@ -337,8 +338,7 @@ impl Species for Sniffer {
         goals.add(0, Float::new(core));
         goals.add(1, Panic::new(2.0));
         goals.add(2, Breed::new(1.0).brain());
-        goals.add(3, Tempt::new(1.0, sniffer_food));
-        goals.add(4, FollowParent::new(1.0));
+        goals.add(3, Tempt::new(1.25, sniffer_food));
         goals.add(5, Hold);
         goals.add(6, RandomStroll::water_avoiding(1.0));
         goals.add(7, LookAtPlayer::new(6.0));
@@ -368,12 +368,17 @@ impl Species for Sniffer {
 
     fn sounds(&self, _core: &MobCore) -> MobSounds {
         MobSounds {
-            ambient: Some(SoundEvent::EntitySnifferIdle),
+            ambient: (!matches!(self.state, DIGGING | SEARCHING))
+                .then_some(SoundEvent::EntitySnifferIdle),
             hurt: Some(SoundEvent::EntitySnifferHurt),
             death: Some(SoundEvent::EntitySnifferDeath),
             step: Some(SoundEvent::EntitySnifferStep),
             volume: 1.0,
         }
+    }
+
+    fn ambient_sound_interval(&self) -> i32 {
+        120
     }
 
     fn eating_sound(&self, _core: &MobCore) -> Option<SoundEvent> {

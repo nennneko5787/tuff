@@ -56,6 +56,7 @@ fn iron_golem_hits_roll_their_damage_and_throw_the_victim_up() {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         });
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..400 {
@@ -470,6 +471,7 @@ fn bumper(id: i32, kind: EntityType) -> tuff_core::world::entity::EntitySummary 
             tamed: false,
             owner: None,
             chasing: None,
+            knockback_resistance: 0.0,
         }),
         pickable: true,
         item: None,
@@ -639,6 +641,7 @@ fn village_strolls_lean_toward_a_villager_who_wants_a_golem() {
             tamed: false,
             owner: None,
             chasing: None,
+            knockback_resistance: 0.0,
         }),
         pickable: true,
         item: None,
@@ -705,6 +708,7 @@ fn a_snow_golem_waits_a_full_interval_before_its_first_throw() {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     }];
     crate::tests::with_players(&flat, &[], &target, |core, cx| {
         core.base.position = [0.5, 64.0, 0.5];
@@ -763,7 +767,10 @@ fn a_copper_golem_takes_the_whole_stack_and_holds_only_what_the_chest_gives() {
             .collect();
         assert_eq!(taken, vec![pick.test_copy()], "components ride along");
         let mut golem = CopperGolem::default();
-        golem.took_item(core, pick.test_copy());
+        {
+            let mut take = crate::tests::took_context(cx);
+            golem.took_item(core, pick.test_copy(), &mut take);
+        }
         assert_eq!(core.equipment.get(EquipmentSlot::Mainhand), Some(&pick));
     });
 }
@@ -841,6 +848,7 @@ fn copper_golem_look_at_player_every_40_to_80_ticks_for_45_to_90() {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     let world = chest_world(Block::Air, Block::Air);
     crate::tests::with_players(&world, &[], &[player(4.5)], |core, cx| {

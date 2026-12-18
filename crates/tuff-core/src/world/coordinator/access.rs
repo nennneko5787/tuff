@@ -498,7 +498,10 @@ impl Coordinator {
             {
                 log::error!("session of player {id} ended abnormally while leaving: {err}");
                 let _ = coordinator
-                    .send(CoordinatorMessage::Left { player: id })
+                    .send(CoordinatorMessage::Left {
+                        player: id,
+                        announce: true,
+                    })
                     .await;
             }
         });
@@ -611,10 +614,8 @@ impl Coordinator {
         };
         online.entry = Some(entry.clone());
         online.listed = listed;
-        let (name, uuid) = (online.profile.name.clone(), online.profile.id);
-        self.shared
-            .scoreboard
-            .set_nametags(vec![(name.clone(), tag)]);
+        let name = online.profile.name.clone();
+        self.shared.scoreboard.set_nametags(vec![(name, tag)]);
         let outbound = online.outbound.clone();
         let scoreboard = self.shared.scoreboard.clone();
         let subscriber = outbound.clone();
@@ -644,15 +645,27 @@ impl Coordinator {
                 let _ = other.outbound.send(own.clone());
             }
         }
+        self.publish_status();
+    }
+
+    /// Sends the vanilla yellow join announcement for `player` if they are
+    /// still online and listed (after plugins had their `join` say).
+    pub(super) fn announce_joined(&mut self, player: PlayerId) {
+        let Some(online) = self.players.get(&player) else {
+            return;
+        };
+        if online.entry.is_none() {
+            return;
+        }
+        let name = self
+            .shared
+            .scoreboard
+            .teams()
+            .player_name(&online.profile.name, online.profile.id);
         self.broadcast(&play::SystemChat {
-            content: &TextComponent::translate(
-                "multiplayer.player.joined",
-                [self.shared.scoreboard.teams().player_name(&name, uuid)],
-            )
-            .color("yellow"),
+            content: &TextComponent::translate("multiplayer.player.joined", [name]).color("yellow"),
             overlay: false,
         });
-        self.publish_status();
     }
 }
 

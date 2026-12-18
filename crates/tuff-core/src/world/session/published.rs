@@ -305,6 +305,7 @@ impl PlayerSession {
             last_hurt_mob: self.body.combat.victim(),
             perchable: self.perchable(),
             sprinting: self.pose.sprinting,
+            knockback_resistance: self.attribute(Attribute::KnockbackResistance),
         }
     }
 

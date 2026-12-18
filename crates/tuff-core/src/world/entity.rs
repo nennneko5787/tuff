@@ -718,8 +718,9 @@ pub trait RegionEntity: Any + Send + Debug {
     fn notice(&mut self, _notice: Notice) {}
 
     /// What an [`Effect::TakeItem`] it asked for actually took, with its
-    /// components.
-    fn took_item(&mut self, _stack: ItemStack) {}
+    /// components; `context` carries this tick's random source and queues
+    /// effects the take itself causes (a replaced item dropped).
+    fn took_item(&mut self, _stack: ItemStack, _context: &mut TookItemContext) {}
 
     /// Shears it without a player (a dispenser); false if it has nothing
     /// to shear right now.

@@ -91,6 +91,13 @@ bool tuff_tell_text(tuff_uuid_t player, const tuff_text_t *text);
 void tuff_log_str(tuff_plugin_types_log_level_t level, plugin_string_t text);
 bool tuff_reply_str(plugin_string_t text);
 bool tuff_broadcast_str(plugin_string_t text);
+/* Replaces the vanilla yellow join/leave announcement during join/leave. */
+bool tuff_set_announcement(const char *message);
+bool tuff_set_announcement_text(const tuff_text_t *text);
+bool tuff_set_announcement_str(plugin_string_t message);
+bool tuff_set_announcement_minimessage(const char *text);
+bool tuff_set_announcement_minimessage_str(plugin_string_t text);
+bool tuff_suppress_announcement(void);
 bool tuff_tell_str(tuff_uuid_t player, plugin_string_t text);
 
 /* ---- registration (only while registering) ---- */

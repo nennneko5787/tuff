@@ -258,6 +258,7 @@ fn a_perched_dragon_roars_then_breathes_at_a_nearby_player() {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     with_cx(&[player], &mut rng, |cx| {
         dragon.set_phase(PhaseKind::SittingScanning, cx);
@@ -480,6 +481,7 @@ fn the_wing_sweep_combines_its_push_with_the_hit_it_lands() {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     let (_, effects) = with_cx(&[player], &mut rng, |cx| dragon.sweep(cx));
     let hits: Vec<&Effect> = effects
@@ -543,6 +545,7 @@ fn a_sitting_dragons_wing_sweep_only_pushes_it_never_hurts() {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     let (_, effects) = with_cx(&[player], &mut rng, |cx| dragon.sweep(cx));
     assert!(
@@ -585,6 +588,7 @@ fn flight_digest(seed: u64, ticks: usize) -> u64 {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut mix = |v: u64| hash = (hash ^ v).wrapping_mul(0x0100_0000_01b3);
@@ -656,6 +660,7 @@ fn scanning_trace(target: [f64; 3], yaw: f32) -> u64 {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     };
     with_cx(&[player], &mut rng, |cx| {
         dragon.set_phase(PhaseKind::SittingScanning, cx)

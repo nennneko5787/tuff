@@ -70,6 +70,15 @@ extern void __wasm_import_tuff_plugin_host_refuse_login(uint8_t *, size_t, uint8
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("cancel-event")))
 extern void __wasm_import_tuff_plugin_host_cancel_event(uint8_t *);
 
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-announcement")))
+extern void __wasm_import_tuff_plugin_host_set_announcement(uint8_t *, size_t, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-announcement-minimessage")))
+extern void __wasm_import_tuff_plugin_host_set_announcement_minimessage(uint8_t *, size_t, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("suppress-announcement")))
+extern void __wasm_import_tuff_plugin_host_suppress_announcement(uint8_t *);
+
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("reply")))
 extern void __wasm_import_tuff_plugin_host_reply(uint8_t *, size_t, uint8_t *);
 
@@ -4192,6 +4201,180 @@ bool tuff_plugin_host_cancel_event(tuff_plugin_host_host_error_t *err) {
   uint8_t ret_area[(4*sizeof(void*))];
   uint8_t *ptr = (uint8_t *) &ret_area;
   __wasm_import_tuff_plugin_host_cancel_event(ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_announcement(plugin_string_t *message, tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_announcement((uint8_t *) (*message).ptr, (*message).len, ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_announcement_minimessage(plugin_string_t *text, tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_announcement_minimessage((uint8_t *) (*text).ptr, (*text).len, ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_suppress_announcement(tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_suppress_announcement(ptr);
   tuff_plugin_host_result_void_host_error_t result;
   switch ((int32_t) *((uint8_t*) (ptr + 0))) {
     case 0: {

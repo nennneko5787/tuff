@@ -10,6 +10,10 @@ pub struct DataRegistry {
     /// Per entry, the first 8 bytes (big-endian) of the SHA-1 of its file in
     /// the built-in pack.
     pub hashes: &'static [u64],
+    /// For a synchronized registry, the start and end of each entry's
+    /// network NBT in [`NETWORK_REGISTRY_DATA`], one more offset than
+    /// `entries`; empty for an unsynchronized registry.
+    pub network_offsets: &'static [u32],
 }
 
 /// The JSON kind of a required registry entry field. Strings and structures
@@ -56,7 +60,21 @@ impl DataRegistry {
     pub fn get(key: &str) -> Option<&'static DataRegistry> {
         ALL.iter().find(|registry| registry.key == key)
     }
+
+    /// The network NBT of built-in entry `id`, if this is a synchronized
+    /// registry that has it.
+    pub fn network_data(&self, id: &str) -> Option<&'static [u8]> {
+        let index = self.entries.binary_search(&id).ok()?;
+        let start = *self.network_offsets.get(index)? as usize;
+        let end = *self.network_offsets.get(index + 1)? as usize;
+        NETWORK_REGISTRY_DATA.get(start..end)
+    }
 }
+
+/// Concatenated network NBT of every built-in entry of every synchronized
+/// registry, indexed by [`DataRegistry::network_offsets`].
+pub const NETWORK_REGISTRY_DATA: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/network_registry_data.bin"));
 
 include!(concat!(env!("OUT_DIR"), "/data_registries.rs"));
 
@@ -141,6 +159,28 @@ mod tests {
             "minecraft:painting_variant",
         ] {
             assert!(!DataRegistry::get(key).unwrap().entries.is_empty(), "{key}");
+        }
+    }
+
+    #[test]
+    fn synchronized_entries_have_network_data() {
+        for registry in ALL.iter().filter(|registry| registry.synchronized) {
+            assert_eq!(
+                registry.network_offsets.len(),
+                registry.entries.len() + 1,
+                "{}",
+                registry.key
+            );
+            for id in registry.entries {
+                let data = registry.network_data(id).unwrap();
+                assert!(!data.is_empty(), "{} {id}", registry.key);
+            }
+        }
+        for registry in ALL.iter().filter(|registry| !registry.synchronized) {
+            assert!(registry.network_offsets.is_empty(), "{}", registry.key);
+            for id in registry.entries {
+                assert!(registry.network_data(id).is_none(), "{} {id}", registry.key);
+            }
         }
     }
 }

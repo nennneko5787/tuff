@@ -14,7 +14,7 @@ use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 
 use super::attack::MeleeAttack;
 use super::goal::GoalSelector;
-use super::goals::{LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goals::{AvoidPlayer, LookAtPlayer, RandomLookAround, RandomStroll};
 use super::monster::{self, FleeSun, LocalDifficulty, RestrictSun};
 use super::ranged::RangedBowAttack;
 use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer};
@@ -126,6 +126,10 @@ impl Skeleton {
         core.kind() == EntityType::Skeleton
     }
 
+    fn freeze_afflicted(core: &MobCore) -> bool {
+        core.body.in_powder_snow && !super::zombie::wearing_freeze_immune(core)
+    }
+
     fn tick_conversion(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if !Self::converts_in_powder_snow(core)
             || !core.is_alive()
@@ -134,7 +138,7 @@ impl Skeleton {
         {
             return;
         }
-        if core.body.in_powder_snow {
+        if Self::freeze_afflicted(core) {
             if let Some(left) = &mut self.conversion {
                 *left -= 1;
                 if *left < 0 {
@@ -198,8 +202,18 @@ impl Species for Skeleton {
                 NearestAttackableEntity::new(&[EntityType::Piglin, EntityType::PiglinBrute], true),
             );
         }
+        goals.add(
+            3,
+            NearestAttackableEntity::new(&[EntityType::IronGolem], true),
+        );
+        goals.add(
+            3,
+            NearestAttackableEntity::new(&[EntityType::Turtle], true)
+                .only(super::zombie::baby_on_land),
+        );
         goals.add(2, RestrictSun);
         goals.add(3, FleeSun::new(1.0));
+        goals.add(3, AvoidPlayer::entities(&[EntityType::Wolf], 6.0, 1.0, 1.2));
         goals.add(
             4,
             RangedBowAttack::new(
@@ -235,7 +249,7 @@ impl Species for Skeleton {
             out.insert("StrayConversionTime", self.conversion.unwrap_or(-1));
             out.insert(
                 "FreezingTime",
-                if core.body.in_powder_snow {
+                if Self::freeze_afflicted(core) {
                     self.freezing_time
                 } else {
                     -1
@@ -439,5 +453,32 @@ mod tests {
             data::MOB_FLAGS as usize + 1,
             "a Parched has nothing past the shared mob flags byte"
         );
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn freeze_immune_boots_stop_stray_conversion() {
+        crate::tests::with_context(|core, cx| {
+            core.base.kind = EntityType::Skeleton;
+            core.body.first_tick = false;
+            core.body.in_powder_snow = true;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "item a mob spawns, wears or throws (test)"
+            )]
+            core.equipment.set(
+                EquipmentSlot::Feet,
+                Some(ItemStack::mint(Item::LeatherBoots, 1, MintReason::Test)),
+            );
+            let mut skeleton = Skeleton::default();
+            for _ in 0..=FREEZE_AFFLICTION_TICKS {
+                skeleton.tick_conversion(core, cx);
+            }
+            assert_eq!(skeleton.conversion, None);
+            assert!(!core.discarded);
+            let mut saved = tuff_nbt::Compound::new();
+            skeleton.save(core, &mut saved);
+            assert_eq!(saved.get_int("FreezingTime"), Some(-1));
+        });
     }
 }

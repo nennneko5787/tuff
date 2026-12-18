@@ -52,6 +52,8 @@ const WORK_DISTANCE: f64 = 1.73;
 const POTENTIAL_JOB_SITE_TIMEOUT: u64 = 1200;
 const ASSIGN_DISTANCE: f64 = 2.0;
 const SLEEP_DISTANCE: f64 = 2.0;
+const SLEEP_STAY_DISTANCE: f64 = 1.14;
+const WAKE_HEIGHT: f64 = 0.4;
 const WOKEN_COOLDOWN: i64 = 100;
 const STROLL_COOLDOWN: u64 = 180;
 const STROLL_TO_SITE_COOLDOWN: u64 = 80;
@@ -60,6 +62,7 @@ const STROLL_TO_SITE_RANGE: f64 = 10.0;
 const GOSSIP_DISTANCE_SQ: f64 = 5.0;
 const GOSSIP_TOPICS: usize = 10;
 const BREED_RANGE: f64 = 8.0;
+const BREED_VISIBLE_RANGE: f64 = 16.0;
 const BIRTH_TICKS: u64 = 275;
 const BIRTH_JITTER: u64 = 50;
 const DOOR_CLOSE_DISTANCE: f64 = 3.0;
@@ -380,7 +383,9 @@ fn fits(villager: &Villager, place: Place, kind: PointOfInterestType) -> bool {
         Place::Home => kind == PointOfInterestType::Home,
         Place::MeetingPoint => kind == PointOfInterestType::Meeting,
         Place::JobSite => villager.data.profession.info().job_site == Some(kind),
-        Place::PotentialJobSite => VillagerProfession::None
+        Place::PotentialJobSite => villager
+            .data
+            .profession
             .info()
             .acquirable_job_sites
             .contains(&kind),
@@ -390,6 +395,8 @@ fn fits(villager: &Villager, place: Place, kind: PointOfInterestType) -> bool {
 impl Villager {
     /// One step of the villager's behaviour, before it moves.
     pub(super) fn think(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        let breedable = core.is_alive() && !core.is_baby() && self.can_breed(core);
+        core.breedable = breedable;
         if core.no_ai || !core.is_alive() {
             return;
         }
@@ -525,9 +532,9 @@ impl Villager {
             if activity == Activity::Panic || activity == Activity::Hide {
                 core.navigation.stop();
                 self.brain.breeding = None;
+                self.end_interaction();
+                self.stop_farming(core);
             }
-            self.end_interaction();
-            self.stop_farming(core);
             self.brain.activity = Some(activity);
         }
     }
@@ -536,12 +543,21 @@ impl Villager {
     /// sleeps in.
     fn validate_places(&mut self, core: &MobCore, cx: &TickContext) {
         let dimension = dimension_key(cx);
+        let activity = self.brain.activity;
         for place in [
             Place::Home,
             Place::JobSite,
             Place::PotentialJobSite,
             Place::MeetingPoint,
         ] {
+            let scheduled = match place {
+                Place::Home => activity == Some(Activity::Rest),
+                Place::MeetingPoint => activity == Some(Activity::Meet),
+                Place::JobSite | Place::PotentialJobSite => true,
+            };
+            if !scheduled {
+                continue;
+            }
             let Some(remembered) = self.brain.place(place).clone() else {
                 continue;
             };
@@ -557,7 +573,7 @@ impl Villager {
             let kind = PointOfInterestType::of_state(state);
             let gone = !kind.is_some_and(|kind| fits(self, place, kind));
             let taken_bed = place == Place::Home
-                && self.brain.sleeping != Some(remembered.pos)
+                && self.brain.sleeping.is_none()
                 && tuff_datapack::tags::is(
                     tag::block::key::VILLAGERS_CAN_SLEEP_ON_BED,
                     state.block(),
@@ -599,20 +615,24 @@ impl Villager {
         let now = cx.tick;
         let retries = &mut self.brain.acquire_retries[slot];
         retries.retain(|_, retry| retry.still_valid(now));
-        let candidates: Vec<(BlockPos, PointOfInterestType)> = cx
+        let mut eligible: Vec<(BlockPos, PointOfInterestType)> = Vec::new();
+        for (pos, kind) in cx
             .pois
             .closest_first(origin, SCAN_RANGE, Occupancy::HasSpace, accept)
-            .into_iter()
-            .filter(|(pos, _)| match retries.get_mut(pos) {
-                None => true,
+        {
+            match retries.get_mut(&pos) {
+                None => eligible.push((pos, kind)),
                 Some(retry) if now >= retry.next_attempt => {
                     retry.mark_attempt(now, cx.rng);
-                    true
+                    eligible.push((pos, kind));
                 }
-                Some(_) => false,
-            })
-            .filter(|(pos, _)| place != Place::Home || can_sleep_in((cx.block)(*pos)))
+                Some(_) => {}
+            }
+        }
+        let candidates: Vec<(BlockPos, PointOfInterestType)> = eligible
+            .into_iter()
             .take(5)
+            .filter(|(pos, _)| place != Place::Home || can_sleep_in((cx.block)(*pos)))
             .collect();
         if candidates.is_empty() {
             return;
@@ -843,37 +863,62 @@ impl Villager {
     }
 
     fn stroll(&mut self, core: &mut MobCore, cx: &mut TickContext, speed: f64) {
-        if !core.navigation.is_done() || cx.rng.gen_range(0..60) != 0 {
-            return;
+        if core.navigation.is_done() {
+            wander::village_stroll(core, cx, speed, 10, 7);
         }
-        wander::village_stroll(core, cx, speed, 10, 7);
     }
 
-    /// Walks to a remembered place when farther than `close` blocks
-    /// (Manhattan), or toward it when it is out of `far`.
+    /// Sets the walk target from a remembered point of interest: none when
+    /// already close enough, toward it when out of reach, and forgets an
+    /// unreachable or cross-dimension point so its ticket is released.
     fn go_to(
         &mut self,
         core: &mut MobCore,
         cx: &mut TickContext,
-        pos: BlockPos,
+        place: Place,
         close: i32,
         far: i32,
+        speed: f64,
+        cooldown: u64,
     ) -> bool {
-        let here = block_pos(core.base.position);
-        let distance = manhattan(pos, here);
-        if distance <= close {
-            return false;
-        }
-        if distance <= far {
-            core.walk_to_target(pos, close, SPEED, cx);
-            return true;
-        }
         if !core.navigation.is_done() {
             return true;
         }
-        if let Some(toward) = random_pos::pos_towards(core, 15, 7, center(pos), cx) {
-            core.move_to_position(toward, SPEED, cx);
+        let Some(remembered) = self.brain.place(place).clone() else {
+            return false;
+        };
+        let now = cx.tick;
+        let wrong_dimension = remembered.dimension != dimension_key(cx);
+        let unreachable_for_too_long = core
+            .navigation
+            .cant_reach_since
+            .is_some_and(|since| now > since + cooldown);
+        if wrong_dimension || unreachable_for_too_long {
+            *self.brain.place_mut(place) = None;
+            core.navigation.cant_reach_since = Some(now);
+            return true;
         }
+        let here = block_pos(core.base.position);
+        let distance = manhattan(remembered.pos, here);
+        if distance > far {
+            let target = center(remembered.pos);
+            let toward = (0..1000).find_map(|_| {
+                random_pos::pos_towards(core, 15, 7, target, cx)
+                    .filter(|candidate| manhattan(block_pos(*candidate), here) <= far)
+            });
+            let Some(toward) = toward else {
+                *self.brain.place_mut(place) = None;
+                core.navigation.cant_reach_since = Some(now);
+                return true;
+            };
+            core.walk_to_target(block_pos(toward), close, speed, cx);
+            return true;
+        }
+        if distance <= close {
+            core.walk_to_target(remembered.pos, close, speed, cx);
+            return false;
+        }
+        core.walk_to_target(remembered.pos, close, speed, cx);
         true
     }
 
@@ -881,39 +926,62 @@ impl Villager {
         &mut self,
         core: &mut MobCore,
         cx: &mut TickContext,
-        pos: BlockPos,
+        site: &GlobalPos,
         within: f64,
-    ) {
-        if distance_sq(center(pos), core.base.position) >= within * within
-            || cx.tick <= self.brain.next_stroll
+    ) -> bool {
+        if site.dimension != dimension_key(cx)
+            || distance_sq(center(site.pos), core.base.position) >= within * within
         {
-            return;
+            return false;
+        }
+        if cx.tick <= self.brain.next_stroll {
+            return true;
         }
         self.brain.next_stroll = cx.tick + STROLL_COOLDOWN;
         if let Some(target) = random_pos::land_pos(core, 8, 6, cx) {
             core.move_to_position(target, STROLL_SPEED, cx);
         }
+        true
     }
 
-    fn stroll_to_site(&mut self, core: &mut MobCore, cx: &mut TickContext, site: &GlobalPos) {
-        let near = distance_sq(center(site.pos), core.base.position)
-            < STROLL_TO_SITE_RANGE * STROLL_TO_SITE_RANGE;
-        if near && site.dimension == dimension_key(cx) && cx.tick > self.brain.next_stroll_to_site {
-            self.brain.next_stroll_to_site = cx.tick + STROLL_TO_SITE_COOLDOWN;
-            core.move_to_block(site.pos, 1, STROLL_SPEED, cx);
+    fn stroll_to_site(
+        &mut self,
+        core: &mut MobCore,
+        cx: &mut TickContext,
+        site: &GlobalPos,
+    ) -> bool {
+        if site.dimension != dimension_key(cx)
+            || distance_sq(center(site.pos), core.base.position)
+                >= STROLL_TO_SITE_RANGE * STROLL_TO_SITE_RANGE
+        {
+            return false;
         }
+        if cx.tick <= self.brain.next_stroll_to_site {
+            return true;
+        }
+        self.brain.next_stroll_to_site = cx.tick + STROLL_TO_SITE_COOLDOWN;
+        core.move_to_block(site.pos, 1, STROLL_SPEED, cx);
+        true
     }
 
-    fn stroll_to_field(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        if self.brain.farm.fields.is_empty() {
-            return;
+    fn stroll_to_field(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
+        let Some(site) = self.brain.memories.job_site.clone() else {
+            return false;
+        };
+        if self.brain.farm.fields.is_empty()
+            || site.dimension != dimension_key(cx)
+            || distance_sq(center(site.pos), core.base.position) >= 6.0 * 6.0
+        {
+            return false;
         }
-        if cx.tick > self.brain.next_stroll_to_field {
-            let fields = &self.brain.farm.fields;
-            let field = fields[cx.rng.gen_range(0..fields.len())];
-            self.brain.next_stroll_to_field = cx.tick + STROLL_TO_FIELD_COOLDOWN;
-            core.move_to_block(field, 1, SPEED, cx);
+        if cx.tick <= self.brain.next_stroll_to_field {
+            return true;
         }
+        let fields = &self.brain.farm.fields;
+        let field = fields[cx.rng.gen_range(0..fields.len())];
+        self.brain.next_stroll_to_field = cx.tick + STROLL_TO_FIELD_COOLDOWN;
+        core.move_to_block(field, 1, SPEED, cx);
+        true
     }
 
     fn work(&mut self, core: &mut MobCore, cx: &mut TickContext) {
@@ -926,27 +994,22 @@ impl Villager {
         if self.farm_step(core, cx) {
             return;
         }
-        if self.go_to(core, cx, site.pos, 9, 100) {
+        if self.go_to(core, cx, Place::JobSite, 9, 100, SPEED, 1200) {
+            self.brain.chore = None;
             return;
         }
         if !core.navigation.is_done() {
             return;
         }
-        let fields = !self.brain.farm.fields.is_empty();
-        let near_site = distance_sq(center(site.pos), core.base.position) < 36.0;
         let farmer = self.is_farmer();
-        let mut options: Vec<(u32, Chore)> =
-            vec![(2, Chore::StrollAround), (5, Chore::StrollToSite)];
-        if cx.tick >= self.brain.last_work_check + WORK_CHECK_INTERVAL {
-            options.push((7, Chore::WorkAtPoi));
-        }
-        if fields && near_site {
-            options.push((5, Chore::StrollToField));
-        }
-        if fields {
-            options.push((if farmer { 2 } else { 5 }, Chore::Harvest));
-        }
-        options.push((if farmer { 4 } else { 7 }, Chore::Bonemeal));
+        let mut options: Vec<(u32, Chore)> = vec![
+            (7, Chore::WorkAtPoi),
+            (2, Chore::StrollAround),
+            (5, Chore::StrollToSite),
+            (5, Chore::StrollToField),
+            (if farmer { 2 } else { 5 }, Chore::Harvest),
+            (if farmer { 4 } else { 7 }, Chore::Bonemeal),
+        ];
         while !options.is_empty() {
             let total: u32 = options.iter().map(|(w, _)| w).sum();
             let mut roll = cx.rng.gen_range(0..total);
@@ -962,31 +1025,34 @@ impl Villager {
                 })
                 .unwrap_or(0);
             let (_, chore) = options.remove(at);
-            self.brain.chore = Some(chore);
-            match chore {
+            let started = match chore {
                 Chore::WorkAtPoi => {
-                    if self.work_at_poi(core, cx, &site) {
-                        return;
+                    if cx.tick >= self.brain.last_work_check + WORK_CHECK_INTERVAL {
+                        self.work_at_poi(core, cx, &site)
+                    } else {
+                        false
                     }
-                    continue;
                 }
-                Chore::StrollAround => self.stroll_around(core, cx, site.pos, 4.0),
+                Chore::StrollAround => self.stroll_around(core, cx, &site, 4.0),
                 Chore::StrollToSite => self.stroll_to_site(core, cx, &site),
                 Chore::StrollToField => self.stroll_to_field(core, cx),
-                Chore::Harvest => {
-                    self.start_harvest(core, cx);
-                }
-                Chore::Bonemeal => {
-                    self.start_bonemeal(core, cx);
-                }
+                Chore::Harvest => self.start_harvest(core, cx),
+                Chore::Bonemeal => self.start_bonemeal(core, cx),
+            };
+            if started {
+                self.brain.chore = Some(chore);
+                return;
             }
-            return;
         }
+        self.brain.chore = None;
     }
 
     fn work_at_poi(&mut self, core: &mut MobCore, cx: &mut TickContext, site: &GlobalPos) -> bool {
+        if !cx.rng.r#gen::<bool>() {
+            return false;
+        }
         self.brain.last_work_check = cx.tick;
-        if !cx.rng.r#gen::<bool>()
+        if site.dimension != dimension_key(cx)
             || distance_sq(center(site.pos), core.base.position) >= WORK_DISTANCE.powi(2)
         {
             return false;
@@ -1013,16 +1079,18 @@ impl Villager {
         let Some(bell) = self.brain.memories.meeting_point.clone() else {
             return;
         };
-        if self.go_to(core, cx, bell.pos, 6, 100) {
+        if self.brain.social.interaction.is_some() {
+            self.socialize_at_bell(core, cx);
             return;
         }
-        if self.brain.social.interaction.is_some()
-            || socializes_before_strolling(cx.rng.gen_range(0..2))
-        {
+        if self.go_to(core, cx, Place::MeetingPoint, 6, 100, SPEED, 200) {
+            return;
+        }
+        if socializes_before_strolling(cx.rng.gen_range(0..2)) {
             self.socialize_at_bell(core, cx);
         }
         if self.brain.social.interaction.is_none() {
-            self.stroll_around(core, cx, bell.pos, 40.0);
+            self.stroll_around(core, cx, &bell, 40.0);
         }
     }
 
@@ -1052,7 +1120,7 @@ impl Villager {
             }
             return;
         }
-        if self.go_to(core, cx, home.pos, 1, 150) {
+        if self.go_to(core, cx, Place::Home, 1, 150, SPEED, 1200) {
             return;
         }
         let woken = self
@@ -1062,7 +1130,9 @@ impl Villager {
             .map(|t| cx.tick as i64 - t)
             .is_some_and(|since| since > 0 && since < WOKEN_COOLDOWN);
         if woken
-            || (cx.tick as i64) < self.brain.next_sleep
+            || (cx.tick as i64) <= self.brain.next_sleep
+            || home.dimension != dimension_key(cx)
+            || core.base.vehicle.is_some()
             || distance_sq(center(home.pos), core.base.position) >= SLEEP_DISTANCE.powi(2)
             || !can_sleep_in((cx.block)(home.pos))
         {
@@ -1071,15 +1141,23 @@ impl Villager {
         self.start_sleeping(core, home.pos, cx);
     }
 
-    /// A bed that is gone wakes the sleeper.
+    /// A bed that is gone or a sleeper that left it wakes the sleeper.
     fn check_bed(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         let Some(bed) = self.brain.sleeping else {
             return;
         };
+        let home = self.brain.memories.home.clone();
+        let resting = self.brain.activity == Some(Activity::Rest)
+            && home
+                .as_ref()
+                .is_some_and(|home| home.pos == bed && home.dimension == dimension_key(cx));
         let missing = (cx.block)(bed).is_some_and(|s| {
             !tuff_datapack::tags::is(tag::block::key::VILLAGERS_CAN_SLEEP_ON_BED, s.block())
         });
-        if missing {
+        let off_bed = core.base.position[1] <= f64::from(bed.y) + WAKE_HEIGHT
+            || distance_sq(center(bed), core.base.position)
+                >= SLEEP_STAY_DISTANCE * SLEEP_STAY_DISTANCE;
+        if !resting || missing || off_bed {
             self.wake_up(core, cx);
         }
     }
@@ -1088,6 +1166,8 @@ impl Villager {
         core.navigation.stop();
         self.close_doors(core, None, None, cx);
         self.brain.sleeping = Some(bed);
+        self.brain.breeding = None;
+        core.breedable = false;
         self.brain.memories.last_slept = Some(cx.tick as i64);
         core.base.position = [
             bed.x as f64 + 0.5,
@@ -1131,15 +1211,16 @@ impl Villager {
         if cx.tick.is_multiple_of(PANIC_GOLEM_INTERVAL) {
             self.call_golem_if_needed(core, cx, PANIC_GOLEM_VILLAGERS);
         }
-        let threat = self
-            .brain
-            .hostile
-            .or(self.brain.hurt_by.and_then(|(id, _)| id))
-            .and_then(|id| crate::target::view(cx, id))
-            .map(|t| t.position);
-        if let Some(threat) = threat
-            && distance_sq(threat, core.base.position) < FLEE_DISTANCE * FLEE_DISTANCE
-        {
+        let threat = [
+            self.brain.hostile,
+            self.brain.hurt_by.and_then(|(id, _)| id),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| crate::target::view(cx, id))
+        .map(|t| t.position)
+        .find(|threat| distance_sq(*threat, core.base.position) < FLEE_DISTANCE * FLEE_DISTANCE);
+        if let Some(threat) = threat {
             let heading_away = core.navigation.path.as_ref().is_some_and(|p| {
                 let end = p.target.center();
                 let current = [
@@ -1180,8 +1261,59 @@ impl Villager {
         self.idle_run_one(core, cx);
     }
 
-    /// Courting: finds a willing villager nearby, walks up to it, and after
-    /// a while a baby comes if a bed is free.
+    /// Starts courting a willing villager nearby, if idle and not already
+    /// courting one.
+    fn start_breeding(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
+        if core.is_baby()
+            || !self.can_breed(core)
+            || self.brain.breeding.is_some()
+            || !core.navigation.is_done()
+        {
+            return false;
+        }
+        let here = core.base.position;
+        let partner = cx
+            .entities
+            .iter()
+            .filter(|e| e.kind == EntityType::Villager && e.id != core.base.id)
+            .filter(|e| {
+                e.living
+                    .as_ref()
+                    .is_some_and(|l| l.alive && l.in_love && l.age == 0)
+            })
+            .filter(|e| distance_sq(e.position, here) <= BREED_RANGE.powi(2))
+            .filter(|e| {
+                let eye = e.living.as_ref().map_or(0.0, |l| f64::from(l.eye_height));
+                core.can_see_point([e.position[0], e.position[1] + eye, e.position[2]], cx)
+            })
+            .min_by(|a, b| distance_sq(a.position, here).total_cmp(&distance_sq(b.position, here)))
+            .copied();
+        let Some(partner) = partner else {
+            return false;
+        };
+        core.breedable = true;
+        let birth = cx.tick + BIRTH_TICKS + cx.rng.gen_range(0..BIRTH_JITTER);
+        self.brain.breeding = Some((partner.id, birth));
+        let eye = partner
+            .living
+            .as_ref()
+            .map_or(1.5, |l| f64::from(l.eye_height));
+        core.look_at_point([
+            partner.position[0],
+            partner.position[1] + eye,
+            partner.position[2],
+        ]);
+        core.move_to_entity_reach(partner.position, 2, SPEED, cx);
+        core.entity_event(crate::event::IN_LOVE, cx);
+        cx.effects.push(Effect::Notify {
+            target: partner.id,
+            notice: Notice::Courted { by: core.base.id },
+        });
+        true
+    }
+
+    /// Courting: keeps walking up to the partner, and after a while a baby
+    /// comes if a bed is free.
     fn breed_step(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
         if core.is_baby() || !self.can_breed(core) {
             self.brain.breeding = None;
@@ -1189,46 +1321,43 @@ impl Villager {
             return false;
         }
         core.breedable = true;
-        let partner = match self.brain.breeding {
-            Some((partner, _)) => cx.entities.iter().find(|e| e.id == partner),
-            None => {
-                let found = cx
-                    .entities
-                    .iter()
-                    .filter(|e| e.kind == EntityType::Villager && e.id > core.base.id)
-                    .filter(|e| {
-                        e.living
-                            .as_ref()
-                            .is_some_and(|l| l.alive && l.in_love && l.age == 0)
-                    })
-                    .find(|e| distance_sq(e.position, core.base.position) <= BREED_RANGE.powi(2));
-                if let Some(found) = found {
-                    let birth = cx.tick + BIRTH_TICKS + cx.rng.gen_range(0..BIRTH_JITTER);
-                    self.brain.breeding = Some((found.id, birth));
-                    core.entity_event(crate::event::IN_LOVE, cx);
-                    cx.effects.push(Effect::Notify {
-                        target: found.id,
-                        notice: Notice::Courted { by: core.base.id },
-                    });
-                }
-                found
-            }
+        let Some((partner_id, birth)) = self.brain.breeding else {
+            return false;
         };
-        let Some(partner) =
-            partner.filter(|p| p.living.as_ref().is_some_and(|l| l.alive && l.in_love))
-        else {
+        let here = core.base.position;
+        let partner = cx
+            .entities
+            .iter()
+            .find(|e| e.id == partner_id)
+            .filter(|e| e.kind == EntityType::Villager)
+            .filter(|e| {
+                e.living
+                    .as_ref()
+                    .is_some_and(|l| l.alive && l.in_love && l.age == 0)
+            })
+            .filter(|e| distance_sq(e.position, here) <= BREED_VISIBLE_RANGE.powi(2))
+            .filter(|e| {
+                let eye = e.living.as_ref().map_or(0.0, |l| f64::from(l.eye_height));
+                core.can_see_point([e.position[0], e.position[1] + eye, e.position[2]], cx)
+            })
+            .copied();
+        let Some(partner) = partner else {
             self.brain.breeding = None;
             return false;
         };
         let (id, position) = (partner.id, partner.position);
-        let birth = self.brain.breeding.map_or(u64::MAX, |(_, b)| b);
-        core.look_at_point([position[0], position[1] + 1.5, position[2]]);
+        let eye = partner
+            .living
+            .as_ref()
+            .map_or(1.5, |l| f64::from(l.eye_height));
+        core.look_at_point([position[0], position[1] + eye, position[2]]);
         if distance_sq(position, core.base.position) > GOSSIP_DISTANCE_SQ {
             if core.navigation.is_done() {
                 core.move_to_entity_reach(position, 2, SPEED, cx);
             }
             return true;
         }
+        core.move_to_entity_reach(position, 2, SPEED, cx);
         if cx.tick >= birth {
             self.brain.breeding = None;
             cx.effects.push(Effect::Breed { partner: id });
@@ -1370,7 +1499,12 @@ mod tests {
     fn strolling_to_a_secondary_site_waits_100_ticks() {
         crate::tests::with_context(|core, cx| {
             let mut villager = Villager::create(&mut StdRng::seed_from_u64(1));
+            core.base.position = [0.5, 64.0, 0.5];
             villager.brain.farm.fields = vec![BlockPos::new(3, 64, 3)];
+            villager.brain.memories.job_site = Some(GlobalPos {
+                dimension: dimension_key(cx),
+                pos: BlockPos::new(1, 64, 1),
+            });
             cx.tick = 1000;
             villager.stroll_to_field(core, cx);
             assert_eq!(villager.brain.next_stroll_to_field, 1100);
@@ -1380,6 +1514,36 @@ mod tests {
             cx.tick = 1101;
             villager.stroll_to_field(core, cx);
             assert_eq!(villager.brain.next_stroll_to_field, 1201);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_place_in_another_dimension_is_forgotten_and_waits_out_its_cooldown() {
+        crate::tests::with_context(|core, cx| {
+            let mut villager = Villager::create(&mut StdRng::seed_from_u64(1));
+            core.base.position = [0.5, 64.0, 0.5];
+            let here = GlobalPos {
+                dimension: dimension_key(cx),
+                pos: BlockPos::new(0, 64, 0),
+            };
+            villager.brain.memories.job_site = Some(GlobalPos {
+                dimension: "minecraft:the_nether".to_owned(),
+                pos: here.pos,
+            });
+            cx.tick = 1000;
+            assert!(villager.go_to(core, cx, Place::JobSite, 9, 100, SPEED, 1200));
+            assert!(villager.brain.memories.job_site.is_none());
+            assert_eq!(core.navigation.cant_reach_since, Some(1000));
+
+            villager.brain.memories.job_site = Some(here);
+            cx.tick = 2200;
+            assert!(!villager.go_to(core, cx, Place::JobSite, 9, 100, SPEED, 1200));
+            assert!(villager.brain.memories.job_site.is_some());
+            core.navigation.cant_reach_since = Some(2200);
+            cx.tick = 3401;
+            assert!(villager.go_to(core, cx, Place::JobSite, 9, 100, SPEED, 1200));
+            assert!(villager.brain.memories.job_site.is_none());
         });
     }
 

@@ -3,16 +3,19 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tuff_vanilla_data::Item;
 use tuff_vanilla_data::item::{EquipmentSlot, ModifierOperation};
 use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 
 use super::Mob;
 use super::attack::MeleeAttack;
-use super::door::BreakDoor;
+use super::door::BreakDoor as DoorBreak;
 use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{LookAtPlayer, RandomLookAround, RandomStroll};
 use super::monster::{self, LocalDifficulty};
+use super::navigation::NavKind;
 use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer, TargetView};
 use super::{Damage, MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
@@ -35,7 +38,9 @@ const SPECIAL_TYPE: u8 = data::SPECIES - 1;
 const DROWNED_CONVERSION: u8 = data::SPECIES;
 const FROSTBITE_CONVERSION: u8 = data::SPECIES + 1;
 
-/// Zombies that answer a zombie's call for help.
+/// Zombies that answer a zombie's call for help: vanilla alerts entities
+/// whose runtime class is a `Zombie`, which includes every zombie variant
+/// except the explicitly ignored zombified piglin.
 pub const ZOMBIE_ALERTS: &[EntityType] = &[
     EntityType::Zombie,
     EntityType::Husk,
@@ -43,6 +48,11 @@ pub const ZOMBIE_ALERTS: &[EntityType] = &[
     EntityType::ZombieVillager,
     EntityType::Frostbite,
 ];
+
+const HUSK_ALERTS: &[EntityType] = &[EntityType::Husk];
+const DROWNED_ALERTS: &[EntityType] = &[EntityType::Drowned];
+const ZOMBIE_VILLAGER_ALERTS: &[EntityType] = &[EntityType::ZombieVillager];
+const FROSTBITE_ALERTS: &[EntityType] = &[EntityType::Frostbite];
 
 /// The villagers zombies hunt.
 pub const VILLAGER_PREY: &[EntityType] = &[EntityType::Villager, EntityType::WanderingTrader];
@@ -73,6 +83,7 @@ const ZOMBIE_TO_DROWNED: i32 = 1040;
 const HUSK_TO_ZOMBIE: i32 = 1041;
 const ZOMBIE_TO_FROSTBITE: i32 = 1056;
 const FROSTBITE_TO_ZOMBIE: i32 = 1057;
+const DROWNED_TO_ZOMBIE: i32 = 1058;
 const RANDOM_SPAWN_BONUS_ID: &str = "minecraft:random_spawn_bonus";
 const ZOMBIE_SPAWN_BONUS_ID: &str = "minecraft:zombie_random_spawn_bonus";
 const LEADER_BONUS_ID: &str = "minecraft:leader_zombie_bonus";
@@ -81,14 +92,89 @@ const CALLEE_CHARGE_ID: &str = "minecraft:reinforcement_callee_charge";
 const REINFORCEMENT_CHARGE: f64 = -0.05;
 const REINFORCEMENT_TRIES: i32 = 50;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Zombie {
     can_break_doors: bool,
+    /// Whether the shared break-door goal was ever added to the selector.
+    break_door_added: bool,
+    /// Whether that goal is currently allowed to run. Vanilla removes and
+    /// re-adds the goal; keeping a flag lets us disable it without a goal
+    /// selector removal API.
+    break_door_enabled: Arc<AtomicBool>,
     in_water_time: i32,
     conversion: Option<i32>,
     freezing_time: i32,
     frostbite_conversion: bool,
     frostbite_time: i32,
+}
+
+impl Default for Zombie {
+    fn default() -> Self {
+        Self {
+            can_break_doors: false,
+            break_door_added: false,
+            break_door_enabled: Arc::new(AtomicBool::new(false)),
+            in_water_time: 0,
+            conversion: None,
+            freezing_time: 0,
+            frostbite_conversion: false,
+            frostbite_time: 0,
+        }
+    }
+}
+
+/// The break-door goal, gated by the same flag vanilla uses to add and
+/// remove its single `BreakDoorGoal` instance. Its debug name is still
+/// `BreakDoorGoal`.
+#[derive(Debug)]
+struct BreakDoor {
+    inner: DoorBreak,
+    enabled: Arc<AtomicBool>,
+}
+
+impl BreakDoor {
+    fn new(enabled: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: DoorBreak::new(),
+            enabled,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+}
+
+impl Goal for BreakDoor {
+    fn flags(&self) -> Flags {
+        self.inner.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.enabled() && self.inner.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.enabled() && self.inner.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.inner.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.inner.stop(mob, cx);
+    }
+
+    fn every_tick(&self) -> bool {
+        self.inner.every_tick()
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.enabled() {
+            self.inner.tick(mob, cx);
+        }
+    }
 }
 
 impl MobCore {
@@ -171,7 +257,7 @@ fn ignite_hook(
     cx: &mut TickContext,
 ) {
     let difficulty = LocalDifficulty::at(cx, mob.base.position).effective;
-    if mob.equipment.main_hand().is_none()
+    if mob.equipment.main_hand().is_none_or(ItemStack::is_empty)
         && mob.base.on_fire()
         && cx.rng.r#gen::<f32>() < difficulty * 0.3
     {
@@ -188,7 +274,7 @@ fn husk_hook(
     cx: &mut TickContext,
 ) {
     ignite_hook(mob, target, hit, cx);
-    if mob.equipment.main_hand().is_none() {
+    if mob.equipment.main_hand().is_none_or(ItemStack::is_empty) {
         let difficulty = LocalDifficulty::at(cx, mob.base.position).effective as i64;
         hit.effects
             .push(tuff_core::world::effects::ActiveEffect::timed(
@@ -227,13 +313,41 @@ impl MobCore {
     }
 }
 
+/// Whether any worn armor piece is freeze-immune, shared by zombies and
+/// skeletons.
+pub(crate) fn wearing_freeze_immune(core: &MobCore) -> bool {
+    let armor = [
+        EquipmentSlot::Head,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Feet,
+    ]
+    .map(|slot| core.equipment.get(slot).map(|stack| stack.item()));
+    tuff_core::world::freezing::wearing_freeze_immune(armor.iter().map(Option::as_ref))
+}
+
 impl Zombie {
+    /// Vanilla `Zombie.setCanBreakDoors`: only ground-capable navigation
+    /// gets the door breaking goal and open-door navigation; a non-ground
+    /// navigator only clears the flag. Turning it off stops the goal.
     pub fn set_can_break_doors(&mut self, core: &mut MobCore, can: bool) {
-        if can && !self.can_break_doors {
-            core.goals.add(1, BreakDoor::new());
-            core.navigation.can_open_doors = true;
+        let navigates_ground =
+            matches!(core.navigation.kind, NavKind::Ground | NavKind::Amphibious);
+        if navigates_ground {
+            if self.can_break_doors != can {
+                self.can_break_doors = can;
+                core.navigation.can_open_doors = can;
+                self.break_door_enabled.store(can, Ordering::Relaxed);
+                if can && !self.break_door_added {
+                    core.goals
+                        .add(1, BreakDoor::new(self.break_door_enabled.clone()));
+                    self.break_door_added = true;
+                }
+            }
+        } else if self.can_break_doors {
+            self.can_break_doors = false;
+            self.break_door_enabled.store(false, Ordering::Relaxed);
         }
-        self.can_break_doors = can;
     }
 
     fn converts_in_water(core: &MobCore) -> bool {
@@ -250,19 +364,8 @@ impl Zombie {
         )
     }
 
-    fn wearing_freeze_immune(core: &MobCore) -> bool {
-        let armor = [
-            EquipmentSlot::Head,
-            EquipmentSlot::Chest,
-            EquipmentSlot::Legs,
-            EquipmentSlot::Feet,
-        ]
-        .map(|slot| core.equipment.get(slot).map(|stack| stack.item()));
-        tuff_core::world::freezing::wearing_freeze_immune(armor.iter().map(Option::as_ref))
-    }
-
     fn freeze_afflicted(core: &MobCore) -> bool {
-        core.body.in_powder_snow && !Self::wearing_freeze_immune(core)
+        core.body.in_powder_snow && !wearing_freeze_immune(core)
     }
 
     /// Random bonuses every zombie spawn gets, and sometimes a leader's.
@@ -325,7 +428,7 @@ impl Zombie {
     fn convert_in_freezing(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         let (kind, event) = match core.kind() {
             EntityType::Husk => (EntityType::Zombie, HUSK_TO_ZOMBIE),
-            EntityType::Drowned => (EntityType::Zombie, ZOMBIE_TO_FROSTBITE),
+            EntityType::Drowned => (EntityType::Zombie, DROWNED_TO_ZOMBIE),
             _ => (EntityType::Frostbite, ZOMBIE_TO_FROSTBITE),
         };
         self.finish_conversion(core, kind, event, cx);
@@ -338,15 +441,22 @@ impl Zombie {
         event: i32,
         cx: &mut TickContext,
     ) {
+        let can_break_doors = self.can_break_doors;
+        let can_pick_up_loot = core.can_pick_up_loot;
+        let baby = core.is_baby();
         let mut converted: Mob<Zombie> = super::convert(core, kind, true, cx);
-        converted.core.can_pick_up_loot = core.can_pick_up_loot;
-        if core.is_baby() {
+        converted.core.can_pick_up_loot = can_pick_up_loot;
+        if baby {
             converted.core.set_zombie_baby(true);
         }
+        // Vanilla conversion copies door breaking before the post-conversion
+        // handleAttributes reroll.
+        converted
+            .species
+            .set_can_break_doors(&mut converted.core, can_break_doors);
         let special = LocalDifficulty::at(cx, core.base.position).special_multiplier();
         let Mob { core: new, species } = &mut converted;
         species.handle_attributes(new, special, false, cx.rng);
-        new.health = new.max_health();
         if !core.base.silent {
             monster::level_event(super::physics::block_pos(core.base.position), event, 0, cx);
         }
@@ -422,11 +532,27 @@ impl Zombie {
         damage: &Damage,
         cx: &mut TickContext,
     ) -> Option<([f64; 3], i32)> {
-        let target = core.target.or(damage.attacker.map(|(id, _)| id))?;
+        let target = match core.target {
+            Some(target) => target,
+            None => damage.attacker.and_then(|(id, kind)| {
+                let living = kind == EntityType::Player
+                    || match cx.entities.iter().find(|e| e.id == id) {
+                        Some(entity) => entity.living.is_some(),
+                        None => kind.category() != tuff_vanilla_data::entity::MobCategory::Misc,
+                    };
+                living.then_some(id)
+            })?,
+        };
         if *cx.shared.difficulty.borrow() != Difficulty::Hard
-            || cx.rng.r#gen::<f32>() >= core.attribute(Attribute::SpawnReinforcements) as f32
+            || f64::from(cx.rng.r#gen::<f32>()) >= core.attribute(Attribute::SpawnReinforcements)
         {
             return None;
+        }
+        {
+            let rules = cx.shared.game_rules.borrow();
+            if !rules.bool("spawn_mobs") || !rules.bool("spawn_monsters") {
+                return None;
+            }
         }
         let [x, y, z] = core.base.position.map(|v| v.floor() as i32);
         let kind = core.kind();
@@ -447,6 +573,7 @@ impl Zombie {
                 f64::from(pos.y),
                 f64::from(pos.z) + 0.5,
             ];
+            let bounds = super::spawning::spawn_box(kind, position);
             let near = cx.players.iter().any(|p| {
                 let d = [
                     p.position[0] - position[0],
@@ -456,10 +583,8 @@ impl Zombie {
                 d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 49.0
             });
             if near
-                || !super::spawning::unobstructed(
-                    super::spawning::spawn_box(kind, position),
-                    cx.block,
-                )
+                || !super::spawning::unobstructed_for(kind, bounds, cx.block)
+                || !super::physics::no_collision(bounds, cx.block)
             {
                 continue;
             }
@@ -527,7 +652,8 @@ fn reinforcement_rule_holds(
     )
 }
 
-const FROSTBITE_RANGE_SQ: f64 = 16.0 * 16.0;
+const FROSTBITE_MAX_RANGE: f64 = 16.0;
+const FROSTBITE_RANGE_SQ: f64 = FROSTBITE_MAX_RANGE * FROSTBITE_MAX_RANGE;
 const FROSTBITE_MELEE_RANGE_SQ: f64 = 9.0;
 const FROSTBITE_RANGED_RANGE_SQ: f64 = 25.0;
 const ICE_BALL_SHOT_POWER: f32 = 1.6;
@@ -580,13 +706,16 @@ impl IceBallAttack {
             || (distance >= FROSTBITE_MELEE_RANGE_SQ && mob.navigation.cant_reach_since.is_some())
     }
 
-    fn interval(cx: &mut TickContext) -> i32 {
+    /// Frostbite's `getRangedAttackIntervalMin/Max` by difficulty, scaled
+    /// in `RangedAttackGoal` by distance over the 16-block attack radius.
+    fn interval(mob: &MobCore, target: &TargetView, cx: &TickContext) -> i32 {
         let (min, max) = match *cx.shared.difficulty.borrow() {
             Difficulty::Peaceful | Difficulty::Normal => (20, 40),
             Difficulty::Easy => (60, 60),
             Difficulty::Hard => (15, 30),
         };
-        cx.rng.gen_range(min..=max)
+        let ratio = mob.distance_sq(target.position).max(0.0).sqrt() / FROSTBITE_MAX_RANGE;
+        (ratio * f64::from(max - min) + f64::from(min)).floor() as i32
     }
 
     fn throw(mob: &MobCore, target: &TargetView, cx: &mut TickContext) {
@@ -677,20 +806,18 @@ impl Goal for IceBallAttack {
         };
         let sees = mob.has_line_of_sight(&target, cx);
         self.see_time = if sees { self.see_time + 1 } else { 0 };
-        if mob.distance_sq(target.position) > FROSTBITE_RANGE_SQ || self.see_time < 5 {
-            mob.move_to_entity(target.position, 1.0, cx);
-        } else {
-            mob.navigation.stop();
-        }
+        // Frostbite constructs RangedZombieRangedAttackGoal with
+        // stopWhenInRange false, so it keeps moving even with a clear shot.
+        mob.move_to_entity(target.position, 1.0, cx);
         mob.look.set_look_at(target.eye, 30.0, 30.0);
         self.until_attack -= 1;
         if self.until_attack == 0 {
             if sees {
                 Self::throw(mob, &target, cx);
-                self.until_attack = Self::interval(cx);
+                self.until_attack = Self::interval(mob, &target, cx);
             }
         } else if self.until_attack < 0 {
-            self.until_attack = Self::interval(cx);
+            self.until_attack = Self::interval(mob, &target, cx);
         }
     }
 }
@@ -709,6 +836,14 @@ impl Species for Zombie {
         } else {
             ignite_hook
         });
+        let alerts = match core.kind() {
+            EntityType::Zombie => ZOMBIE_ALERTS,
+            EntityType::Husk => HUSK_ALERTS,
+            EntityType::Drowned => DROWNED_ALERTS,
+            EntityType::ZombieVillager => ZOMBIE_VILLAGER_ALERTS,
+            EntityType::Frostbite => FROSTBITE_ALERTS,
+            _ => &[],
+        };
         let mut goals = GoalSelector::default();
         let drowned = core.kind() == EntityType::Drowned;
         let frostbite = core.kind() == EntityType::Frostbite;
@@ -724,7 +859,7 @@ impl Species for Zombie {
         if drowned {
             goals.add(
                 1,
-                HurtByTarget::new(&[EntityType::Drowned]).alerting(ZOMBIE_ALERTS),
+                HurtByTarget::new(&[EntityType::Drowned]).alerting(alerts),
             );
             goals.add(
                 2,
@@ -741,7 +876,7 @@ impl Species for Zombie {
             );
             super::drowned::configure(core, &mut goals);
         } else {
-            goals.add(1, HurtByTarget::new(&[]).alerting(ZOMBIE_ALERTS));
+            goals.add(1, HurtByTarget::new(&[]).alerting(alerts));
             goals.add(2, NearestAttackablePlayer::new(true));
             if frostbite {
                 goals.add(1, IceBallAttack::new());
@@ -769,16 +904,20 @@ impl Species for Zombie {
         }
         let can = take_bool(nbt, "CanBreakDoors").unwrap_or(false);
         self.set_can_break_doors(core, can);
-        self.in_water_time = take_number(nbt, "InWaterTime").map_or(0, |v| v as i32);
-        let converting = take_number(nbt, "DrownedConversionTime").map_or(-1, |v| v as i32);
-        if converting != -1 {
-            self.conversion = Some(converting);
+        if Self::converts_in_water(core) {
+            self.in_water_time = take_number(nbt, "InWaterTime").map_or(0, |v| v as i32);
+            let converting = take_number(nbt, "DrownedConversionTime").map_or(-1, |v| v as i32);
+            if converting != -1 {
+                self.conversion = Some(converting);
+            }
         }
-        self.freezing_time = take_number(nbt, "FreezingTime").map_or(0, |v| v as i32);
-        let frostbite = take_number(nbt, "FrostbiteConversionTime").map_or(-1, |v| v as i32);
-        if frostbite != -1 {
-            self.frostbite_conversion = true;
-            self.frostbite_time = frostbite;
+        if Self::converts_when_freezing(core) {
+            self.freezing_time = take_number(nbt, "FreezingTime").map_or(0, |v| v as i32);
+            let frostbite = take_number(nbt, "FrostbiteConversionTime").map_or(-1, |v| v as i32);
+            if frostbite != -1 {
+                self.frostbite_conversion = true;
+                self.frostbite_time = frostbite;
+            }
         }
     }
 
@@ -807,31 +946,35 @@ impl Species for Zombie {
     fn save(&self, core: &MobCore, out: &mut Compound) {
         out.insert("IsBaby", core.is_baby());
         out.insert("CanBreakDoors", self.can_break_doors);
-        out.insert(
-            "InWaterTime",
-            if core.body.eyes_in_water {
-                self.in_water_time
-            } else {
-                -1
-            },
-        );
-        out.insert("DrownedConversionTime", self.conversion.unwrap_or(-1));
-        out.insert(
-            "FreezingTime",
-            if Self::freeze_afflicted(core) {
-                self.freezing_time
-            } else {
-                -1
-            },
-        );
-        out.insert(
-            "FrostbiteConversionTime",
-            if self.frostbite_conversion {
-                self.frostbite_time
-            } else {
-                -1
-            },
-        );
+        if Self::converts_in_water(core) {
+            out.insert(
+                "InWaterTime",
+                if core.body.eyes_in_water {
+                    self.in_water_time
+                } else {
+                    -1
+                },
+            );
+            out.insert("DrownedConversionTime", self.conversion.unwrap_or(-1));
+        }
+        if Self::converts_when_freezing(core) {
+            out.insert(
+                "FreezingTime",
+                if Self::freeze_afflicted(core) {
+                    self.freezing_time
+                } else {
+                    -1
+                },
+            );
+            out.insert(
+                "FrostbiteConversionTime",
+                if self.frostbite_conversion {
+                    self.frostbite_time
+                } else {
+                    -1
+                },
+            );
+        }
     }
 
     fn metadata(&self, core: &MobCore) -> Vec<(u8, MetadataValue)> {
@@ -902,11 +1045,13 @@ impl Species for Zombie {
 
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         self.setup_spawn(core, cx, true);
-        if core.kind() == EntityType::Husk && super::spawning::spawning_naturally(cx) {
+        let natural = super::spawning::spawning_naturally(cx);
+        let structure = super::spawning::spawning_from_structure(cx);
+        if core.kind() == EntityType::Husk && natural {
             ride_camel_husk(core, cx);
         }
-        if core.kind() == EntityType::Drowned && super::spawning::spawning_naturally(cx) {
-            ride_zombie_nautilus(core, cx);
+        if core.kind() == EntityType::Drowned && (natural || structure) {
+            ride_zombie_nautilus(core, cx, structure);
         }
     }
 }
@@ -917,7 +1062,7 @@ const NAUTILUS_JOCKEY_CHANCE: f32 = 0.5;
 /// A drowned spawning naturally with a trident sometimes rides a fresh
 /// zombie nautilus, except a baby or one in a biome that spawns drowned
 /// often.
-fn ride_zombie_nautilus(core: &mut MobCore, cx: &mut TickContext) {
+fn ride_zombie_nautilus(core: &mut MobCore, cx: &mut TickContext, persistent: bool) {
     let holds_trident = core
         .equipment
         .get(EquipmentSlot::Mainhand)
@@ -944,6 +1089,11 @@ fn ride_zombie_nautilus(core: &mut MobCore, cx: &mut TickContext) {
     ) else {
         return;
     };
+    if persistent
+        && let Some(nautilus) = nautilus.downcast_mut::<Mob<super::nautilus::ZombieNautilus>>()
+    {
+        nautilus.core.persistence_required = true;
+    }
     nautilus.finalize_spawn(cx, 0);
     let vehicle = nautilus.base().id;
     cx.effects.push(Effect::Spawn(nautilus));
@@ -1008,6 +1158,18 @@ fn ride_camel_husk(core: &mut MobCore, cx: &mut TickContext) {
 }
 
 impl Zombie {
+    /// `Zombie.finalizeSpawn` under `EntitySpawnReason.CONVERSION`: no
+    /// pickup roll, baby roll or equipment, only door breaking, a possible
+    /// Halloween head and `handleAttributes` without restoring health.
+    pub(crate) fn setup_conversion(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        let difficulty = LocalDifficulty::at(cx, core.base.position);
+        let special = difficulty.special_multiplier();
+        let can_break = cx.rng.r#gen::<f32>() < special * 0.1;
+        self.set_can_break_doors(core, can_break);
+        core.wear_halloween_head(cx.rng, super::calendar::halloween_now());
+        self.handle_attributes(core, special, false, cx.rng);
+    }
+
     pub(crate) fn setup_spawn(
         &mut self,
         core: &mut MobCore,
@@ -1162,7 +1324,7 @@ mod tests {
                 for seed in 0..400 {
                     *cx.rng = StdRng::seed_from_u64(seed);
                     cx.effects.clear();
-                    ride_zombie_nautilus(core, cx);
+                    ride_zombie_nautilus(core, cx, false);
                     let spawned = cx.effects.iter().any(|e| {
                         matches!(e, Effect::Spawn(entity) if entity.base().kind == EntityType::ZombieNautilus)
                     });
@@ -1293,6 +1455,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -1595,6 +1758,86 @@ mod tests {
             assert!(cx.effects.iter().any(|effect| {
                 matches!(effect, Effect::Spawn(entity) if entity.base().kind == EntityType::Zombie)
             }));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn door_breaking_follows_ground_navigation_and_toggles_off() {
+        crate::tests::with_context(|core, _cx| {
+            let mut zombie = Zombie::default();
+            zombie.set_can_break_doors(core, true);
+            assert!(zombie.can_break_doors);
+            assert!(core.navigation.can_open_doors);
+            let count = |core: &MobCore| {
+                core.goals
+                    .debug_goals()
+                    .into_iter()
+                    .filter(|goal| goal.name == "BreakDoorGoal")
+                    .count()
+            };
+            assert_eq!(count(core), 1);
+            zombie.set_can_break_doors(core, false);
+            assert!(!zombie.can_break_doors);
+            assert!(!core.navigation.can_open_doors);
+            zombie.set_can_break_doors(core, true);
+            zombie.set_can_break_doors(core, false);
+            assert_eq!(count(core), 1, "the break-door goal is not duplicated");
+
+            core.navigation.kind = NavKind::Fly;
+            zombie.set_can_break_doors(core, true);
+            assert!(!zombie.can_break_doors, "non-ground navigation ignores it");
+            core.navigation.kind = NavKind::Ground;
+            zombie.set_can_break_doors(core, true);
+            assert!(zombie.can_break_doors);
+            core.navigation.kind = NavKind::Fly;
+            zombie.set_can_break_doors(core, false);
+            assert!(!zombie.can_break_doors);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn handle_attributes_only_restores_health_on_a_fresh_spawn() {
+        crate::tests::with_context(|core, _cx| {
+            let mut rng = StdRng::seed_from_u64(7);
+            let mut zombie = Zombie::default();
+            core.health = 5.0;
+            zombie.handle_attributes(core, 100.0, false, &mut rng);
+            assert!(zombie.can_break_doors);
+            assert!(core.max_health() > core.attribute_base(Attribute::MaxHealth));
+            assert_eq!(core.health, 5.0);
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn conversion_keeps_door_breaking_and_pickup_loot_without_forcing_health() {
+        crate::tests::with_context(|_core, cx| {
+            let base = EntityBase::new(EntityType::Zombie, 1, 1, [0.5, 64.0, 0.5], [0.0; 3]);
+            let mut core = MobCore::new(base);
+            let mut zombie = Zombie::default();
+            zombie.set_can_break_doors(&mut core, true);
+            core.can_pick_up_loot = true;
+            core.health = 7.0;
+            *cx.rng = StdRng::seed_from_u64(11);
+            zombie.finish_conversion(&mut core, EntityType::Drowned, ZOMBIE_TO_DROWNED, cx);
+            let spawned = cx
+                .effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Spawn(entity) => Some(entity),
+                    _ => None,
+                })
+                .expect("converted mob spawned");
+            let converted = spawned.downcast_ref::<Mob<Zombie>>().unwrap();
+            assert!(converted.species.can_break_doors);
+            assert!(converted.core.navigation.can_open_doors);
+            assert!(converted.core.can_pick_up_loot);
+            assert!(
+                converted.core.health <= core.max_health(),
+                "new mob starts at default health"
+            );
         });
     }
 }

@@ -123,6 +123,14 @@ inline bool reply(const char *text) { return raw::tuff_reply(text); }
 inline bool reply(const Text &text) { return raw::tuff_reply_text(text.raw()); }
 inline bool broadcast(const char *text) { return raw::tuff_broadcast(text); }
 inline bool broadcast(const Text &text) { return raw::tuff_broadcast_text(text.raw()); }
+// Replaces or suppresses the vanilla yellow join/leave announcement while
+// handling that event.
+inline bool set_announcement(const char *message) { return raw::tuff_set_announcement(message); }
+inline bool set_announcement(const Text &text) { return raw::tuff_set_announcement_text(text.raw()); }
+inline bool set_announcement_minimessage(const char *text) {
+    return raw::tuff_set_announcement_minimessage(text);
+}
+inline bool suppress_announcement() { return raw::tuff_suppress_announcement(); }
 // To an online player by uuid, from any callback.
 inline bool tell(Uuid player, const char *text) { return raw::tuff_tell(player, text); }
 inline bool tell(Uuid player, const Text &text) { return raw::tuff_tell_text(player, text.raw()); }

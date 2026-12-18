@@ -207,6 +207,15 @@ pub struct OutMessage {
     pub request: Option<(Handle, u32)>,
 }
 
+/// The announcement replacement a `join`/`leave` handler set.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Announcement {
+    /// Send no join/leave announcement.
+    Suppress,
+    /// Replace the vanilla yellow announcement with this component.
+    Message(tuff_item::text::TextComponent),
+}
+
 /// What a call asked the host to do once it returns.
 #[derive(Debug, Default, PartialEq)]
 pub struct Effects {
@@ -243,6 +252,10 @@ pub struct Effects {
     pub login_refusal: Option<String>,
     /// A plugin cancelled the cancelable event being handled.
     pub event_cancelled: bool,
+    /// A `join`/`leave` handler replaced or suppressed the vanilla yellow
+    /// announcement; setting this also marks the event cancelled so the
+    /// vanilla line is not sent.
+    pub announcement: Option<Announcement>,
     pub menus: Vec<crate::menus::MenuOp>,
     /// Block rule and team changes, in order.
     pub guard: Vec<crate::guard::Op>,
@@ -429,6 +442,7 @@ pub(crate) struct State {
     caller: Option<Player>,
     deciding_login: bool,
     deciding_event: bool,
+    deciding_announcement: bool,
     players: HashMap<u128, HashMap<String, Vec<u8>>>,
     env: Option<Env>,
     storage: Storage,
@@ -469,6 +483,7 @@ impl State {
             caller: None,
             deciding_login: false,
             deciding_event: false,
+            deciding_announcement: false,
             players: HashMap::new(),
             env: None,
             storage: Storage::default(),
@@ -1041,6 +1056,21 @@ impl Imports for State {
 
     fn host_cancel_event(&mut self) -> value::Result<Result<(), HostError>> {
         State::host_cancel_event(self)
+    }
+
+    fn host_set_announcement(&mut self, message: &str) -> value::Result<Result<(), HostError>> {
+        State::host_set_announcement(self, message)
+    }
+
+    fn host_set_announcement_minimessage(
+        &mut self,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        State::host_set_announcement_minimessage(self, text)
+    }
+
+    fn host_suppress_announcement(&mut self) -> value::Result<Result<(), HostError>> {
+        State::host_suppress_announcement(self)
     }
 
     fn host_reply(&mut self, message: &str) -> value::Result<Result<(), HostError>> {

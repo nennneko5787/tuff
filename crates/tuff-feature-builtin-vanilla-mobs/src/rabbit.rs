@@ -2,12 +2,13 @@
 //! at its target, and rabbits strip ripe carrots from farmland.
 
 use super::core::MobCore;
-use super::goal::{Flags, Goal};
+use super::goal::{Flags, Goal, reduced_delay};
 use super::goals::MoveToBlock;
 use rand::Rng;
 use tuff_core::world::entity::{Effect, TickContext};
-use tuff_vanilla_data::Block;
+use tuff_core::world::game_event::GameEvent;
 use tuff_vanilla_data::registry::{Attribute, SoundEvent};
+use tuff_vanilla_data::{Block, tag};
 use tuff_world_model::BlockPos;
 
 const JUMP_DURATION: i32 = 15;
@@ -178,6 +179,12 @@ fn ripe_carrots_above(pos: BlockPos, cx: &TickContext) -> bool {
     })
 }
 
+fn raid_target(_mob: &MobCore, pos: BlockPos, cx: &TickContext) -> bool {
+    (cx.block)(pos)
+        .is_some_and(|s| tuff_datapack::tags::is(tag::block::key::SUPPORTS_CROPS, s.block()))
+        && ripe_carrots_above(pos, cx)
+}
+
 /// Walks to ripe carrots, which it eats a stage at a time, then stays
 /// full for a while.
 #[derive(Debug)]
@@ -185,19 +192,21 @@ pub struct RaidGarden {
     seek: MoveToBlock,
     wants_to_raid: bool,
     can_raid: bool,
+    next_start_tick: i32,
 }
 
 impl RaidGarden {
     pub fn new() -> Self {
-        let mut seek = MoveToBlock::new(RAID_SPEED, RAID_RANGE, 1, |_, pos, cx| {
-            (cx.block)(pos).is_some_and(|s| s.block() == Block::Farmland)
-                && ripe_carrots_above(pos, cx)
-        });
+        let mut seek = MoveToBlock::new(RAID_SPEED, RAID_RANGE, 1, raid_target);
         seek.recalculate_every = 20;
+        // The search delay is kept here so the raid can reset it to ten
+        // ticks when it reaches the carrots, like the vanilla goal.
+        seek.search_every = Some(0);
         Self {
             seek,
             wants_to_raid: false,
             can_raid: false,
+            next_start_tick: 0,
         }
     }
 }
@@ -214,19 +223,26 @@ impl Goal for RaidGarden {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.next_start_tick > 0 {
+            self.next_start_tick -= 1;
+            return false;
+        }
         if !cx.shared.game_rules.borrow().bool("mob_griefing") {
             return false;
         }
-        self.wants_to_raid = mob.more_carrot_ticks <= 0;
         self.can_raid = false;
+        self.wants_to_raid = mob.more_carrot_ticks <= 0;
+        self.next_start_tick = reduced_delay(200 + cx.rng.gen_range(0..200));
         self.wants_to_raid && self.seek.can_use(mob, cx) && {
             self.can_raid = true;
             true
         }
     }
 
-    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        self.can_raid && self.seek.can_continue(mob, cx)
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        // MoveToBlockGoal.canContinueToUse checks isValidTarget, which the
+        // rabbit refuses once canRaid has been set.
+        false
     }
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -253,9 +269,9 @@ impl Goal for RaidGarden {
             return;
         }
         if self.can_raid
-            && let Some(state) = (cx.block)(crops).filter(|s| s.block() == Block::Carrots)
+            && let Some(old_state) = (cx.block)(crops).filter(|s| s.block() == Block::Carrots)
         {
-            let age = state
+            let age = old_state
                 .get("age")
                 .and_then(|a| a.parse::<i32>().ok())
                 .unwrap_or(0);
@@ -264,13 +280,22 @@ impl Goal for RaidGarden {
                     pos: crops,
                     drop: true,
                 });
-            } else if let Some(state) = state.with("age", &(age - 1).to_string()) {
-                super::monster::level_event(crops, 2001, state.id() as i32, cx);
+            } else if let Some(state) = old_state.with("age", &(age - 1).to_string()) {
                 cx.effects.push(Effect::SetBlock { pos: crops, state });
+                cx.effects.push(Effect::GameEvent {
+                    event: GameEvent::BlockChange,
+                    position: [
+                        f64::from(crops.x) + 0.5,
+                        f64::from(crops.y) + 0.5,
+                        f64::from(crops.z) + 0.5,
+                    ],
+                    source: Some(mob.base.id),
+                });
+                super::monster::level_event(crops, 2001, old_state.id() as i32, cx);
             }
             mob.more_carrot_ticks = MORE_CARROT_TICKS;
         }
         self.can_raid = false;
-        self.seek.try_ticks = 0;
+        self.next_start_tick = 10;
     }
 }

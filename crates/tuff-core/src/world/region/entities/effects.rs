@@ -238,7 +238,7 @@ impl RegionActor {
                     }
                 }
                 Effect::Breed { .. } => {}
-                Effect::TakeItem { item, count } => self.mob_takes_item(entity, item, count),
+                Effect::TakeItem { item, count } => self.mob_takes_item(entity, chunk, item, count),
                 Effect::Hurt { target, hit } => self.hit(target, *hit),
                 Effect::Explode(explosion) => self.explode(explosion),
                 Effect::Crammed { .. } => {}

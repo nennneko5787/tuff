@@ -116,7 +116,12 @@ impl Species for Pillager {
         }
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         if let Some(rest) = self.add(stack) {
             self.inventory.push(rest);
         }

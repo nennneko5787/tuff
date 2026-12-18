@@ -911,7 +911,14 @@ typedef struct tuff_plugin_types_suggest_request_t {
 
 typedef uint64_t tuff_plugin_types_event_kinds_t;
 
+// A player joined, after they entered the world and before the
+// vanilla yellow join announcement. A listener may cancel it with
+// `cancel-event` to suppress that announcement; broadcast its own
+// message to replace it.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_JOIN (1 << 0)
+// A player left, before the vanilla yellow leave announcement. A
+// listener may cancel it with `cancel-event` to suppress that
+// announcement; broadcast its own message to replace it.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_LEAVE (1 << 1)
 // A chat message, before it is sent. A listener may cancel it with
 // `cancel-event`.
@@ -2124,10 +2131,11 @@ typedef struct tuff_plugin_types_explosion_t {
   double   radius;
 } tuff_plugin_types_explosion_t;
 
-// An event. Most are reports after the fact and cannot be cancelled;
-// `left-click`, `right-click`, `chat` and `command` happen before the
-// server acts, and a listener may call `cancel-event` while handling
-// one.
+// An event. Most are reports after the fact and cannot be cancelled.
+// `left-click`, `right-click`, `chat`, `command`, `join` and `leave`
+// happen before the server acts, and a listener may call `cancel-event`
+// while handling one. Cancelling `join`/`leave` suppresses only the
+// vanilla yellow join/leave announcement.
 typedef struct tuff_plugin_types_event_t {
   uint8_t tag;
   union {
@@ -2922,10 +2930,23 @@ extern bool tuff_plugin_host_panel_card_set(plugin_string_t *series, int64_t val
 // the player. Only valid while handling that event.
 extern bool tuff_plugin_host_refuse_login(plugin_string_t *reason, tuff_plugin_host_host_error_t *err);
 // Cancels the action a cancelable event reports: a block break or use
-// of the held item (`left-click`/`right-click`), or a chat message or
-// command (`chat`/`command`). Only valid while handling that event. An
-// action is cancelled when any listener asks.
+// of the held item (`left-click`/`right-click`), a chat message or
+// command (`chat`/`command`), or the vanilla yellow join/leave
+// announcement (`join`/`leave`). Only valid while handling that event.
+// An action is cancelled when any listener asks.
 extern bool tuff_plugin_host_cancel_event(tuff_plugin_host_host_error_t *err);
+// Replaces the vanilla yellow join or leave announcement with plain
+// text. Only valid while handling a `join` or `leave` event, where it
+// also suppresses the vanilla line. Calling it again replaces the
+// message; `suppress-announcement` removes the announcement.
+extern bool tuff_plugin_host_set_announcement(plugin_string_t *message, tuff_plugin_host_host_error_t *err);
+// Replaces the vanilla yellow join or leave announcement with
+// MiniMessage markup. Only valid while handling a `join` or `leave`
+// event, where it also suppresses the vanilla line.
+extern bool tuff_plugin_host_set_announcement_minimessage(plugin_string_t *text, tuff_plugin_host_host_error_t *err);
+// Suppresses the vanilla yellow join or leave announcement. Only valid
+// while handling a `join` or `leave` event.
+extern bool tuff_plugin_host_suppress_announcement(tuff_plugin_host_host_error_t *err);
 // Messages the player the current call acts for.
 extern bool tuff_plugin_host_reply(plugin_string_t *message, tuff_plugin_host_host_error_t *err);
 extern bool tuff_plugin_host_broadcast(plugin_string_t *message, tuff_plugin_host_host_error_t *err);

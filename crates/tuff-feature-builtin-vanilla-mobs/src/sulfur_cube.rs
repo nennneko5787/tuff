@@ -364,7 +364,7 @@ impl SulfurCube {
         one: impl FnOnce() -> Option<ItemStack>,
         cx: &mut TickContext,
     ) -> bool {
-        if core.is_baby() {
+        if core.is_baby() || self.is_primed() {
             return false;
         }
         if body(core).is_some_and(|held| held.item() == item) {
@@ -396,13 +396,22 @@ impl SulfurCube {
     }
 
     /// Spits the block out; the cube leaves loose items alone for a while.
-    fn eject(&mut self, core: &mut MobCore, category: i32, cx: &mut TickContext) -> bool {
+    fn eject(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.is_primed() {
+            return false;
+        }
         let Some(held) = core.equipment.take(EquipmentSlot::Body) else {
             return false;
         };
         self.sync_body(core);
         self.drop_at_top(core, held, cx);
-        core.sound_as(SoundEvent::EntitySulfurCubeEject, category, 1.0, 1.0, cx);
+        core.sound_as(
+            SoundEvent::EntitySulfurCubeEject,
+            play::sound_category::NEUTRAL,
+            1.0,
+            1.0,
+            cx,
+        );
         core.signal = PICKUP_TIMER;
         true
     }
@@ -446,6 +455,7 @@ impl SulfurCube {
         if self.fuse != 0 {
             return;
         }
+        super::leash::untie(&mut core.leash, &core.base, true, cx);
         core.dead = true;
         if cx.shared.rule_bool("tnt_explodes") {
             let rules = cx.shared.game_rules.borrow();
@@ -477,11 +487,7 @@ impl SulfurCube {
     /// Hurts what it touches with its archetype's contact damage.
     fn contact(&self, core: &MobCore, target: i32, player: bool, cx: &mut TickContext) {
         for contact in self.effects.contact.iter().flatten() {
-            let amount = if contact.max > contact.min {
-                cx.rng.gen_range(contact.min..contact.max)
-            } else {
-                contact.min
-            };
+            let amount = contact.min + cx.rng.r#gen::<f32>() * (contact.max - contact.min);
             let mut hit = EntityHit::new(amount, contact.damage_type);
             if contact.attribute_to_source || player {
                 hit.attacker = Some(Culprit::entity(&core.base));
@@ -495,10 +501,12 @@ impl SulfurCube {
     }
 
     /// Players walking into a cube holding a block shove it along, and
-    /// it burns them if hot.
-    fn touch_players(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+    /// it burns them if hot. Returns the players it contacted so the
+    /// generic overlap pass does not hurt them a second time.
+    fn touch_players(&mut self, core: &mut MobCore, cx: &mut TickContext) -> Vec<i32> {
+        let mut touched = Vec::new();
         if body(core).is_none() {
-            return;
+            return touched;
         }
         let bounds = core.bounds();
         let height = f64::from(core.size.height);
@@ -592,12 +600,14 @@ impl SulfurCube {
                 core.base.velocity[axis] += delta;
             }
             core.impulse = true;
+            touched.push(id);
             self.contact(core, id, true, cx);
         }
+        touched
     }
 
     /// Burns the living things it overlaps, as pushing them does.
-    fn touch_entities(&self, core: &MobCore, cx: &mut TickContext) {
+    fn touch_entities(&self, core: &MobCore, touched_players: &[i32], cx: &mut TickContext) {
         if self.effects.contact.iter().all(Option::is_none) {
             return;
         }
@@ -607,6 +617,7 @@ impl SulfurCube {
             .iter()
             .filter(|e| {
                 e.id != core.base.id
+                    && !touched_players.contains(&e.id)
                     && e.living.is_some_and(|l| l.alive)
                     && super::physics::intersects(e.bounds, bounds)
             })
@@ -618,7 +629,9 @@ impl SulfurCube {
         let players: Vec<i32> = cx
             .players
             .iter()
-            .filter(|p| super::physics::intersects(p.bounds(), bounds))
+            .filter(|p| {
+                !touched_players.contains(&p.id) && super::physics::intersects(p.bounds(), bounds)
+            })
             .map(|p| p.id)
             .collect();
         for id in players {
@@ -841,14 +854,34 @@ impl Species for SulfurCube {
                 return None;
             }
             self.prime(core, false, cx);
-            return Some(if stack.item() == Item::FlintAndSteel {
+            let flint = stack.item() == Item::FlintAndSteel;
+            if flint {
+                let pitch = cx.rng.r#gen::<f32>() * 0.4 + 0.8;
+                core.sound_as(
+                    SoundEvent::ItemFlintandsteelUse,
+                    play::sound_category::PLAYERS,
+                    1.0,
+                    pitch,
+                    cx,
+                );
+            } else {
+                let pitch = (cx.rng.r#gen::<f32>() - cx.rng.r#gen::<f32>()) * 0.2 + 1.0;
+                core.sound_as(
+                    SoundEvent::ItemFirechargeUse,
+                    play::sound_category::BLOCKS,
+                    1.0,
+                    pitch,
+                    cx,
+                );
+            }
+            return Some(if flint {
                 HandEffect::Damage(1)
             } else {
                 HandEffect::Consume(1)
             });
         }
         if stack.item() == Item::Shears && body(core).is_some() {
-            self.eject(core, play::sound_category::PLAYERS, cx);
+            self.eject(core, cx);
             cx.effects.push(Effect::GameEvent {
                 event: GameEvent::Shear,
                 position: core.base.position,
@@ -884,7 +917,7 @@ impl Species for SulfurCube {
     }
 
     fn shear(&mut self, core: &mut MobCore, cx: &mut TickContext) -> bool {
-        self.eject(core, play::sound_category::BLOCKS, cx)
+        self.eject(core, cx)
     }
 
     fn dispensed_on(
@@ -893,12 +926,19 @@ impl Species for SulfurCube {
         stack: &tuff_core::world::region_api::Fired,
         cx: &mut TickContext,
     ) -> Option<DispenseOutcome> {
-        if stack.item() == Item::FlintAndSteel {
+        let flint = stack.item() == Item::FlintAndSteel;
+        if flint || stack.item() == Item::FireCharge {
             if !self.can_explode(core) {
                 return None;
             }
-            self.prime(core, false, cx);
-            return Some(DispenseOutcome::Worn(1));
+            if !self.prime(core, false, cx) {
+                return Some(DispenseOutcome::Failed);
+            }
+            return Some(if flint {
+                DispenseOutcome::Worn(1)
+            } else {
+                DispenseOutcome::Dispensed
+            });
         }
         if !swallowable(stack.item()) || !self.equip(core, stack.item(), || stack.take(), cx) {
             return None;
@@ -906,7 +946,12 @@ impl Species for SulfurCube {
         Some(DispenseOutcome::Dispensed)
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         if body(core).is_none() && swallowable(stack.item()) {
             self.hold(core, stack.keep(1, BurnReason::Consumed));
             self.pending_absorb_sound = true;
@@ -971,6 +1016,9 @@ impl Species for SulfurCube {
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         self.tick_count += 1;
         self.sync_body(core);
+        if core.is_baby() && self.size != 1 {
+            self.set_size(core, 1, true);
+        }
         self.tick_fuse(core, cx);
         if std::mem::take(&mut self.pending_prime) && self.can_explode(core) {
             self.prime(core, false, cx);
@@ -1045,8 +1093,8 @@ impl Species for SulfurCube {
             self.push_sound_cooldown -= 1;
         }
         self.pick_up(core, cx);
-        self.touch_entities(core, cx);
-        self.touch_players(core, cx);
+        let touched = self.touch_players(core, cx);
+        self.touch_entities(core, &touched, cx);
     }
 
     fn finalize_spawn(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
@@ -1374,6 +1422,51 @@ mod tests {
             (velocity[1] - f64::from(vertical)).abs() < 1.0e-4,
             "{velocity:?}"
         );
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_primed_cube_refuses_to_swap_or_shed_its_block() {
+        let mut mob = cube();
+        mob.species.hold(
+            &mut mob.core,
+            ItemStack::mint(Item::Tnt, 1, MintReason::Test),
+        );
+        super::super::tests::with_context(|_, cx| {
+            assert!(mob.species.prime(&mut mob.core, false, cx));
+            assert!(mob.species.is_primed());
+            let magma = ItemStack::mint(Item::MagmaBlock, 1, MintReason::Test);
+            assert!(
+                !mob.species
+                    .equip(&mut mob.core, Item::MagmaBlock, || Some(magma), cx),
+                "a primed cube cannot swallow another block"
+            );
+            assert!(
+                !mob.species.shear(&mut mob.core, cx),
+                "nor can it be sheared while primed"
+            );
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_dispensed_fire_charge_primes_an_explosive_cube() {
+        let mut mob = cube();
+        mob.species.hold(
+            &mut mob.core,
+            ItemStack::mint(Item::Tnt, 1, MintReason::Test),
+        );
+        super::super::tests::with_context(|_, cx| {
+            let fired = tuff_core::world::region_api::Fired::new(
+                tuff_item::item::ItemSnapshot::new(Item::FireCharge, 1),
+                Some(ItemStack::mint(Item::FireCharge, 1, MintReason::Test)),
+            );
+            assert_eq!(
+                mob.species.dispensed_on(&mut mob.core, &fired, cx),
+                Some(DispenseOutcome::Dispensed)
+            );
+            assert!(mob.species.is_primed());
+        });
     }
 
     #[tuff_core::watchdog]

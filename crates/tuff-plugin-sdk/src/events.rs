@@ -266,10 +266,31 @@ pub fn refuse_login(reason: &str) -> Result<(), crate::HostError> {
 
 /// Cancels the action a cancelable event reports: a block break or use of
 /// the held item ([`Event::LeftClick`] / [`Event::RightClick`]), a chat
-/// message ([`Event::Chat`]), or a command ([`Event::Command`]). Only while
-/// handling that event; any listener may cancel.
+/// message ([`Event::Chat`]), a command ([`Event::Command`]), or the vanilla
+/// yellow join or leave announcement ([`Event::Join`] / [`Event::Leave`]).
+/// Only while handling that event; any listener may cancel.
 pub fn cancel_event() -> Result<(), crate::HostError> {
     host::cancel_event().map_err(Into::into)
+}
+
+/// Replaces the vanilla yellow join or leave announcement with plain text.
+/// Only valid while handling [`Event::Join`] or [`Event::Leave`]; doing so
+/// also suppresses the vanilla announcement and sends this instead. Calling
+/// it again replaces the message; [`suppress_announcement`] removes it.
+pub fn set_announcement(message: &str) -> Result<(), crate::HostError> {
+    host::set_announcement(message).map_err(Into::into)
+}
+
+/// Replaces the vanilla yellow join or leave announcement with MiniMessage
+/// markup. Only valid while handling [`Event::Join`] or [`Event::Leave`].
+pub fn set_announcement_minimessage(text: &str) -> Result<(), crate::HostError> {
+    host::set_announcement_minimessage(text).map_err(Into::into)
+}
+
+/// Suppresses the vanilla yellow join or leave announcement. Only valid
+/// while handling [`Event::Join`] or [`Event::Leave`].
+pub fn suppress_announcement() -> Result<(), crate::HostError> {
+    host::suppress_announcement().map_err(Into::into)
 }
 
 impl Uuid {

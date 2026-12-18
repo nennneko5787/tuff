@@ -81,9 +81,8 @@ fn try_snow_golem(
 }
 
 /// The four unwaxed "block of copper" stages, in oxidation order; a waxed
-/// block of copper also completes a golem (the wiki: "a waxed block of
-/// copper can also be used"), but the golem and its chest come out
-/// unwaxed regardless, so only the stage is read from it.
+/// block of copper also completes a golem and turns into the matching
+/// waxed copper chest at the same stage.
 const COPPER_BLOCK_STAGES: [Block; 4] = [
     Block::CopperBlock,
     Block::ExposedCopper,
@@ -103,37 +102,46 @@ const COPPER_CHEST_STAGES: [Block; 4] = [
     Block::WeatheredCopperChest,
     Block::OxidizedCopperChest,
 ];
+const WAXED_COPPER_CHEST_STAGES: [Block; 4] = [
+    Block::WaxedCopperChest,
+    Block::WaxedExposedCopperChest,
+    Block::WaxedWeatheredCopperChest,
+    Block::WaxedOxidizedCopperChest,
+];
 
-fn copper_block_stage(block: Block) -> Option<u8> {
-    COPPER_BLOCK_STAGES
+/// The oxidation stage of a block of copper, and whether it is waxed.
+fn copper_block_stage(block: Block) -> Option<(u8, bool)> {
+    if let Some(stage) = COPPER_BLOCK_STAGES.iter().position(|b| *b == block) {
+        return Some((stage as u8, false));
+    }
+    WAXED_COPPER_BLOCK_STAGES
         .iter()
-        .chain(&WAXED_COPPER_BLOCK_STAGES)
         .position(|b| *b == block)
-        .map(|i| (i % 4) as u8)
+        .map(|stage| (stage as u8, true))
 }
 
 /// A copper golem: a single block of copper (any oxidation stage, waxed or
-/// not) under the head. The block becomes a copper chest at the matching
-/// (always unwaxed) stage, facing the way the head does, joining an
-/// adjacent same-facing copper chest exactly like a manually placed one
-/// would (see [`placement::chest_state_for_facing`]).
+/// not) under the head. The block becomes the matching waxed or unwaxed
+/// copper chest, facing the way the head does, joining an adjacent
+/// same-facing copper chest exactly like a manually placed one would (see
+/// [`placement::chest_state_for_facing`]).
 fn try_copper_golem(
     head: BlockPos,
     head_state: BlockState,
     lookup: &impl Fn(BlockPos) -> Option<BlockState>,
 ) -> Option<Assembly> {
     let below = BlockPos::new(head.x, head.y - 1, head.z);
-    let stage = copper_block_stage(lookup(below)?.block())?;
+    let (stage, waxed) = copper_block_stage(lookup(below)?.block())?;
     let facing = head_state
         .facing()
         .unwrap_or(tuff_vanilla_data::block::Facing::North);
     let level = |p: BlockPos| lookup(p).unwrap_or(Block::Air.default_state());
-    let chest = placement::chest_state_for_facing(
-        COPPER_CHEST_STAGES[stage as usize],
-        below,
-        facing,
-        &level,
-    )?;
+    let chest_block = if waxed {
+        WAXED_COPPER_CHEST_STAGES[stage as usize]
+    } else {
+        COPPER_CHEST_STAGES[stage as usize]
+    };
+    let chest = placement::chest_state_for_facing(chest_block, below, facing, &level)?;
     Some(Assembly {
         kind: EntityType::CopperGolem,
         spawn: [head.x as f64 + 0.5, head.y as f64, head.z as f64 + 0.5],
@@ -155,7 +163,7 @@ pub fn try_assemble(
     if !is_head(Some(head_state)) {
         return None;
     }
-    try_iron_golem(head, &lookup)
-        .or_else(|| try_snow_golem(head, &lookup))
+    try_snow_golem(head, &lookup)
+        .or_else(|| try_iron_golem(head, &lookup))
         .or_else(|| try_copper_golem(head, head_state, &lookup))
 }

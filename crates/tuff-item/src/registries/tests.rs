@@ -8,6 +8,7 @@ fn enchantments() -> &'static DataRegistry {
     static UNSYNCED: OnceLock<DataRegistry> = OnceLock::new();
     UNSYNCED.get_or_init(|| DataRegistry {
         synchronized: false,
+        network_offsets: &[],
         ..*DataRegistry::get(ENCHANTMENT).unwrap()
     })
 }

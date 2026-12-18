@@ -353,7 +353,7 @@ impl super::goal::Goal for RestrictSun {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        cx.sky_darken < 4 && mob.equipment.get(EquipmentSlot::Head).is_none()
+        super::goals::bright_outside(cx) && mob.equipment.get(EquipmentSlot::Head).is_none()
     }
 
     fn start(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
@@ -389,7 +389,7 @@ impl super::goal::Goal for FleeSun {
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
         let here = super::physics::block_pos(mob.base.position);
         if mob.target.is_some()
-            || cx.sky_darken >= 4
+            || !super::goals::bright_outside(cx)
             || !mob.base.on_fire()
             || !mob.can_see_sky(here, cx)
             || mob.equipment.get(EquipmentSlot::Head).is_some()

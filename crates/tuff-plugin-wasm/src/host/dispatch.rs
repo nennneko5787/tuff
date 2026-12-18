@@ -82,6 +82,10 @@ impl Actor {
 
     pub(super) async fn event(&mut self, event: Event, player: Option<Player>) {
         let kind = sandbox::kind_of(&event);
+        let leaving = match &event {
+            Event::Leave(left) => Some(sandbox::uuid_of(left.uuid)),
+            _ => None,
+        };
         let listeners: Vec<String> = self
             .plugins
             .values()
@@ -101,14 +105,17 @@ impl Actor {
             })
             .map(|plugin| plugin.manifest.id.clone())
             .collect();
-        self.deliver_event(listeners, event, player.clone()).await;
-        if kind == EventKinds::LEAVE
-            && let Some(player) = player
-        {
-            for plugin in self.plugins.values_mut() {
-                if let Some(sandbox) = plugin.sandbox.as_mut() {
-                    sandbox.forget_player(player.uuid);
-                }
+        self.deliver_event(listeners, event, player).await;
+        self.forget_left(leaving);
+    }
+
+    fn forget_left(&mut self, uuid: Option<u128>) {
+        let Some(uuid) = uuid else {
+            return;
+        };
+        for plugin in self.plugins.values_mut() {
+            if let Some(sandbox) = plugin.sandbox.as_mut() {
+                sandbox.forget_player(uuid);
             }
         }
     }
@@ -197,6 +204,10 @@ impl Actor {
         player: Option<Player>,
     ) -> bool {
         let event = Arc::new(event);
+        let leaving = match &*event {
+            Event::Leave(left) => Some(sandbox::uuid_of(left.uuid)),
+            _ => None,
+        };
         for id in listeners {
             let (who, event) = (player.clone(), event.clone());
             match self
@@ -207,6 +218,7 @@ impl Actor {
                     let cancelled = effects.event_cancelled;
                     self.apply(&id, effects).await;
                     if cancelled {
+                        self.forget_left(leaving);
                         return true;
                     }
                 }
@@ -214,6 +226,7 @@ impl Actor {
                 None => {}
             }
         }
+        self.forget_left(leaving);
         false
     }
 

@@ -511,6 +511,28 @@ impl WasmHost {
             .and_then(Result::ok)
     }
 
+    /// Asks plugins listening for `leave` whether to cancel the vanilla
+    /// announcement, always delivering the leave to the host so per-player
+    /// state is forgotten. Waits for queue room like [`Self::left`].
+    pub async fn decide_leave(&self, player: Player, timeout: std::time::Duration) -> Option<bool> {
+        if self.loaded() == 0 {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        let request = Request::Decide {
+            event: Event::Leave(player.clone().to_wit()),
+            player: Some(player),
+            reply,
+        };
+        if self.requests.send(request).await.is_err() {
+            return None;
+        }
+        tokio::time::timeout(timeout, answer)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
     /// Like [`Self::decide_event`], but only the plugins whose click filter
     /// matches `query` hear a click; plugins with no filter of that kind
     /// hear every click.
@@ -1317,6 +1339,15 @@ impl Actor {
                 .shared
                 .coordinator
                 .send(CoordinatorMessage::Tell { uuid, message })
+                .await;
+        }
+        if let Some(announcement) = effects.announcement
+            && let sandbox::Announcement::Message(message) = announcement
+        {
+            let _ = self
+                .shared
+                .coordinator
+                .send(CoordinatorMessage::Announce(message))
                 .await;
         }
         for message in effects.broadcasts {

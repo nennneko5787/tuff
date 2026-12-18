@@ -258,6 +258,11 @@ impl Villager {
                         return;
                     }
                 }
+                Idle::Breed => {
+                    if self.start_breeding(core, cx) {
+                        return;
+                    }
+                }
                 Idle::Bed => {
                     if core.is_baby() && self.start_bounce(core, cx) {
                         return;
@@ -283,8 +288,9 @@ impl Villager {
     }
 }
 
-const IDLE: [(Idle, u32); 6] = [
+const IDLE: [(Idle, u32); 7] = [
     (Idle::Villager, 2),
+    (Idle::Breed, 1),
     (Idle::Cat, 1),
     (Idle::Stroll, 1),
     (Idle::LookWalk, 1),
@@ -304,6 +310,7 @@ const PLAY: [(Idle, u32); 6] = [
 #[derive(Clone, Copy)]
 enum Idle {
     Villager,
+    Breed,
     Cat,
     Bed,
     Stroll,

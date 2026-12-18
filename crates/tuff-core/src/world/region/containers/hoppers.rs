@@ -1,4 +1,5 @@
 use super::*;
+use crate::world::entity::TookItemContext;
 
 /// A stable phase per hopper, so a slower tick rate spreads the work over
 /// the ticks of its period instead of running every hopper at once.
@@ -385,9 +386,22 @@ impl RegionActor {
     /// the golem gone
     /// it drops at the container instead.
     pub(crate) fn golem_received(&mut self, golem: i32, at: BlockPos, stack: ItemStack) {
-        match self.ents.entities.get_mut(&golem) {
-            Some(tracked) => tracked.entity.took_item(stack),
-            None => self.spill_stack(at, stack),
+        let Some(chunk) = self.ents.entities.get(&golem).map(|t| t.chunk()) else {
+            self.spill_stack(at, stack);
+            return;
+        };
+        let rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
+        let mut extra = Vec::new();
+        if let Some(tracked) = self.ents.entities.get_mut(&golem) {
+            let mut context = TookItemContext {
+                rng: &mut rng,
+                effects: &mut extra,
+            };
+            tracked.entity.took_item(stack, &mut context);
+        }
+        self.rng = rng;
+        if !extra.is_empty() {
+            self.apply_effects(golem, chunk, extra);
         }
     }
 

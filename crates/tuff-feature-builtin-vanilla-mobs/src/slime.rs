@@ -8,13 +8,13 @@
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::damage_type;
-use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
+use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 
 use super::control::{MoveStyle, Operation, rotate_towards_wrapped};
 use super::goal::{Flags, Goal, GoalSelector, reduced_delay};
 use super::monster::LocalDifficulty;
 use super::spawning::{SpawnLevel, SpawnReason};
-use super::target::NearestAttackablePlayer;
+use super::target::{NearestAttackableEntity, NearestAttackablePlayer};
 use super::{Mob, MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::drops::EntityFacts;
@@ -72,19 +72,25 @@ impl MobCore {
             return;
         }
         self.set_speed(speed);
-        let delay = hop.jump_delay;
-        let hop = self.hop().expect("checked above");
-        hop.jump_delay -= 1;
-        if delay <= 0 {
-            let mut next = cx.rng.gen_range(0..20) + 10;
-            if hop.magma {
-                next *= 4;
+        let jump = {
+            let hop = self.hop().expect("checked above");
+            hop.jump_delay -= 1;
+            if hop.jump_delay <= 0 {
+                let mut next = cx.rng.gen_range(0..20) + 10;
+                if hop.magma {
+                    next *= 4;
+                }
+                if hop.aggressive {
+                    next /= 3;
+                }
+                hop.jump_delay = next;
+                hop.jumped = true;
+                true
+            } else {
+                false
             }
-            if hop.aggressive {
-                next /= 3;
-            }
-            hop.jump_delay = next;
-            hop.jumped = true;
+        };
+        if jump {
             self.jump.jump = true;
             return;
         }
@@ -186,7 +192,8 @@ impl Goal for CubeRandomDirection {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
-        mob.target.is_none() && (mob.base.on_ground || mob.in_liquid())
+        mob.target.is_none()
+            && (mob.base.on_ground || mob.in_liquid() || mob.effects.has(MobEffect::Levitation))
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -208,8 +215,8 @@ impl Goal for CubeKeepJumping {
         Flags::JUMP | Flags::MOVE
     }
 
-    fn can_use(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
-        true
+    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        mob.base.vehicle.is_none()
     }
 
     fn tick(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
@@ -314,6 +321,48 @@ impl Cube {
                 continue;
             };
             if !core.can_attack(&target, cx)
+                || core.allied_to(&target, cx)
+                || !core.within_melee_range(&target)
+                || !core.has_line_of_sight(&target, cx)
+            {
+                continue;
+            }
+            let mut hit = EntityHit::new(damage, &damage_type::MOB_ATTACK);
+            hit.attacker = Some(Culprit::entity(&core.base));
+            hit.position = Some(core.base.position);
+            hit.report_landed = true;
+            cx.effects.push(Effect::Hurt {
+                target: id,
+                hit: Box::new(hit),
+            });
+        }
+    }
+
+    /// An iron golem pushing it is hurt the same way it hurts players:
+    /// cubes deal contact damage back to a golem that shoves them.
+    fn touch_iron_golems(&self, core: &MobCore, cx: &mut TickContext) {
+        if !can_deal_damage(core) {
+            return;
+        }
+        let bounds = core.bounds();
+        let damage =
+            core.attribute(Attribute::AttackDamage) as f32 + if is_magma(core) { 2.0 } else { 0.0 };
+        let golems: Vec<i32> = cx
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == EntityType::IronGolem
+                    && e.living.is_some_and(|l| l.alive)
+                    && super::physics::intersects(e.bounds, bounds)
+            })
+            .map(|e| e.id)
+            .collect();
+        for id in golems {
+            let Some(target) = super::target::view(cx, id) else {
+                continue;
+            };
+            if !core.can_attack(&target, cx)
+                || core.allied_to(&target, cx)
                 || !core.within_melee_range(&target)
                 || !core.has_line_of_sight(&target, cx)
             {
@@ -353,6 +402,10 @@ impl Species for Cube {
         );
         goals.add(1, CubeFloat);
         goals.add(2, CubeAttack::default());
+        goals.add(
+            3,
+            NearestAttackableEntity::new(&[EntityType::IronGolem], true),
+        );
         goals.add(4, CubeRandomDirection::default());
         goals.add(5, CubeKeepJumping);
         core.goals = goals;
@@ -434,6 +487,7 @@ impl Species for Cube {
             core.sound(sound, self.sound_volume(), pitch, cx);
         }
         self.touch_players(core, cx);
+        self.touch_iron_golems(core, cx);
     }
 
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {

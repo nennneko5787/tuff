@@ -57,6 +57,14 @@ fn can_perform_action(core: &MobCore) -> bool {
     core.panda_flags & (FLAG_SITTING | FLAG_ON_BACK | FLAG_ROLLING) == 0 && core.panda_eat <= 0
 }
 
+fn is_scared(core: &MobCore, cx: &TickContext) -> bool {
+    core.panda_worried && cx.shared.weather.borrow().thundering
+}
+
+fn can_perform_action_now(core: &MobCore, cx: &TickContext) -> bool {
+    can_perform_action(core) && !is_scared(core, cx)
+}
+
 fn set_eat(core: &mut MobCore, counter: i32) {
     if core.panda_eat != counter {
         core.panda_eat = counter;
@@ -97,6 +105,70 @@ fn ground_food_within(core: &MobCore, cx: &TickContext, range: f64) -> Option<[f
     })
 }
 
+/// A panda only panics at environmental damage, and stops when sitting.
+#[derive(Debug)]
+struct PandaPanic(Panic);
+
+impl Goal for PandaPanic {
+    fn flags(&self) -> Flags {
+        self.0.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.0.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob.panda_flags & FLAG_SITTING != 0 {
+            mob.navigation.stop();
+            return false;
+        }
+        self.0.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.stop(mob, cx);
+    }
+}
+
+/// Attacks only while it is free to act.
+#[derive(Debug)]
+struct PandaAttackGoal(MeleeAttack);
+
+impl Goal for PandaAttackGoal {
+    fn flags(&self) -> Flags {
+        self.0.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        can_perform_action_now(mob, cx) && self.0.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.0.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.stop(mob, cx);
+    }
+
+    fn every_tick(&self) -> bool {
+        self.0.every_tick()
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.tick(mob, cx);
+    }
+}
+
 #[derive(Debug, Default)]
 struct PandaSit {
     cooldown: u64,
@@ -108,7 +180,11 @@ impl Goal for PandaSit {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if self.cooldown > cx.tick || mob.is_baby() || mob.body.in_water || !can_perform_action(mob)
+        if self.cooldown > cx.tick
+            || mob.is_baby()
+            || mob.body.in_water
+            || mob.panda_unhappy > 0
+            || !can_perform_action_now(mob, cx)
         {
             return false;
         }
@@ -145,7 +221,7 @@ impl Goal for PandaSit {
             let seconds = if mob.panda_lazy {
                 cx.rng.gen_range(0..50)
             } else {
-                cx.rng.gen_range(0..320)
+                cx.rng.gen_range(0..150)
             } + 10;
             self.cooldown = cx.tick + seconds * 20;
         }
@@ -223,7 +299,7 @@ impl Goal for PandaSneeze {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if !mob.is_baby() || !can_perform_action(mob) {
+        if !mob.is_baby() || !can_perform_action_now(mob, cx) {
             return false;
         }
         (mob.panda_weak && cx.rng.gen_range(0..super::goal::reduced_delay(500)) == 1)
@@ -249,7 +325,9 @@ impl Goal for PandaRoll {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if (!mob.is_baby() && !mob.panda_playful) || !mob.base.on_ground || !can_perform_action(mob)
+        if (!mob.is_baby() && !mob.panda_playful)
+            || !mob.base.on_ground
+            || !can_perform_action_now(mob, cx)
         {
             return false;
         }
@@ -291,7 +369,7 @@ impl Goal for LieOnBack {
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
         self.cooldown < cx.tick
             && mob.panda_lazy
-            && can_perform_action(mob)
+            && can_perform_action_now(mob, cx)
             && cx.rng.gen_range(0..super::goal::reduced_delay(400)) == 1
     }
 
@@ -426,12 +504,22 @@ impl Panda {
 
 fn handle_eating(core: &mut MobCore, cx: &mut TickContext) {
     let sitting = core.panda_flags & FLAG_SITTING != 0;
-    if core.panda_eat <= 0 && sitting && holding(core) && cx.rng.gen_range(0..80) == 1 {
+    if core.panda_eat <= 0
+        && sitting
+        && !is_scared(core, cx)
+        && holding(core)
+        && cx.rng.gen_range(0..80) == 1
+    {
         set_eat(core, 1);
     } else if !holding(core) || !sitting {
         set_eat(core, 0);
     }
     if core.panda_eat > 0 {
+        if core.panda_eat % 5 == 0 {
+            let extra = cx.rng.gen_range(0..2) as f32 * 0.5;
+            let wobble = (cx.rng.r#gen::<f32>() - cx.rng.r#gen::<f32>()) * 0.2;
+            core.sound(SoundEvent::EntityPandaEat, 0.5, 1.5 + extra + wobble, cx);
+        }
         if core.panda_eat > 80 && cx.rng.gen_range(0..20) == 1 {
             let finished = core.panda_eat > 100
                 && core
@@ -440,6 +528,11 @@ fn handle_eating(core: &mut MobCore, cx: &mut TickContext) {
                     .is_some_and(|s| eats_from_ground(s.item()));
             if finished {
                 core.equipment.set(EquipmentSlot::Mainhand, None);
+                cx.effects.push(Effect::GameEvent {
+                    event: tuff_core::world::game_event::GameEvent::Eat,
+                    position: core.base.position,
+                    source: Some(core.base.id),
+                });
                 set_flag(core, FLAG_SITTING, false);
             }
             set_eat(core, 0);
@@ -558,7 +651,10 @@ impl Species for Panda {
         let mut goals = GoalSelector::default();
         goals.add(0, HurtByTarget::new(&[]));
         goals.add(1, super::goals::Float::new(core));
-        goals.add(2, Panic::new(2.0));
+        goals.add(
+            2,
+            PandaPanic(Panic::new(2.0).caused_by("minecraft:panic_environmental_causes")),
+        );
         goals.add(
             2,
             PandaBreed {
@@ -566,7 +662,7 @@ impl Species for Panda {
                 unhappy_until: 0,
             },
         );
-        goals.add(3, MeleeAttack::new(1.2, true));
+        goals.add(3, PandaAttackGoal(MeleeAttack::new(1.2, true)));
         goals.add(4, Tempt::new(1.0, panda_food));
         goals.add(
             6,
@@ -589,6 +685,8 @@ impl Species for Panda {
     }
 
     fn load(&mut self, core: &mut MobCore, nbt: &mut Compound) {
+        self.main_gene = Gene::Normal;
+        self.hidden_gene = Gene::Normal;
         if let Some(gene) = take(nbt, "MainGene", |t| Some(Gene::from_name(t.as_str()?))) {
             self.main_gene = gene;
         }
@@ -619,7 +717,12 @@ impl Species for Panda {
         handle_eating(core, cx);
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         if !holding(core) {
             core.equipment.set(EquipmentSlot::Mainhand, Some(stack));
             core.equipment.set_drop_chance(
@@ -636,16 +739,33 @@ impl Species for Panda {
         interaction: &EntityInteraction,
         cx: &mut TickContext,
     ) -> InteractOutcome {
+        if is_scared(core, cx) {
+            return None;
+        }
         if core.panda_flags & FLAG_ON_BACK != 0 {
             set_flag(core, FLAG_ON_BACK, false);
             return Some(HandEffect::None);
         }
         let stack = interaction.stack.as_deref()?;
-        if !panda_food(stack.item())
-            || core.is_baby()
-            || core.panda_flags & FLAG_SITTING != 0
-            || core.body.in_water
+        if !panda_food(stack.item()) {
+            return None;
+        }
+        if core
+            .age
+            .as_ref()
+            .is_some_and(super::animal::Age::can_age_up)
         {
+            return None;
+        }
+        if core.is_baby() {
+            return None;
+        }
+        let age = core.age.as_ref().map_or(0, |a| a.age);
+        let in_love = core.love.as_ref().is_some_and(|l| l.is_in_love());
+        if age == 0 && !in_love && self.can_fall_in_love(core) {
+            return None;
+        }
+        if core.panda_flags & FLAG_SITTING != 0 || core.body.in_water {
             return None;
         }
         let food = interaction.hand.take(1)?;
@@ -692,6 +812,10 @@ impl Species for Panda {
         }
     }
 
+    fn ambient_sound_interval(&self) -> i32 {
+        120
+    }
+
     fn eating_sound(&self, _core: &MobCore) -> Option<SoundEvent> {
         Some(SoundEvent::EntityPandaEat)
     }
@@ -701,11 +825,17 @@ impl Species for Panda {
     }
 
     fn offspring(&self, partner: &Self, rng: &mut StdRng) -> Self {
-        let mut main_gene = one_of(self.main_gene, self.hidden_gene, rng);
-        let mut hidden_gene = one_of(partner.main_gene, partner.hidden_gene, rng);
-        if rng.r#gen() {
-            std::mem::swap(&mut main_gene, &mut hidden_gene);
-        }
+        let (mut main_gene, mut hidden_gene) = if rng.r#gen() {
+            (
+                one_of(self.main_gene, self.hidden_gene, rng),
+                one_of(partner.main_gene, partner.hidden_gene, rng),
+            )
+        } else {
+            (
+                one_of(partner.main_gene, partner.hidden_gene, rng),
+                one_of(self.main_gene, self.hidden_gene, rng),
+            )
+        };
         if rng.gen_range(0..32) == 0 {
             main_gene = Gene::random(rng);
         }
@@ -913,10 +1043,14 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, Effect::TakeItem { item: 9, .. }))
             );
-            panda.took_item(
-                core,
-                ItemStack::mint(Item::Bamboo, 1, tuff_item::item::MintReason::Test),
-            );
+            {
+                let mut take = crate::tests::took_context(cx);
+                panda.took_item(
+                    core,
+                    ItemStack::mint(Item::Bamboo, 1, tuff_item::item::MintReason::Test),
+                    &mut take,
+                );
+            }
             assert!(holding(core));
             goal.start(core, cx);
             assert_ne!(core.panda_flags & FLAG_SITTING, 0);
@@ -1026,6 +1160,7 @@ mod tests {
             Panda::configure(core);
             core.base.on_ground = true;
             let mut panda = normal();
+            core.set_in_love(None, cx);
             let interaction = EntityInteraction {
                 player: 1,
                 player_uuid: 1,

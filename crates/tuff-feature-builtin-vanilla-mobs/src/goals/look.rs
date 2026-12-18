@@ -10,19 +10,32 @@ pub struct LookAtPlayer {
     pub(super) flags: Flags,
     pub(super) interval: Option<(i32, i32)>,
     pub(super) countdown: i32,
+    pub(super) only_horizontal: bool,
 }
 
 impl LookAtPlayer {
     pub fn new(distance: f32) -> Self {
+        Self::with_probability(distance, 0.02)
+    }
+
+    /// Looks at a nearby player with probability `probability` each AI step.
+    pub fn with_probability(distance: f32, probability: f32) -> Self {
         Self {
             distance,
             player: None,
             look_time: 0,
-            probability: 0.02,
+            probability,
             flags: Flags::LOOK,
             interval: None,
             countdown: 0,
+            only_horizontal: false,
         }
+    }
+
+    /// Keeps the same height as the mob instead of looking up or down.
+    pub fn only_horizontal(mut self) -> Self {
+        self.only_horizontal = true;
+        self
     }
 
     /// Looks at a player in range once every `min..=max` ticks spent near
@@ -101,7 +114,13 @@ impl Goal for LookAtPlayer {
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         if let Some(player) = self.player.and_then(|id| player(cx, id)) {
-            mob.look_at_point(eye(player.position, player.eye_height));
+            let target = if self.only_horizontal {
+                let eye = mob.eye_position();
+                [player.position[0], eye[1], player.position[2]]
+            } else {
+                eye(player.position, player.eye_height)
+            };
+            mob.look_at_point(target);
             self.look_time -= 1;
         }
     }
@@ -113,15 +132,30 @@ pub struct LookAtMob {
     pub(super) distance: f32,
     pub(super) target: Option<i32>,
     pub(super) look_time: i32,
+    pub(super) probability: f32,
+    pub(super) only_horizontal: bool,
 }
 
 impl LookAtMob {
     pub fn new(distance: f32) -> Self {
+        Self::with_probability(distance, 0.02)
+    }
+
+    /// Looks at another mob with probability `probability` each AI step.
+    pub fn with_probability(distance: f32, probability: f32) -> Self {
         Self {
             distance,
             target: None,
             look_time: 0,
+            probability,
+            only_horizontal: false,
         }
+    }
+
+    /// Keeps the same height as the mob instead of looking up or down.
+    pub fn only_horizontal(mut self) -> Self {
+        self.only_horizontal = true;
+        self
     }
 }
 
@@ -131,7 +165,7 @@ impl Goal for LookAtMob {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if cx.rng.r#gen::<f32>() >= 0.02 {
+        if cx.rng.r#gen::<f32>() >= self.probability {
             return false;
         }
         let from = mob.eye_position();
@@ -139,7 +173,11 @@ impl Goal for LookAtMob {
         self.target = cx
             .entities
             .iter()
-            .filter(|e| e.id != mob.base.id && e.kind != EntityType::Player && e.living.is_some())
+            .filter(|e| {
+                e.id != mob.base.id
+                    && e.kind != EntityType::Player
+                    && e.living.is_some_and(|l| l.alive)
+            })
             .map(|e| (tuff_core::world::distance_sq(from, e.position), e.id))
             .filter(|(d, _)| *d <= range * range)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -151,7 +189,8 @@ impl Goal for LookAtMob {
         let Some(target) = self.target.and_then(|id| entity(cx, id)) else {
             return false;
         };
-        mob.distance_sq(target.position) <= f64::from(self.distance * self.distance)
+        target.living.is_some_and(|l| l.alive)
+            && mob.distance_sq(target.position) <= f64::from(self.distance * self.distance)
             && self.look_time > 0
     }
 
@@ -165,7 +204,12 @@ impl Goal for LookAtMob {
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         if let Some(target) = self.target.and_then(|id| entity(cx, id)) {
-            mob.look_at_point(target.position);
+            let eye_height = if self.only_horizontal {
+                mob.eye_position()[1] - target.position[1]
+            } else {
+                target.living.map_or(0.0, |l| f64::from(l.eye_height))
+            };
+            mob.look_at_point(eye(target.position, eye_height));
             self.look_time -= 1;
         }
     }

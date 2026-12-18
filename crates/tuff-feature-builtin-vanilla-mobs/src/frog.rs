@@ -12,8 +12,7 @@ use tuff_vanilla_data::{Block, Item, tag, variant};
 
 use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{
-    Breed, Float, FollowParent, LookAtPlayer, MoveToBlock, Panic, RandomLookAround, RandomStroll,
-    Tempt,
+    Breed, Float, LookAtPlayer, MoveToBlock, Panic, RandomLookAround, RandomStroll, Tempt,
 };
 use super::long_jump::{LongJump, LongJumpSpec, Preference, default_landing};
 use super::navigation::NavKind;
@@ -51,10 +50,12 @@ fn pregnant(mob: &MobCore) -> bool {
 }
 
 fn supports_spawn(state: BlockState) -> bool {
-    tuff_datapack::tags::is(
-        tag::fluid::key::SUPPORTS_FROGSPAWN,
-        state.fluid_state().fluid(),
-    ) || tuff_datapack::tags::is(tag::block::key::SUPPORTS_FROGSPAWN, state.block())
+    (state.fluid_state().is_source()
+        && tuff_datapack::tags::is(
+            tag::fluid::key::SUPPORTS_FROGSPAWN,
+            state.fluid_state().fluid(),
+        ))
+        || tuff_datapack::tags::is(tag::block::key::SUPPORTS_FROGSPAWN, state.block())
 }
 
 fn spawn_site(pos: BlockPos, cx: &TickContext) -> Option<BlockPos> {
@@ -122,6 +123,15 @@ impl Goal for LayFrogspawn {
         cx.effects.push(Effect::SetBlock {
             pos: site,
             state: Block::Frogspawn.default_state(),
+        });
+        cx.effects.push(Effect::GameEvent {
+            event: tuff_core::world::game_event::GameEvent::BlockPlace,
+            position: [
+                f64::from(site.x) + 0.5,
+                f64::from(site.y) + 0.5,
+                f64::from(site.z) + 0.5,
+            ],
+            source: Some(mob.base.id),
         });
         mob.sound_as(
             SoundEvent::EntityFrogLaySpawn,
@@ -248,7 +258,6 @@ struct ShootTongue {
     phase: TonguePhase,
     timer: i32,
     until_repath: i32,
-    next_try: u64,
 }
 
 impl Goal for ShootTongue {
@@ -257,7 +266,7 @@ impl Goal for ShootTongue {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if cx.tick < self.next_try || mob.croaking {
+        if mob.croaking {
             return false;
         }
         let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
@@ -272,7 +281,6 @@ impl Goal for ShootTongue {
             mob.unreachable_until
                 .push((target.id, cx.tick + RETHINK_TICKS));
             mob.target = None;
-            self.next_try = cx.tick + RETHINK_TICKS;
         }
         reachable
     }
@@ -511,8 +519,7 @@ impl Species for Frog {
         goals.add(3, TryFindLand::default());
         goals.add(4, LayFrogspawn::new());
         goals.add(4, Breed::new(1.0).brain().unless(pregnant));
-        goals.add(5, Tempt::new(1.0, frog_food));
-        goals.add(6, FollowParent::new(1.1));
+        goals.add(5, Tempt::new(1.25, frog_food));
         goals.add(
             6,
             LongJump::new(LongJumpSpec {
@@ -534,7 +541,16 @@ impl Species for Frog {
             }),
         );
         goals.add(7, Croak::default());
-        goals.add(7, RandomStroll::with_interval(1.0, RandomStroll::INTERVAL));
+        goals.add(
+            7,
+            RandomStroll::with_interval(1.0, RandomStroll::INTERVAL)
+                .unless(|mob, _| mob.body.in_water),
+        );
+        goals.add(
+            7,
+            RandomStroll::swimming(0.75, RandomStroll::INTERVAL)
+                .unless(|mob, _| !mob.body.in_water),
+        );
         goals.add(8, LookAtPlayer::new(6.0));
         goals.add(9, RandomLookAround::default());
         core.goals = goals;
@@ -584,6 +600,10 @@ impl Species for Frog {
 
     fn eating_sound(&self, _core: &MobCore) -> Option<SoundEvent> {
         Some(SoundEvent::EntityFrogEat)
+    }
+
+    fn ambient_sound_interval(&self) -> i32 {
+        120
     }
 
     fn is_food<M: tuff_item::item::Mode>(&self, stack: &ItemStack<M>) -> bool {
@@ -797,6 +817,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,

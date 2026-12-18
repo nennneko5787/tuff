@@ -7,14 +7,16 @@
 //! broke the heart, it dies and twitches for 45 ticks first. A heartless
 //! (`/summon`ed) one is a plain one-hit hostile that still freezes.
 
+use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::entity::MobCategory;
 use tuff_vanilla_data::registry::{EntityType, ParticleType, SoundEvent};
 use tuff_vanilla_data::{Block, BlockState};
 
 use super::attack::MeleeAttack;
-use super::goal::GoalSelector;
-use super::goals::{LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goal::{Flags, Goal, GoalSelector};
+use super::goals::Float;
+use super::physics::block_pos;
 use super::target::{TargetView, view};
 use super::world::region::creaking_heart;
 use super::{Damage, MobCore, MobSounds, Species, data};
@@ -57,6 +59,9 @@ pub struct Creaking {
     /// Shows the spawn poof on its first tick (a heart just made it).
     poof: bool,
     owed_death: Option<Damage>,
+    /// The PlayerSensor's NEAREST_VISIBLE_ATTACKABLE_PLAYERS memory.
+    visible_attackable: Vec<i32>,
+    scan_countdown: i32,
 }
 
 impl Default for Creaking {
@@ -70,6 +75,8 @@ impl Default for Creaking {
             player_stuck: 0,
             poof: false,
             owed_death: None,
+            visible_attackable: Vec::new(),
+            scan_countdown: 0,
         }
     }
 }
@@ -212,29 +219,63 @@ impl Creaking {
         true
     }
 
-    /// Keeps its target to a player it can see and attack, picking the
-    /// nearest such one while active.
-    fn update_target(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+    fn scan_visible_attackable(core: &MobCore, cx: &TickContext) -> Vec<i32> {
         let range = core.follow_range();
-        let attackable = |core: &MobCore, target: &TargetView| {
-            target.is_player() && core.targetable_within(target, range, 1.0, true, cx)
-        };
-        if let Some(target) = core.target
-            && !view(cx, target).is_some_and(|t| attackable(core, &t))
-        {
-            core.target = None;
+        let mut players: Vec<(f64, i32)> = cx
+            .players
+            .iter()
+            .filter(|player| {
+                let target = TargetView::of_player(player);
+                player.id != core.base.id
+                    && core.targetable_within(
+                        &target,
+                        range,
+                        player.visibility(core.kind()),
+                        true,
+                        cx,
+                    )
+            })
+            .map(|player| (core.distance_sq(player.position), player.id))
+            .collect();
+        players.sort_by(|a, b| a.0.total_cmp(&b.0));
+        players.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Keeps its target to a player in the PlayerSensor's visible
+    /// attackable list, picking the nearest while active when it has none.
+    fn update_target(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.scan_countdown -= 1;
+        if self.scan_countdown <= 0 {
+            self.scan_countdown = 20;
+            self.visible_attackable = Self::scan_visible_attackable(core, cx);
+        }
+        if !self.can_move {
+            return;
+        }
+        if let Some(target) = core.target {
+            let valid = view(cx, target).is_some_and(|t| {
+                t.is_player()
+                    && self.visible_attackable.contains(&target)
+                    && core.can_attack(&t, cx)
+            });
+            if !valid
+                || core
+                    .navigation
+                    .cant_reach_since
+                    .is_some_and(|since| cx.tick.saturating_sub(since) > 200)
+            {
+                core.target = None;
+            }
         }
         if core.target.is_none() && self.active {
-            core.target = cx
-                .players
-                .iter()
-                .map(TargetView::of_player)
-                .filter(|t| attackable(core, t))
-                .min_by(|a, b| {
-                    core.distance_sq(a.position)
-                        .total_cmp(&core.distance_sq(b.position))
-                })
-                .map(|t| t.id);
+            if let Some(id) = self.visible_attackable.first().copied()
+                && let Some(target) = view(cx, id)
+                && target.is_player()
+                && core.can_attack(&target, cx)
+            {
+                core.target = Some(id);
+                core.navigation.cant_reach_since = None;
+            }
         }
     }
 
@@ -369,6 +410,290 @@ pub fn tear_down_particles(bounds: [f64; 6]) -> Packets {
     ])
 }
 
+#[derive(Debug, Clone, Copy)]
+struct IdleWalk {
+    entity: Option<i32>,
+    target: BlockPos,
+    last_target_pos: BlockPos,
+    speed: f64,
+    close_enough: i32,
+}
+
+fn look_targetable(mob: &MobCore, target: &TargetView, cx: &TickContext) -> bool {
+    if !target.alive {
+        return false;
+    }
+    let visibility = if target.is_player() {
+        cx.players
+            .iter()
+            .find(|p| p.id == target.id)
+            .map_or(1.0, |p| p.visibility(mob.kind()))
+    } else {
+        1.0
+    };
+    let range = (mob.follow_range() * visibility).max(2.0);
+    mob.distance_sq(target.position) <= range * range && mob.has_line_of_sight(target, cx)
+}
+
+fn consider_visible_living(
+    mob: &MobCore,
+    cx: &TickContext,
+    target: TargetView,
+    range_sq: f64,
+    best: &mut Option<(f64, i32)>,
+) {
+    let distance = mob.distance_sq(target.position);
+    if distance > range_sq || !look_targetable(mob, &target, cx) {
+        return;
+    }
+    if match *best {
+        Some((closest, _)) => distance < closest,
+        None => true,
+    } {
+        *best = Some((distance, target.id));
+    }
+}
+
+fn nearest_visible_living(mob: &MobCore, cx: &TickContext, range: f64) -> Option<i32> {
+    let range_sq = range * range;
+    let mut best: Option<(f64, i32)> = None;
+    for player in cx.players {
+        if player.id == mob.base.id {
+            continue;
+        }
+        consider_visible_living(mob, cx, TargetView::of_player(player), range_sq, &mut best);
+    }
+    for entity in cx.entities {
+        if entity.id == mob.base.id || !entity.living.is_some_and(|l| l.alive) {
+            continue;
+        }
+        if let Some(target) = view(cx, entity.id) {
+            consider_visible_living(mob, cx, target, range_sq, &mut best);
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// The creaking's idle activity: SetEntityLookTargetSometimes(8, 30..60),
+/// and the weighted RunOne of RandomStroll(0.3), walking to the look target
+/// at 0.3, and DoNothing(30..60). The core MoveToTargetSink moves it along
+/// the walk target, and the core LookAtTargetSink holds a look target 45..90
+/// ticks.
+#[derive(Debug, Default)]
+struct CreakingIdle {
+    look_target: Option<i32>,
+    look_time: i32,
+    look_ticker: i32,
+    walk: Option<IdleWalk>,
+    sink_active: bool,
+    sink_remaining: i32,
+    sink_cooldown: i32,
+    gate_running: bool,
+    gate_end: u64,
+}
+
+impl CreakingIdle {
+    fn reached(mob: &MobCore, target: BlockPos, close_enough: i32) -> bool {
+        let here = block_pos(mob.base.position);
+        (here.x - target.x).abs() + (here.y - target.y).abs() + (here.z - target.z).abs()
+            <= close_enough
+    }
+
+    fn block_distance_sq(a: BlockPos, b: BlockPos) -> f64 {
+        let (dx, dy, dz) = (
+            f64::from(a.x - b.x),
+            f64::from(a.y - b.y),
+            f64::from(a.z - b.z),
+        );
+        dx * dx + dy * dy + dz * dz
+    }
+
+    fn stop_walk(&mut self, mob: &mut MobCore, cx: &mut TickContext, walk: IdleWalk) {
+        if self.walk.is_some()
+            && !Self::reached(mob, walk.target, walk.close_enough)
+            && mob.navigation.is_stuck()
+        {
+            self.sink_cooldown = cx.rng.gen_range(0..40);
+        }
+        self.sink_active = false;
+        self.walk = None;
+        mob.navigation.stop();
+    }
+
+    fn tick_look(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(id) = self.look_target {
+            if let Some(target) = view(cx, id).filter(|target| look_targetable(mob, target, cx)) {
+                mob.look_at_point(target.eye);
+                self.look_time -= 1;
+                if self.look_time < 0 {
+                    self.look_target = None;
+                }
+            } else {
+                self.look_target = None;
+            }
+            return;
+        }
+        if let Some(id) = nearest_visible_living(mob, cx, 8.0) {
+            if self.look_ticker == 0 {
+                self.look_ticker = cx.rng.gen_range(30..=60) - 1;
+            } else {
+                self.look_ticker -= 1;
+                if self.look_ticker == 0 {
+                    self.look_target = Some(id);
+                    self.look_time = cx.rng.gen_range(45..=90);
+                }
+            }
+        }
+    }
+
+    fn tick_walk(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some(mut walk) = self.walk else {
+            return;
+        };
+        if let Some(id) = walk.entity {
+            let Some(target) = view(cx, id).filter(|target| target.alive) else {
+                self.stop_walk(mob, cx, walk);
+                return;
+            };
+            walk.target = block_pos(target.position);
+            self.walk = Some(walk);
+        }
+        if self.sink_active {
+            self.sink_remaining -= 1;
+            let moved = Self::block_distance_sq(walk.target, walk.last_target_pos) > 4.0;
+            if self.sink_remaining < 0
+                || Self::reached(mob, walk.target, walk.close_enough)
+                || mob.navigation.is_done()
+            {
+                self.stop_walk(mob, cx, walk);
+                return;
+            }
+            if moved
+                && let Some(path) = mob.create_path(walk.target, 0, false, cx)
+                && mob.move_along(Some(path), walk.speed, cx)
+            {
+                walk.last_target_pos = walk.target;
+                self.walk = Some(walk);
+            }
+            return;
+        }
+        if self.sink_cooldown > 0 {
+            self.sink_cooldown -= 1;
+            return;
+        }
+        if Self::reached(mob, walk.target, walk.close_enough) {
+            self.walk = None;
+            return;
+        }
+        let path = mob.create_path(walk.target, 0, false, cx);
+        if path.is_some() && mob.move_along(path, walk.speed, cx) {
+            self.sink_active = true;
+            self.sink_remaining = cx.rng.gen_range(150..=250);
+            walk.last_target_pos = walk.target;
+            self.walk = Some(walk);
+        } else {
+            self.sink_active = false;
+            self.walk = None;
+        }
+    }
+
+    fn tick_gate(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.gate_running {
+            if cx.tick > self.gate_end {
+                self.gate_running = false;
+            }
+            return;
+        }
+        let mut order: Vec<(u8, f64)> = [(0u8, 2i32), (1u8, 2i32), (2u8, 1i32)]
+            .into_iter()
+            .map(|(choice, weight)| {
+                let roll = f64::from(cx.rng.r#gen::<f32>());
+                (choice, -roll.powf(1.0 / f64::from(weight)))
+            })
+            .collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (choice, _) in order {
+            match choice {
+                0 => {
+                    if self.walk.is_none() {
+                        if let Some(target) = super::random_pos::land_pos(mob, 10, 7, cx) {
+                            let block = block_pos(target);
+                            self.walk = Some(IdleWalk {
+                                entity: None,
+                                target: block,
+                                last_target_pos: block,
+                                speed: 0.3,
+                                close_enough: 0,
+                            });
+                        }
+                        return;
+                    }
+                }
+                1 => {
+                    if self.walk.is_none()
+                        && let Some(id) = self.look_target
+                        && let Some(target) = view(cx, id).filter(|target| target.alive)
+                    {
+                        let block = block_pos(target.position);
+                        self.walk = Some(IdleWalk {
+                            entity: Some(id),
+                            target: block,
+                            last_target_pos: block,
+                            speed: 0.3,
+                            close_enough: 3,
+                        });
+                        return;
+                    }
+                }
+                2 => {
+                    let duration: i32 = cx.rng.gen_range(30..=60);
+                    self.gate_running = true;
+                    self.gate_end = cx.tick + duration as u64;
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Goal for CreakingIdle {
+    fn flags(&self) -> Flags {
+        Flags::MOVE | Flags::LOOK
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        mob.target.is_none()
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.can_use(mob, cx)
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(walk) = self.walk {
+            self.stop_walk(mob, cx, walk);
+        } else if self.sink_active {
+            self.sink_active = false;
+            mob.navigation.stop();
+        }
+        self.gate_running = false;
+        self.look_target = None;
+        self.look_time = 0;
+        self.look_ticker = 0;
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.tick_look(mob, cx);
+        self.tick_walk(mob, cx);
+        self.tick_gate(mob, cx);
+    }
+}
+
 impl Species for Creaking {
     fn brain_state(&self, core: &MobCore) -> crate::brain_debug::BrainState {
         let mut state = crate::brain_debug::BrainState {
@@ -413,15 +738,14 @@ impl Species for Creaking {
         core.navigation.can_float = true;
         core.navigation.can_pass_doors = true;
         let mut goals = GoalSelector::default();
+        goals.add(0, Float);
         goals.add(
             2,
             MeleeAttack::new(1.0, true)
                 .with_interval(|_| ATTACK_INTERVAL)
                 .with_on_hit(|core| core.signal = 1),
         );
-        goals.add(5, RandomStroll::water_avoiding(0.3));
-        goals.add(6, LookAtPlayer::new(8.0));
-        goals.add(6, RandomLookAround::default());
+        goals.add(5, CreakingIdle::default());
         core.goals = goals;
     }
 
@@ -603,6 +927,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 

@@ -75,6 +75,10 @@ impl Villager {
                 && e.id != core.base.id
                 && e.living.as_ref().is_some_and(|l| l.alive && l.age < 0)
                 && distance_sq(e.position, core.base.position) <= TAG_RANGE_SQ
+                && {
+                    let eye = e.living.as_ref().map_or(0.0, |l| f64::from(l.eye_height));
+                    core.can_see_point([e.position[0], e.position[1] + eye, e.position[2]], cx)
+                }
         })
     }
 
@@ -94,6 +98,10 @@ impl Villager {
             .filter(|e| e.kind == EntityType::Villager && e.id != core.base.id)
             .filter(|e| e.living.as_ref().is_some_and(|l| l.alive && l.age < 0))
             .filter(|e| distance_sq(e.position, core.base.position) <= TAG_RANGE_SQ)
+            .filter(|e| {
+                let eye = e.living.as_ref().map_or(0.0, |l| f64::from(l.eye_height));
+                core.can_see_point([e.position[0], e.position[1] + eye, e.position[2]], cx)
+            })
             .collect();
         if kids.is_empty() {
             return false;

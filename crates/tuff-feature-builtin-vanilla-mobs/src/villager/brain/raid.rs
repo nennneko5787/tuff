@@ -12,7 +12,7 @@ use tuff_vanilla_data::registry::Activity;
 use tuff_vanilla_data::registry::SoundEvent;
 use tuff_vanilla_data::{Block, Item};
 
-use super::{Villager, center, distance_sq};
+use super::{Place, Villager, center, distance_sq};
 use crate::MobCore;
 use crate::physics::block_pos;
 use crate::raid::{Phase, Raid, Raids};
@@ -138,7 +138,9 @@ impl Villager {
             return;
         };
         if cx.rng.r#gen::<f32>() > RING_CHANCE
-            && distance_sq(center(bell.pos), core.base.position) < RING_DISTANCE * RING_DISTANCE
+            && bell
+                .pos
+                .closer_than(block_pos(core.base.position), RING_DISTANCE)
             && (cx.block)(bell.pos).is_some_and(|s| s.block() == Block::Bell)
         {
             cx.effects.push(Effect::RingBell { pos: bell.pos });
@@ -148,10 +150,15 @@ impl Villager {
             return;
         }
         if cx.rng.gen_range(0..8) < 6 {
-            let here = block_pos(core.base.position);
-            if super::manhattan(bell.pos, here) > GATHER_CLOSE {
-                core.move_to_block(bell.pos, GATHER_CLOSE, GATHER_SPEED, cx);
-            }
+            self.go_to(
+                core,
+                cx,
+                Place::MeetingPoint,
+                GATHER_CLOSE,
+                150,
+                GATHER_SPEED,
+                200,
+            );
         } else if let Some(target) = random_pos::land_pos(core, 10, 7, cx) {
             core.move_to_position(target, GATHER_SPEED, cx);
         }
@@ -162,9 +169,8 @@ impl Villager {
             self.celebrate(core, cx);
             return;
         }
-        let here = block_pos(core.base.position);
         if let Some(place) = self.brain.raid.hiding
-            && distance_sq(center(place), core.base.position) < HIDE_CLOSE * HIDE_CLOSE + 1.0
+            && distance_sq(center(place), core.base.position) < HIDE_CLOSE * HIDE_CLOSE
         {
             core.navigation.stop();
             return;
@@ -172,13 +178,13 @@ impl Villager {
         if !core.navigation.is_done() {
             return;
         }
-        let Some(place) = self.hiding_place(core, cx, HIDE_RADIUS) else {
+        let Some(place) = self.hiding_place(core, cx, HIDE_RADIUS, HIDE_CLOSE as i32) else {
             return;
         };
         self.end_interaction();
         self.brain.breeding = None;
         self.brain.raid.hiding = Some(place);
-        if super::manhattan(place, here) > HIDE_CLOSE as i32 {
+        if distance_sq(center(place), core.base.position) >= HIDE_CLOSE * HIDE_CLOSE {
             core.move_to_block(place, HIDE_CLOSE as i32, HIDE_SPEED, cx);
         }
     }

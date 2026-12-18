@@ -483,6 +483,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: false,
             item: None,
@@ -517,6 +518,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 

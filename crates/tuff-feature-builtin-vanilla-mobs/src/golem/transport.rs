@@ -233,7 +233,7 @@ impl TransportItems {
     /// Lets go of the chest: the lid closes and the golem is idle again.
     pub(super) fn drop_target(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         self.close_lid(cx);
-        mob.signal = STATE_IDLE;
+        set_state(mob, STATE_IDLE);
         self.target = None;
         self.outcome = None;
         self.stage = Stage::Travelling;
@@ -400,7 +400,7 @@ impl TransportItems {
                 open: true,
             });
             self.open = Some(target);
-            mob.signal = state;
+            set_state(mob, state);
         }
         if self.elapsed == SOUND_TICK {
             mob.sound(sound, 1.0, 1.0, cx);
@@ -514,7 +514,7 @@ impl Goal for TransportItems {
             Stage::Interacting => {
                 if !Self::within(mob, target, CONTINUE_DISTANCE, middle) {
                     self.close_lid(cx);
-                    mob.signal = STATE_IDLE;
+                    set_state(mob, STATE_IDLE);
                     self.outcome = None;
                     self.stage = Stage::Travelling;
                     self.elapsed = 0;

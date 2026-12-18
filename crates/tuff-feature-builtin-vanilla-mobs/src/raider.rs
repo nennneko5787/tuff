@@ -97,7 +97,7 @@ pub fn make_raider(core: &mut MobCore, can_be_leader: bool, celebrate_sound: Sou
 
 /// The standard raider goals every raid mob adds after its own.
 pub fn add_goals(goals: &mut super::goal::GoalSelector) {
-    goals.add(1, ObtainRaidLeaderBanner);
+    goals.add(1, ObtainRaidLeaderBanner::default());
     goals.add(3, PathfindToRaid);
     goals.add(4, MoveThroughVillage::default());
     goals.add(4, LongDistancePatrol::default());
@@ -651,32 +651,78 @@ impl Goal for MoveThroughVillage {
 
 /// A raider of a wave that has no leader walks to a dropped ominous
 /// banner and puts it on.
-#[derive(Debug)]
-struct ObtainRaidLeaderBanner;
+#[derive(Debug, Default)]
+struct ObtainRaidLeaderBanner {
+    unreachable: std::collections::HashMap<i32, u64>,
+    path: Option<super::path::Path>,
+    pursued: Option<i32>,
+}
+
+const BANNER_SEARCH_HEIGHT: f64 = 8.0;
+const BANNER_UNREACHABLE_TICKS: u64 = 600;
+const BANNER_PICKUP_DISTANCE: f64 = 1.414;
 
 impl ObtainRaidLeaderBanner {
-    fn banner(mob: &MobCore, cx: &mut TickContext) -> Option<(i32, [f64; 3], [f64; 6])> {
-        let state = mob.raider.as_ref()?;
-        let raid = current_raid(mob, cx)?;
+    fn cannot_pick_up_banner(mob: &MobCore, cx: &mut TickContext) -> bool {
+        let Some(state) = mob.raider.as_ref() else {
+            return true;
+        };
+        let Some(raid) = current_raid(mob, cx) else {
+            return true;
+        };
         if !raid.is_active()
+            || raid.is_over()
             || !state.can_be_leader
-            || raid.has_leader(state.wave)
             || mob
                 .equipment
                 .get(EquipmentSlot::Head)
                 .is_some_and(is_ominous_banner)
+            || raid.has_leader(state.wave)
         {
-            return None;
+            return true;
         }
-        let area = super::physics::inflate(mob.bounds(), [16.0, 8.0, 16.0]);
-        cx.entities
+        false
+    }
+
+    fn find_banner(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if Self::cannot_pick_up_banner(mob, cx) {
+            return false;
+        }
+        let follow_range = mob.follow_range();
+        let area = super::physics::inflate(
+            mob.bounds(),
+            [follow_range, BANNER_SEARCH_HEIGHT, follow_range],
+        );
+        let candidates: Vec<(i32, [f64; 3])> = cx
+            .entities
             .iter()
-            .find(|e| {
+            .filter(|e| {
                 e.ominous_banner
                     && e.item.is_some_and(|(_, _, free)| free)
                     && super::physics::intersects(area, e.bounds)
             })
-            .map(|e| (e.id, e.position, e.bounds))
+            .map(|e| (e.id, e.position))
+            .collect();
+        let mut unreachable = std::collections::HashMap::new();
+        for (id, position) in candidates {
+            if let Some(&until) = self.unreachable.get(&id)
+                && cx.tick < until
+            {
+                unreachable.insert(id, until);
+                continue;
+            }
+            if let Some(path) = mob.create_path(block_pos(position), 1, false, cx)
+                && path.reached
+            {
+                self.path = Some(path);
+                self.pursued = Some(id);
+                self.unreachable = unreachable;
+                return true;
+            }
+            unreachable.insert(id, cx.tick + BANNER_UNREACHABLE_TICKS);
+        }
+        self.unreachable = unreachable;
+        false
     }
 }
 
@@ -686,25 +732,43 @@ impl Goal for ObtainRaidLeaderBanner {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        mob.is_alive() && Self::banner(mob, cx).is_some()
+        mob.is_alive() && self.find_banner(mob, cx)
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        self.can_use(mob, cx)
+        let Some(id) = self.pursued else {
+            return false;
+        };
+        if mob.navigation.is_done() {
+            return false;
+        }
+        if !cx.entities.iter().any(|e| e.id == id) {
+            return false;
+        }
+        !Self::cannot_pick_up_banner(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(path) = self.path.clone() {
+            mob.move_along(Some(path), 1.15, cx);
+        }
+    }
+
+    fn stop(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.path = None;
+        self.pursued = None;
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some((id, position, bounds)) = Self::banner(mob, cx) else {
+        let Some(id) = self.pursued else {
             return;
         };
-        if super::physics::intersects(
-            super::physics::inflate(mob.bounds(), [1.0, 0.0, 1.0]),
-            bounds,
-        ) {
+        let Some(position) = cx.entities.iter().find(|e| e.id == id).map(|e| e.position) else {
+            return;
+        };
+        if mob.distance_sq(position) < BANNER_PICKUP_DISTANCE * BANNER_PICKUP_DISTANCE {
             cx.effects.push(Effect::TakeItem { item: id, count: 1 });
             mob.navigation.stop();
-        } else {
-            mob.move_to_entity(position, 1.15, cx);
         }
     }
 }
@@ -718,6 +782,7 @@ pub fn took_banner<M: tuff_item::item::Mode>(core: &mut MobCore, stack: &ItemSta
         return false;
     };
     state.patrol_leader = true;
+    state.patrolling = true;
     state.announce_leader = true;
     wear_banner(core);
     core.persistence_required = true;
@@ -765,7 +830,7 @@ impl Goal for Celebrate {
             let pitch = mob.voice_pitch(cx.rng);
             mob.sound(sound, 1.0, pitch, cx);
         }
-        if cx.rng.gen_range(0..reduced_delay(50)) == 0 {
+        if cx.rng.gen_range(0..reduced_delay(50)) == 0 && mob.base.vehicle.is_none() {
             mob.jump.jump = true;
         }
     }
@@ -945,7 +1010,6 @@ impl HoldGroundAttack {
     }
 
     fn shout(mob: &MobCore, cx: &mut TickContext, target: i32) {
-        let [x, y, z] = mob.base.position;
         let nearby: Vec<i32> = cx
             .entities
             .iter()
@@ -953,9 +1017,10 @@ impl HoldGroundAttack {
                 e.id != mob.base.id
                     && is_raider(e.kind)
                     && e.living.is_some_and(|l| l.alive)
-                    && (e.position[0] - x).abs() <= 8.0
-                    && (e.position[1] - y).abs() <= 8.0
-                    && (e.position[2] - z).abs() <= 8.0
+                    && (e.position[0] - mob.base.position[0]).abs() <= 8.0
+                    && (e.position[1] - mob.base.position[1]).abs() <= 8.0
+                    && (e.position[2] - mob.base.position[2]).abs() <= 8.0
+                    && mob.distance_sq(e.position) <= 8.0 * 8.0
             })
             .map(|e| e.id)
             .collect();
@@ -964,6 +1029,18 @@ impl HoldGroundAttack {
                 target: id,
                 notice: tuff_core::world::entity::Notice::Alert { attacker: target },
             });
+        }
+    }
+
+    fn ambient_sound(kind: EntityType) -> Option<SoundEvent> {
+        match kind {
+            EntityType::Pillager => Some(SoundEvent::EntityPillagerAmbient),
+            EntityType::Vindicator => Some(SoundEvent::EntityVindicatorAmbient),
+            EntityType::Evoker => Some(SoundEvent::EntityEvokerAmbient),
+            EntityType::Illusioner => Some(SoundEvent::EntityIllusionerAmbient),
+            EntityType::Witch => Some(SoundEvent::EntityWitchAmbient),
+            EntityType::Ravager => Some(SoundEvent::EntityRavagerAmbient),
+            _ => None,
         }
     }
 }
@@ -977,10 +1054,13 @@ impl Goal for HoldGroundAttack {
         let Some(state) = mob.raider.as_ref() else {
             return false;
         };
-        let hurt_by_player = mob
-            .last_hurt_by_mob
-            .and_then(|(id, _)| super::target::view(cx, id))
-            .is_some_and(|t| t.is_player());
+        let hurt_by_player = mob.last_hurt_by_mob.is_some_and(|(id, _)| {
+            cx.players.iter().any(|p| p.id == id)
+                || cx
+                    .entities
+                    .iter()
+                    .any(|e| e.id == id && e.kind == EntityType::Player)
+        });
         state.raid.is_none()
             && state.patrolling
             && mob.target.is_some()
@@ -1007,11 +1087,17 @@ impl Goal for HoldGroundAttack {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
+        let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
             return;
         };
         if mob.distance_sq(target.position) > self.hostile_radius_sq {
             mob.look.set_look_at(target.eye, 30.0, 30.0);
+            if cx.rng.gen_range(0..50) == 0
+                && let Some(sound) = Self::ambient_sound(mob.kind())
+            {
+                let pitch = mob.voice_pitch(cx.rng);
+                mob.sound(sound, 1.0, pitch, cx);
+            }
         } else {
             mob.set_aggressive(true);
         }

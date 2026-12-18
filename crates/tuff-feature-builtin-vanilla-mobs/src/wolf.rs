@@ -4,7 +4,7 @@
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::item::DyeColor;
-use tuff_vanilla_data::registry::{Attribute, EntityType};
+use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
 use tuff_vanilla_data::tag;
 
 use super::animal::untamed;
@@ -194,11 +194,20 @@ impl Species for Wolf {
         core.set_attribute_base(Attribute::MaxHealth, UNTAMED_MAX_HEALTH);
         let mut goals = GoalSelector::default();
         goals.add(1, super::goals::Float::new(core));
-        goals.add(1, Panic::new(1.5));
+        goals.add(
+            1,
+            Panic::new(1.5).caused_by("minecraft:panic_environmental_causes"),
+        );
         goals.add(2, Sit);
         goals.add(
             3,
-            AvoidPlayer::entities(&[EntityType::Llama], 24.0, 1.5, 1.5).only_if(wild),
+            AvoidPlayer::entities(
+                &[EntityType::Llama, EntityType::TraderLlama],
+                24.0,
+                1.5,
+                1.5,
+            )
+            .only_if(wild),
         );
         goals.add(4, LeapAtTarget::new(0.4));
         goals.add(5, MeleeAttack::new(1.0, true));
@@ -344,29 +353,35 @@ impl Species for Wolf {
         let stack = interaction.stack.as_deref();
         let owned = core.is_owner(interaction.player_uuid);
         if core.tame.as_ref().is_some_and(|t| t.is_tamed()) {
-            if owned
-                && let Some(stack) = stack
+            if let Some(stack) = stack
                 && core_owned_food(stack)
                 && core.health < core.max_health()
             {
-                core.heal(HEAL_AMOUNT);
+                let heal = stack
+                    .item()
+                    .food()
+                    .map_or(HEAL_AMOUNT, |food| food.nutrition as f32 * HEAL_AMOUNT);
+                core.heal(heal);
                 return Some(HandEffect::Consume(1));
             }
+            if !owned {
+                return None;
+            }
             if let Some(stack) = stack
-                && owned
                 && stack.item().dye().is_some()
                 && tuff_datapack::tags::is(tag::item::key::WOLF_COLLAR_DYES, stack.item())
             {
                 let color = stack.item().dye()?;
-                if color == self.collar {
-                    return None;
+                if color != self.collar {
+                    self.collar = color;
+                    core.changed(COLLAR);
+                    core.sound(SoundEvent::ItemDyeUse, 1.0, 1.0, cx);
+                    return Some(HandEffect::Consume(1));
                 }
-                self.collar = color;
-                return Some(HandEffect::Consume(1));
             }
-            if owned && let Some(stack) = stack {
+            if let Some(stack) = stack {
                 use tuff_vanilla_data::item::EquipmentSlot;
-                let sitting = core.tame.as_ref().is_some_and(|t| t.sitting);
+                let sitting = core.tame.as_ref().is_some_and(|t| t.pose);
                 let worn = core.equipment.get(EquipmentSlot::Body).is_some();
                 if stack.item() == tuff_vanilla_data::Item::WolfArmor && !worn && !core.is_baby() {
                     let armor = interaction.hand.take(1)?;
@@ -390,14 +405,17 @@ impl Species for Wolf {
                     return Some(HandEffect::Consume(1));
                 }
             }
-            if owned && stack.is_none() {
-                let sitting = !core.tame.as_ref().is_some_and(|t| t.sitting);
-                core.set_sitting(sitting);
-                core.navigation.stop();
-                core.target = None;
-                return Some(HandEffect::None);
+            if let Some(stack) = stack
+                && animal_fallback_consumes(core, stack.item())
+            {
+                return None;
             }
-            return None;
+            let sitting = !core.tame.as_ref().is_some_and(|t| t.sitting);
+            core.set_sitting(sitting);
+            core.jump.jump = false;
+            core.navigation.stop();
+            core.target = None;
+            return Some(HandEffect::None);
         }
         if let Some(stack) = stack
             && stack.item() == tuff_vanilla_data::Item::Bone
@@ -471,6 +489,31 @@ impl Wolf {
 
 fn core_owned_food<M: tuff_item::item::Mode>(stack: &ItemStack<M>) -> bool {
     wolf_food(stack.item())
+}
+
+/// Whether the shared `Animal.mobInteract` fallback would consume the stack:
+/// a golden dandelion locks or unlocks a baby's age, a spawn egg produces a
+/// baby, and food starts love or speeds a baby's growth.
+fn animal_fallback_consumes(core: &MobCore, item: tuff_vanilla_data::Item) -> bool {
+    if item == tuff_vanilla_data::Item::GoldenDandelion
+        && core.is_baby()
+        && core.age.as_ref().is_some_and(|a| a.lock_cooldown == 0)
+        && !tuff_core::world::entity_in_tag(core.base.kind, "cannot_be_age_locked")
+    {
+        return true;
+    }
+    if core.age.is_some() && item.spawns_entity() == Some(core.base.kind) {
+        return true;
+    }
+    if core.love.is_none() || !wolf_food(item) {
+        return false;
+    }
+    let age = core.age.as_ref().map_or(0, |a| a.age);
+    (age == 0 && core.love.as_ref().is_some_and(|love| love.ticks <= 0))
+        || core
+            .age
+            .as_ref()
+            .is_some_and(super::animal::Age::can_age_up)
 }
 
 /// Registers the wolf's loader.
@@ -688,10 +731,9 @@ mod tests {
             let dyed = wolf.interact(core, &interaction(1, Some(Item::BlueDye)), cx);
             assert!(matches!(dyed, Some(HandEffect::Consume(1))));
             assert_eq!(wolf.collar, DyeColor::Blue);
-            assert!(
-                wolf.interact(core, &interaction(1, Some(Item::BlueDye)), cx)
-                    .is_none()
-            );
+            let same = wolf.interact(core, &interaction(1, Some(Item::BlueDye)), cx);
+            assert!(matches!(same, Some(HandEffect::None)));
+            assert!(!core.tame.as_ref().unwrap().sitting);
 
             let worn = wolf.interact(core, &interaction(1, Some(Item::WolfArmor)), cx);
             assert!(matches!(worn, Some(HandEffect::None)));
@@ -701,13 +743,12 @@ mod tests {
                 .get_mut(EquipmentSlot::Body)
                 .unwrap()
                 .set_damage(40);
-            core.set_sitting(false);
             let scute = Some(Item::ArmadilloScute);
             assert!(
                 wolf.interact(core, &interaction(1, scute), cx)
                     .is_none_or(|e| !matches!(e, HandEffect::Consume(_)))
             );
-            core.set_sitting(true);
+            core.set_sitting_pose(true);
             let repaired = wolf.interact(core, &interaction(1, scute), cx);
             assert!(matches!(repaired, Some(HandEffect::Consume(1))));
             assert!(core.equipment.get(EquipmentSlot::Body).unwrap().damage() < 40);
@@ -808,6 +849,7 @@ mod tests {
             last_hurt_mob,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 
@@ -835,6 +877,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,

@@ -12,7 +12,9 @@ use tuff_core::world::game_event::{Emission, GameEvent};
 use tuff_core::world::inventory::Inventory;
 use tuff_core::world::region_api::{BlockAction, PlayerBlockAction, RegionHooks, RegionWorld};
 use tuff_core::world::session::PlayerSession;
-use tuff_core::world::session::hooks::{HookFuture, PacketInterceptor, SessionHooks, Verdict};
+use tuff_core::world::session::hooks::{
+    AnnouncementFuture, PacketInterceptor, SessionHooks, Verdict,
+};
 use tuff_world_model::{BlockPos as WorldBlockPos, Face};
 
 use std::sync::Arc;
@@ -278,23 +280,29 @@ fn source_player(source: &Source, shared: &Shared) -> Player {
 pub struct Sessions;
 
 impl SessionHooks for Sessions {
-    fn joined<'a>(&'a self, session: &'a mut PlayerSession) -> HookFuture<'a> {
+    fn join_announcement<'a>(&'a self, session: &'a mut PlayerSession) -> AnnouncementFuture<'a> {
         Box::pin(async move {
-            if let Some(host) = session.shared.services.get::<WasmHost>()
-                && host.listens(EventKinds::JOIN)
-            {
-                let player = player(session);
-                host.event(Event::Join(player.to_wit()), Some(player));
-            }
+            let shared = session.shared.clone();
+            let player = player(session);
+            let timeout = event_timeout(session);
+            let Some(host) = shared.services.get::<WasmHost>() else {
+                return true;
+            };
+            host.decide_event(Event::Join(player.to_wit()), Some(player), timeout)
+                .await
+                != Some(true)
         })
     }
 
-    fn leaving<'a>(&'a self, session: &'a mut PlayerSession) -> HookFuture<'a> {
+    fn leave_announcement<'a>(&'a self, session: &'a mut PlayerSession) -> AnnouncementFuture<'a> {
         Box::pin(async move {
             let shared = session.shared.clone();
-            if let Some(host) = shared.services.get::<WasmHost>() {
-                host.left(player(session)).await;
-            }
+            let player = player(session);
+            let timeout = event_timeout(session);
+            let Some(host) = shared.services.get::<WasmHost>() else {
+                return true;
+            };
+            host.decide_leave(player, timeout).await != Some(true)
         })
     }
 

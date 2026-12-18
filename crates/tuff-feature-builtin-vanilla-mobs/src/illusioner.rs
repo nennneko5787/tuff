@@ -15,7 +15,7 @@ use tuff_vanilla_data::item::EquipmentSlot;
 use tuff_vanilla_data::registry::{EntityType, MobEffect, SoundEvent};
 
 use super::goal::GoalSelector;
-use super::goals::{AvoidPlayer, LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goals::{AvoidPlayer, Float, LookAtMob, LookAtPlayer, RandomLookAround, RandomStroll};
 use super::illager::{self, CastSpell};
 use super::raider;
 use super::ranged::RangedBowAttack;
@@ -83,12 +83,16 @@ impl Species for Illusioner {
     fn configure(core: &mut MobCore) {
         core.make_monster();
         let mut goals = GoalSelector::default();
+        goals.add(0, Float::new(core));
         goals.add(3, AvoidPlayer::entities(illager::CREAKING, 8.0, 1.0, 1.2));
-        goals.add(1, HurtByTarget::new(&[]).alerting(illager::RAIDERS));
+        goals.add(
+            1,
+            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Illusioner]),
+        );
         goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
         illager::add_villager_targets(&mut goals, 3, false, false);
         goals.add(
-            1,
+            4,
             CastSpell::new(
                 illager::spell::DISAPPEAR,
                 MIRROR_CASTING,
@@ -100,7 +104,7 @@ impl Species for Illusioner {
             .when(not_already_invisible),
         );
         goals.add(
-            1,
+            5,
             CastSpell::new(
                 illager::spell::BLINDNESS,
                 BLINDNESS_CASTING,
@@ -113,7 +117,7 @@ impl Species for Illusioner {
             .once_per_target(),
         );
         goals.add(
-            2,
+            6,
             RangedBowAttack::new(
                 0.5,
                 |_| BOW_INTERVAL,
@@ -121,8 +125,9 @@ impl Species for Illusioner {
                 SoundEvent::EntitySkeletonShoot,
             ),
         );
-        goals.add(8, RandomStroll::water_avoiding(0.6));
-        goals.add(9, LookAtPlayer::new(3.0));
+        goals.add(8, RandomStroll::with_interval(0.6, RandomStroll::INTERVAL));
+        goals.add(9, LookAtPlayer::with_probability(3.0, 1.0));
+        goals.add(10, LookAtMob::new(8.0));
         goals.add(9, RandomLookAround::default());
         raider::add_goals(&mut goals);
         core.goals = goals;

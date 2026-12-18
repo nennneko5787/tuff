@@ -24,8 +24,16 @@ use tuff_world_model::BlockPos;
 /// What an async hook returns.
 pub type HookFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
+/// What a hook deciding whether to keep a vanilla join/leave announcement
+/// returns: `false` suppresses that announcement.
+pub type AnnouncementFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 fn done<'a>() -> HookFuture<'a> {
     Box::pin(async {})
+}
+
+fn announce<'a>() -> AnnouncementFuture<'a> {
+    Box::pin(async { true })
 }
 
 /// What an interceptor decides about one serverbound packet.
@@ -190,6 +198,13 @@ pub trait SessionHooks: Send + Sync {
         done()
     }
 
+    /// Whether the vanilla yellow join announcement should still be sent
+    /// after `joined`. Plugins receive the `join` event here and may cancel
+    /// it to suppress the announcement, or cancel and broadcast their own.
+    fn join_announcement<'a>(&'a self, _session: &'a mut PlayerSession) -> AnnouncementFuture<'a> {
+        announce()
+    }
+
     /// Whether the player may be hurt by `source` at all; any hook saying
     /// no cancels the damage before it lands.
     fn allows_player_hurt(&self, _session: &PlayerSession, _source: &DamageSource) -> bool {
@@ -310,6 +325,13 @@ pub trait SessionHooks: Send + Sync {
     fn leaving<'a>(&'a self, _session: &'a mut PlayerSession) -> HookFuture<'a> {
         done()
     }
+
+    /// Whether the vanilla yellow leave announcement should still be sent.
+    /// Plugins receive the `leave` event here and may cancel it to suppress
+    /// the announcement, or cancel and broadcast their own.
+    fn leave_announcement<'a>(&'a self, _session: &'a mut PlayerSession) -> AnnouncementFuture<'a> {
+        announce()
+    }
 }
 
 /// How a player takes damage (armor, shields, enchantments, ...). Core
@@ -404,11 +426,33 @@ impl PlayerSession {
         }
     }
 
+    pub async fn join_announcement_hooks(&mut self) -> bool {
+        let hooks = self.shared.session_hooks.clone();
+        let mut announce = true;
+        for hook in hooks.iter() {
+            if !hook.join_announcement(self).await {
+                announce = false;
+            }
+        }
+        announce
+    }
+
     pub async fn leaving_hooks(&mut self) {
         let hooks = self.shared.session_hooks.clone();
         for hook in hooks.iter() {
             hook.leaving(self).await;
         }
+    }
+
+    pub async fn leave_announcement_hooks(&mut self) -> bool {
+        let hooks = self.shared.session_hooks.clone();
+        let mut announce = true;
+        for hook in hooks.iter() {
+            if !hook.leave_announcement(self).await {
+                announce = false;
+            }
+        }
+        announce
     }
 
     pub fn item_action_hooks(&self, action: ItemAction, stack: tuff_item::item::AnyItem<'_>) {

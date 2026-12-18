@@ -1,7 +1,7 @@
-//! Entry names of the data-driven registries defined by the built-in data
-//! pack. Their network IDs are assigned by the order the server sends them in,
-//! so only names are generated. Which ones are synchronized to clients, and
-//! in what order, comes from `build/NetworkRegistries.java`.
+//! Entry names and network NBT of the data-driven registries defined by the
+//! built-in data pack. Their network IDs are assigned by the order the server
+//! sends them in. Which ones are synchronized to clients, their order and
+//! their entries' NBT come from `build/NetworkRegistries.java`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -9,35 +9,34 @@ use std::fmt::Write;
 use anyhow::{Result, bail, ensure};
 
 use crate::input::Input;
+use crate::input::NetworkRegistry;
 use crate::names::{self, shouty, str_literal, strip_namespace};
 
-fn synchronized(input: &Input) -> Result<Vec<&str>> {
-    let mut keys: Vec<&str> = Vec::new();
-    for line in input.network_registries.lines() {
-        let Some(key) = line.strip_prefix("synchronized ") else {
-            bail!("unexpected NetworkRegistries.java line: {line:?}");
-        };
-        let Some(registry) = input.datapack.registries.get(key) else {
+fn synchronized(input: &Input) -> Result<Vec<&NetworkRegistry>> {
+    let mut registries: Vec<&NetworkRegistry> = Vec::new();
+    for registry in &input.network_registries {
+        let key = registry.key.as_str();
+        let Some(data) = input.datapack.registries.get(key) else {
             bail!("synchronized registry {key} is not in datapack.json");
         };
         ensure!(
-            registry.elements && !registry.stable,
+            data.elements && !data.stable,
             "synchronized registry {key} is not a data-driven registry \
              (elements: {}, stable: {})",
-            registry.elements,
-            registry.stable,
+            data.elements,
+            data.stable,
         );
         ensure!(
-            !keys.contains(&key),
+            !registries.iter().any(|listed| listed.key == key),
             "synchronized registry {key} is listed twice"
         );
-        keys.push(key);
+        registries.push(registry);
     }
     ensure!(
-        !keys.is_empty(),
+        !registries.is_empty(),
         "NetworkRegistries.java listed no synchronized registries"
     );
-    Ok(keys)
+    Ok(registries)
 }
 
 const NON_EMPTY: &[&str] = &[
@@ -56,7 +55,7 @@ const NON_EMPTY: &[&str] = &[
     "minecraft:painting_variant",
 ];
 
-pub fn generate(input: &Input) -> Result<String> {
+pub fn generate(input: &Input) -> Result<(String, Vec<u8>)> {
     let synchronized = synchronized(input)?;
     let mut registries: BTreeMap<&str, Vec<(String, u64)>> = input
         .datapack
@@ -102,18 +101,47 @@ pub fn generate(input: &Input) -> Result<String> {
             anyhow::ensure!(!entries.is_empty(), "Registry {key} must be non-empty");
         }
     }
+    let mut network_data = Vec::new();
+    let mut network_offsets: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for registry in &synchronized {
+        let key = registry.key.as_str();
+        let entries = registries.get(key).expect("key from datapack.json");
+        ensure!(
+            entries.len() == registry.entries.len()
+                && entries
+                    .iter()
+                    .zip(&registry.entries)
+                    .all(|((id, _), dumped)| id == &dumped.id),
+            "NetworkRegistries.java entries for {key} do not match the built-in data pack"
+        );
+        let mut offsets = Vec::with_capacity(entries.len() + 1);
+        offsets
+            .push(u32::try_from(network_data.len()).expect("network registry data fits in 4 GiB"));
+        for entry in &registry.entries {
+            network_data.extend_from_slice(&entry.data);
+            offsets.push(
+                u32::try_from(network_data.len()).expect("network registry data fits in 4 GiB"),
+            );
+        }
+        network_offsets.insert(key, offsets);
+    }
     let consts = names::unique(registries.keys().copied(), shouty)?;
     let mut out = String::new();
     for ((key, entries), name) in registries.iter().zip(&consts) {
         let quoted: Vec<_> = entries.iter().map(|(e, _)| str_literal(e)).collect();
         let hashes: Vec<_> = entries.iter().map(|(_, h)| format!("{h:#x}")).collect();
+        let offsets: Vec<String> = network_offsets
+            .get(key)
+            .map(|offsets| offsets.iter().map(u32::to_string).collect())
+            .unwrap_or_default();
         writeln!(
             out,
-            "pub const {name}: DataRegistry = DataRegistry {{ key: {}, synchronized: {}, entries: &[{}], hashes: &[{}] }};",
+            "pub const {name}: DataRegistry = DataRegistry {{ key: {}, synchronized: {}, entries: &[{}], hashes: &[{}], network_offsets: &[{}] }};",
             str_literal(key),
-            synchronized.contains(key),
+            synchronized.iter().any(|registry| registry.key == *key),
             quoted.join(", "),
             hashes.join(", "),
+            offsets.join(", "),
         )?;
     }
     writeln!(
@@ -124,7 +152,7 @@ pub fn generate(input: &Input) -> Result<String> {
     let by_key: BTreeMap<&str, &String> = registries.keys().copied().zip(&consts).collect();
     let sent: Vec<&str> = synchronized
         .iter()
-        .map(|key| by_key[key].as_str())
+        .map(|registry| by_key[registry.key.as_str()].as_str())
         .collect();
     writeln!(
         out,
@@ -135,7 +163,8 @@ pub fn generate(input: &Input) -> Result<String> {
         out,
         "pub const REQUIRED_FIELDS: &[(&str, &[(&str, FieldKind)])] = &["
     )?;
-    for key in &synchronized {
+    for registry in &synchronized {
+        let key = registry.key.as_str();
         let fields = shapes
             .get(key)
             .map(|e| required_fields(e))
@@ -157,7 +186,7 @@ pub fn generate(input: &Input) -> Result<String> {
         "pub const LIST_ENTRIES: &[&str] = &[{}];",
         lists.join(", ")
     )?;
-    Ok(out)
+    Ok((out, network_data))
 }
 
 /// The top-level fields every built-in entry has (a dispatched registry

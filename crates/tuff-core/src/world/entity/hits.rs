@@ -39,6 +39,8 @@ pub struct NearbyPlayer<'a> {
     /// A tamed parrot may land on its shoulder.
     pub perchable: bool,
     pub sprinting: bool,
+    /// How much it resists being knocked back (0 none, 1 immune).
+    pub knockback_resistance: f64,
 }
 
 impl NearbyPlayer<'_> {

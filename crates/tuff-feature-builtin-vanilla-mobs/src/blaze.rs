@@ -188,6 +188,13 @@ impl Species for Blaze {
         if core.is_alive() && (core.body.in_water || rained_on) {
             core.hurt_later(1.0, &damage_type::DROWN);
         }
+    }
+
+    fn custom_ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        // Vanilla's aiStep damps a fall before the server AI step and its
+        // customServerAiStep adjusts height offset and lifts toward a higher
+        // target after goals and before the move control; both run here,
+        // before travel.
         if !core.base.on_ground && core.base.velocity[1] < 0.0 {
             core.base.velocity[1] *= 0.6;
         }

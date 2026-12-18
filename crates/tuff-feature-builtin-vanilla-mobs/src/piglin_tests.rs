@@ -1,4 +1,5 @@
 use super::*;
+use crate::target::NearestAttackableEntity;
 use rand::SeedableRng;
 use tuff_core::world::entity::EntitySummary;
 
@@ -51,7 +52,7 @@ fn a_brute_zombifies_after_fifteen_seconds_unless_immune() {
         crate::tests::with_context(|core, cx| {
             let mut brute = PiglinBrute {
                 immune_to_zombification: immune,
-                time_in_overworld: 0,
+                ..Default::default()
             };
             for _ in 0..=CONVERSION_TICKS {
                 brute.tick(core, cx);
@@ -71,15 +72,119 @@ fn a_brute_keeps_a_home_and_only_takes_a_golden_axe() {
         brute.finalize_spawn(core, cx);
         assert!(core.home.is_some());
         core.equipment.set(EquipmentSlot::Mainhand, None);
-        brute.took_item(core, ItemStack::mint(Item::GoldIngot, 1, MintReason::Test));
+        let mut take = crate::tests::took_context(cx);
+        brute.took_item(
+            core,
+            ItemStack::mint(Item::GoldIngot, 1, MintReason::Test),
+            &mut take,
+        );
         assert!(core.equipment.get(EquipmentSlot::Mainhand).is_none());
-        brute.took_item(core, ItemStack::mint(Item::GoldenAxe, 1, MintReason::Test));
+        brute.took_item(
+            core,
+            ItemStack::mint(Item::GoldenAxe, 1, MintReason::Test),
+            &mut take,
+        );
         assert_eq!(
             core.equipment
                 .get(EquipmentSlot::Mainhand)
                 .map(|s| s.item()),
             Some(Item::GoldenAxe)
         );
+    });
+}
+
+#[tuff_core::watchdog]
+#[test]
+fn a_piglin_baby_gets_the_baby_speed_bonus_and_an_adult_does_not() {
+    use tuff_vanilla_data::registry::Attribute;
+    crate::tests::with_context(|core, _| {
+        set_piglin_baby(core, true);
+        assert!(core.is_baby());
+        assert_eq!(
+            core.modifier_amount(Attribute::MovementSpeed, "minecraft:baby"),
+            Some(f64::from(0.2_f32))
+        );
+        set_piglin_baby(core, false);
+        assert!(!core.is_baby());
+        assert_eq!(
+            core.modifier_amount(Attribute::MovementSpeed, "minecraft:baby"),
+            None
+        );
+    });
+}
+
+#[tuff_core::watchdog]
+#[test]
+fn a_zombified_piglin_equips_a_picked_up_item_immediately() {
+    crate::tests::with_context(|core, cx| {
+        core.base.kind = EntityType::ZombifiedPiglin;
+        core.equipment.set(EquipmentSlot::Head, None);
+        let mut piglin = ZombifiedPiglin::default();
+        let mut take = crate::tests::took_context(cx);
+        piglin.took_item(
+            core,
+            ItemStack::mint(Item::IronHelmet, 1, MintReason::Test),
+            &mut take,
+        );
+        assert_eq!(
+            core.equipment.get(EquipmentSlot::Head).map(|s| s.item()),
+            Some(Item::IronHelmet)
+        );
+        assert_eq!(
+            core.equipment.drop_chance(EquipmentSlot::Head),
+            crate::equipment::PRESERVED_DROP_CHANCE
+        );
+        assert!(core.persistence_required);
+
+        core.equipment.set(
+            EquipmentSlot::Head,
+            Some(ItemStack::mint(Item::Stick, 1, MintReason::Test)),
+        );
+        core.equipment
+            .set_drop_chance(EquipmentSlot::Head, crate::equipment::PRESERVED_DROP_CHANCE);
+        piglin.took_item(
+            core,
+            ItemStack::mint(Item::IronHelmet, 1, MintReason::Test),
+            &mut take,
+        );
+        assert_eq!(
+            core.equipment.get(EquipmentSlot::Head).map(|s| s.item()),
+            Some(Item::IronHelmet)
+        );
+        assert_eq!(
+            core.equipment.drop_chance(EquipmentSlot::Head),
+            crate::equipment::PRESERVED_DROP_CHANCE
+        );
+        assert!(take.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::DropItem { stack, pickup_delay, .. }
+                if stack.item() == Item::Stick
+                    && *pickup_delay == tuff_core::world::items::BLOCK_DROP_PICKUP_DELAY
+        )));
+    });
+}
+
+#[tuff_core::watchdog]
+#[test]
+fn a_zombified_piglin_takes_every_item_it_can_equip_in_reach() {
+    let mut helmet = summary(2, EntityType::Item, 0.5, 0, true);
+    helmet.item = Some((Item::IronHelmet, 1, true));
+    let mut sword = summary(3, EntityType::Item, 0.5, 0, true);
+    sword.item = Some((Item::IronSword, 1, true));
+    crate::tests::with_entities(&[helmet, sword], |core, cx| {
+        core.base.kind = EntityType::ZombifiedPiglin;
+        core.can_pick_up_loot = true;
+        let mut piglin = ZombifiedPiglin::default();
+        piglin.pick_up_items(core, cx);
+        let taken: Vec<_> = cx
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::TakeItem { item, count } => Some((*item, *count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(taken, vec![(2, 1), (3, 1)]);
     });
 }
 
@@ -186,6 +291,7 @@ pub(crate) fn summary(id: i32, kind: EntityType, x: f64, age: i32, alive: bool) 
             tamed: false,
             owner: None,
             chasing: None,
+            knockback_resistance: 0.0,
         }),
         pickable: true,
         item: None,
@@ -372,6 +478,7 @@ mod brute_brain {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 
@@ -422,6 +529,37 @@ mod brute_brain {
 
     #[tuff_core::watchdog]
     #[test]
+    fn a_brute_hurt_by_another_mob_gets_anger_and_alerts_nearby_adults() {
+        let others = [
+            summary(2, EntityType::Zombie, 3.5, 0, true),
+            summary(3, EntityType::PiglinBrute, 6.5, 0, true),
+        ];
+        crate::tests::with_entities(&others, |core, cx| {
+            core.base.kind = EntityType::PiglinBrute;
+            let mut brute = PiglinBrute::default();
+            let damage = crate::Damage {
+                attacker: Some((2, EntityType::Zombie)),
+                ..crate::Damage::of(&tuff_vanilla_data::damage_type::MOB_ATTACK)
+            };
+            brute.after_hurt(core, &damage, cx);
+            let anger = core.anger.expect("anger");
+            assert_eq!(
+                (anger.target, anger.ticks, anger.universal),
+                (2, 600, false)
+            );
+            assert_eq!(core.target, None);
+            assert!(cx.effects.iter().any(|e| matches!(
+                e,
+                Effect::Notify {
+                    target: 3,
+                    notice: Notice::Alert { attacker: 2 }
+                }
+            )));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
     fn a_brutes_hurt_target_expires_after_600_ticks() {
         let attacker = [summary(2, EntityType::Zombie, 3.5, 0, true)];
         crate::tests::with_entities(&attacker, |core, cx| {
@@ -433,6 +571,36 @@ mod brute_brain {
             assert!(goal.can_continue(core, cx));
             goal.expires_at = cx.tick;
             assert!(!goal.can_continue(core, cx));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_brute_target_goal_keeps_an_existing_valid_target() {
+        let block = |pos: tuff_world_model::BlockPos| {
+            Some(if pos.y < 64 {
+                tuff_vanilla_data::Block::GrassBlock.default_state()
+            } else {
+                tuff_vanilla_data::Block::Air.default_state()
+            })
+        };
+        let players = [player(7, 3.5), player(8, 6.5)];
+        crate::tests::with_players(&block, &[], &players, |core, cx| {
+            PiglinBrute::configure(core);
+            core.base.kind = EntityType::PiglinBrute;
+            core.refresh_size();
+            core.base.position = [0.5, 64.0, 0.5];
+            core.target = Some(7);
+            let mut goal = PiglinBruteTarget::default();
+            assert!(goal.can_use(core, cx));
+            goal.start(core, cx);
+            assert_eq!(core.target, Some(7));
+            assert!(goal.can_continue(core, cx));
+            assert_eq!(core.target, Some(7));
+            core.target = Some(99);
+            assert!(goal.can_use(core, cx));
+            goal.start(core, cx);
+            assert_eq!(core.target, Some(7));
         });
     }
 

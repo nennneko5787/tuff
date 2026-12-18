@@ -262,6 +262,8 @@ pub struct Profile {
     pub chest_sound: SoundEvent,
     /// Only tamed ones take a rider or a click (skeleton horses).
     pub tame_to_touch: bool,
+    /// A player click makes it persistent (zombie horses).
+    pub persist_on_interact: bool,
 }
 
 impl Profile {
@@ -281,6 +283,7 @@ impl Profile {
             eat: None,
             chest_sound: SoundEvent::EntityDonkeyChest,
             tame_to_touch: false,
+            persist_on_interact: false,
         }
     }
 }
@@ -637,6 +640,9 @@ impl Equine {
         interaction: &EntityInteraction,
         cx: &mut TickContext,
     ) -> InteractOutcome {
+        if profile.persist_on_interact {
+            core.persistence_required = true;
+        }
         self.inventory.sync(core, cx);
         let tamed = is_tame(core);
         if profile.tame_to_touch && !tamed {
@@ -738,14 +744,16 @@ impl Equine {
             return;
         }
         self.stand_ticks = 0;
-        let immobile = (self.eating || self.standing) && core.base.riders.is_empty();
+        let vehicle = !core.base.riders.is_empty() || !core.base.entity_riders.is_empty();
+        let immobile = (!core.is_alive() && (!profile.rears || (vehicle && saddled(core))))
+            || self.eating
+            || self.standing;
         if immobile || cx.rng.gen_range(0..10) != 0 {
             return;
         }
         self.stand_if_possible(core, profile);
         if let Some(sound) = ambient {
-            let pitch = core.voice_pitch(cx.rng);
-            core.sound(sound, 1.0, pitch, cx);
+            core.sound(sound, 1.0, 1.0, cx);
         }
     }
 
@@ -816,7 +824,13 @@ impl Equine {
 
     /// A driving rider's input this tick: a released jump charge rears it
     /// and jumps once it is on the ground.
-    pub fn ride(&mut self, core: &mut MobCore, profile: &Profile, input: &RiderInput) {
+    pub fn ride(
+        &mut self,
+        core: &mut MobCore,
+        profile: &Profile,
+        input: &RiderInput,
+        cx: &mut TickContext,
+    ) {
         if let Some(charge) = input.jump_charge
             && saddled(core)
         {
@@ -833,7 +847,14 @@ impl Equine {
         if amount <= 0.0 {
             return;
         }
-        let power = core.attribute(Attribute::JumpStrength) * f64::from(amount);
+        let boost = core
+            .effects
+            .amplifier(tuff_vanilla_data::registry::MobEffect::JumpBoost)
+            .map_or(0.0, |a| 0.1 * (f64::from(a) + 1.0));
+        let power = core.attribute(Attribute::JumpStrength)
+            * f64::from(amount)
+            * f64::from(core.jump_factor(cx))
+            + boost;
         core.base.velocity[1] = power;
         if input.forward > 0.0 {
             let yaw = input.yaw.to_radians();
@@ -1018,6 +1039,7 @@ const ZOMBIE_HORSE: Profile = Profile {
     armor: MountArmor::Horse,
     angry: Some(SoundEvent::EntityZombieHorseAngry),
     eat: Some(SoundEvent::EntityZombieHorseEat),
+    persist_on_interact: true,
     ..Profile::horse_like(zombie_horse_food)
 };
 
@@ -1050,7 +1072,15 @@ macro_rules! equine_species {
         }
 
         fn immobile(&self, core: &MobCore) -> bool {
-            (self.equine.eating || self.equine.is_standing()) && core.base.riders.is_empty()
+            let vehicle = !core.base.riders.is_empty() || !core.base.entity_riders.is_empty();
+            (!core.is_alive()
+                && (!Self::PROFILE.rears || (vehicle && $crate::equine::saddled(core))))
+                || self.equine.eating
+                || self.equine.is_standing()
+        }
+
+        fn ambient_sound_interval(&self) -> i32 {
+            400
         }
 
         fn seats(&self, core: &MobCore) -> usize {
@@ -1073,9 +1103,9 @@ macro_rules! equine_species {
             &mut self,
             core: &mut MobCore,
             input: &RiderInput,
-            _cx: &mut TickContext,
+            cx: &mut TickContext,
         ) -> f32 {
-            self.equine.ride(core, &Self::PROFILE, input);
+            self.equine.ride(core, &Self::PROFILE, input, cx);
             1.0
         }
 
@@ -1188,9 +1218,6 @@ impl Species for Horse {
 
     fn configure(core: &mut MobCore) {
         configure_equine(core);
-        core.set_attribute_base(Attribute::MaxHealth, MIN_MAX_HEALTH);
-        core.set_attribute_base(Attribute::MovementSpeed, MIN_SPEED);
-        core.set_attribute_base(Attribute::JumpStrength, MIN_JUMP);
         let mut goals = GoalSelector::default();
         add_common_goals(&mut goals, core, Some(horse_tempt));
         core.goals = goals;
@@ -1282,12 +1309,12 @@ impl Species for Horse {
     }
 
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.variant = cx.rng.gen_range(0..7);
+        self.markings = cx.rng.gen_range(0..5);
         core.set_attribute_base(Attribute::MaxHealth, roll_health(cx.rng));
         core.set_attribute_base(Attribute::MovementSpeed, roll_speed(cx.rng));
         core.set_attribute_base(Attribute::JumpStrength, roll_jump(cx.rng));
         core.health = core.max_health();
-        self.variant = cx.rng.gen_range(0..7);
-        self.markings = cx.rng.gen_range(0..5);
     }
 }
 
@@ -1331,9 +1358,6 @@ macro_rules! chested_horse {
 
             fn configure(core: &mut MobCore) {
                 configure_equine(core);
-                core.set_attribute_base(Attribute::MaxHealth, MIN_MAX_HEALTH);
-                core.set_attribute_base(Attribute::MovementSpeed, 0.175);
-                core.set_attribute_base(Attribute::JumpStrength, 0.5);
                 let mut goals = GoalSelector::default();
                 add_common_goals(&mut goals, core, Some(horse_tempt));
                 core.goals = goals;

@@ -13,8 +13,11 @@
 //!   tuff.on(event, handler)         -- register an event handler; the handler
 //!                                   --   gets a context table with native Lua
 //!                                   --   values (strings, numbers, booleans, nil,
-//!                                   --   Location, Player tables). chat, command
-//!                                   --   and the pre-events may call `ctx:cancel()`.
+//!                                   --   Location, Player tables). chat, command,
+//!                                   --   join, leave and the pre-events may call
+//!                                   --   `ctx:cancel()`; join/leave also offer
+//!                                   --   `ctx:set_message(text|nil)` to replace or
+//!                                   --   suppress the vanilla yellow announcement.
 //!   tuff.players.online()           -- every online player object
 //!   tuff.players.by_name(name)      -- an online player object, or nil
 //!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
@@ -40,10 +43,11 @@
 //! only `item` is required, and `slot` defaults to the item's array index
 //! minus one (0 is the top-left slot).
 //!
-//! The module also declares one recipe (three white wool over three planks
-//! makes a Team Bed) and hides the client's default join/leave text; a
-//! script that handles `join`/`leave` supplies its own messages, otherwise
-//! the host sends plain fallbacks.
+//! The module declares one recipe (three white wool over three planks
+//! makes a Team Bed). Scripts get `join`/`leave` before the vanilla yellow
+//! announcement is sent: `ctx:set_message(text)` replaces it, and
+//! `ctx:set_message(nil)` suppresses it. Without a handler, or without
+//! calling `set_message`, the vanilla announcement stays.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -75,14 +79,6 @@ const TEAM_BED_RECIPE: &str = r##"{
         "components": { "minecraft:item_name": "Team Bed" }
     }
 }"##;
-
-/// Replaces the client's default join/leave text with empty strings, so a
-/// script that handles `join`/`leave` supplies the only message. The custom
-/// content pack is always required, so every client applies this.
-const HIDE_JOIN_LEAVE: &str = r#"{
-    "multiplayer.player.joined": "",
-    "multiplayer.player.left": ""
-}"#;
 
 // piccolo -> rand -> getrandom needs a random source on wasm32; the plugin
 // sandbox has no browser JS, so provide a small deterministic one.
@@ -126,12 +122,8 @@ fn pop_string(stack: &mut Stack) -> String {
     }
 }
 
-/// Pops a text argument. A plain string is sent as-is; a table
-/// `{ text = "...", minimessage = true }` (or `mini = true`, or a
-/// `minimessage`/`mini` string) is parsed as MiniMessage. Returns the text
-/// and whether it is MiniMessage.
-fn pop_text<'gc>(ctx: Context<'gc>, stack: &mut Stack<'gc, '_>) -> (String, bool) {
-    match stack.pop_front() {
+fn text_value<'gc>(ctx: Context<'gc>, value: Value<'gc>) -> (String, bool) {
+    match value {
         Value::String(text) => (text.to_string(), false),
         Value::Table(table) => {
             let mut mini = false;
@@ -160,6 +152,14 @@ fn pop_text<'gc>(ctx: Context<'gc>, stack: &mut Stack<'gc, '_>) -> (String, bool
         }
         _ => (String::new(), false),
     }
+}
+
+/// Pops a text argument. A plain string is sent as-is; a table
+/// `{ text = "...", minimessage = true }` (or `mini = true`, or a
+/// `minimessage`/`mini` string) is parsed as MiniMessage. Returns the text
+/// and whether it is MiniMessage.
+fn pop_text<'gc>(ctx: Context<'gc>, stack: &mut Stack<'gc, '_>) -> (String, bool) {
+    text_value(ctx, stack.pop_front())
 }
 
 /// Pops a text argument and returns a legacy string: a plain string as-is,
@@ -344,7 +344,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
     player.set(ctx, "uuid", uuid.to_owned()).ok();
     match world::team_of(uuid) {
         Some(team) => {
-            player.set(ctx, "team", Value::from(team_table(ctx, &team))).ok();
+            player
+                .set(ctx, "team", Value::from(team_table(ctx, &team)))
+                .ok();
         }
         None => {
             player.set(ctx, "team", Value::Nil).ok();
@@ -355,8 +357,12 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         let self_value = stack.pop_front();
         let (text, mini) = pop_text(ctx, &mut stack);
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                let player = Player { uuid, name: String::new() };
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                let player = Player {
+                    uuid,
+                    name: String::new(),
+                };
                 if mini {
                     player.tell_minimessage(&text).ok();
                 } else {
@@ -372,8 +378,14 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         let self_value = stack.pop_front();
         let text = pop_message(ctx, &mut stack);
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }.title(Span::new(&text)).ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .title(Span::new(&text))
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -384,23 +396,35 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         let self_value = stack.pop_front();
         let text = pop_message(ctx, &mut stack);
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }
-                    .action_bar(Span::new(&text))
-                    .ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .action_bar(Span::new(&text))
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "action_bar", Value::from(action_bar_cb)).ok();
+    player
+        .set(ctx, "action_bar", Value::from(action_bar_cb))
+        .ok();
 
     let give_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         let item = pop_string(&mut stack);
         let count = pop_opt_u32(&mut stack).unwrap_or(1);
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }.give(&item, count).ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .give(&item, count)
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -413,10 +437,14 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         let count = pop_opt_u32(&mut stack).unwrap_or(1);
         let all_or_nothing = matches!(stack.pop_front(), Value::Boolean(true));
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }
-                    .take(&item, count, all_or_nothing)
-                    .ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .take(&item, count, all_or_nothing)
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -426,13 +454,21 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
     let clear_inventory_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }.clear_inventory().ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .clear_inventory()
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "clear_inventory", Value::from(clear_inventory_cb)).ok();
+    player
+        .set(ctx, "clear_inventory", Value::from(clear_inventory_cb))
+        .ok();
 
     let heal_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -463,7 +499,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "set_game_mode", Value::from(gamemode_cb)).ok();
+    player
+        .set(ctx, "set_game_mode", Value::from(gamemode_cb))
+        .ok();
 
     let teleport_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -528,14 +566,8 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         };
         if let Value::Table(self_table) = self_value {
             if let Some(uuid) = table_string(ctx, &self_table, "uuid") {
-                tuff_plugin_sdk::players::set_respawn_point(
-                    &uuid,
-                    &dimension,
-                    [x, y, z],
-                    0.0,
-                    0.0,
-                )
-                .ok();
+                tuff_plugin_sdk::players::set_respawn_point(&uuid, &dimension, [x, y, z], 0.0, 0.0)
+                    .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -552,7 +584,8 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         let stay = pop_opt_u32(&mut stack);
         let fade_out = pop_opt_u32(&mut stack);
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
                 let mut spec = Title::new(Span::new(&title));
                 if !subtitle.is_empty() {
                     spec = spec.subtitle(Span::new(&subtitle));
@@ -560,23 +593,38 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
                 if let (Some(fade_in), Some(stay), Some(fade_out)) = (fade_in, stay, fade_out) {
                     spec = spec.times(fade_in, stay, fade_out);
                 }
-                Player { uuid, name: String::new() }.show_title(&spec).ok();
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .show_title(&spec)
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "show_title", Value::from(show_title_cb)).ok();
+    player
+        .set(ctx, "show_title", Value::from(show_title_cb))
+        .ok();
 
     let clear_title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         if let Value::Table(self_table) = self_value {
-            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u)) {
-                Player { uuid, name: String::new() }.clear_title().ok();
+            if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
+            {
+                Player {
+                    uuid,
+                    name: String::new(),
+                }
+                .clear_title()
+                .ok();
             }
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "clear_title", Value::from(clear_title_cb)).ok();
+    player
+        .set(ctx, "clear_title", Value::from(clear_title_cb))
+        .ok();
 
     let get_location_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -608,15 +656,23 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "get_location", Value::from(get_location_cb)).ok();
+    player
+        .set(ctx, "get_location", Value::from(get_location_cb))
+        .ok();
 
     let is_sneaking_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         let sneaking = match &self_value {
             Value::Table(self_table) => match table_string(ctx, self_table, "uuid") {
                 Some(uuid) => {
-                    let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-                    let sneak: Table = match tuff.get(ctx, "_sneak") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+                    let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+                        Value::Table(t) => t,
+                        _ => return Ok(CallbackReturn::Return),
+                    };
+                    let sneak: Table = match tuff.get(ctx, "_sneak") {
+                        Value::Table(t) => t,
+                        _ => return Ok(CallbackReturn::Return),
+                    };
                     matches!(sneak.get(ctx, uuid), Value::Boolean(true))
                 }
                 None => false,
@@ -626,7 +682,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         stack.push_back(Value::Boolean(sneaking));
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "is_sneaking", Value::from(is_sneaking_cb)).ok();
+    player
+        .set(ctx, "is_sneaking", Value::from(is_sneaking_cb))
+        .ok();
 
     let open_menu_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -659,7 +717,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         stack.push_back(Value::Boolean(updated));
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "update_menu", Value::from(update_menu_cb)).ok();
+    player
+        .set(ctx, "update_menu", Value::from(update_menu_cb))
+        .ok();
 
     let close_menu_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -668,26 +728,50 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "close_menu", Value::from(close_menu_cb)).ok();
+    player
+        .set(ctx, "close_menu", Value::from(close_menu_cb))
+        .ok();
 
     let update_inventory_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         let updated = match &self_value {
             Value::Table(self_table) => match table_string(ctx, self_table, "uuid") {
                 Some(uuid) => {
-                    let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-                    let open: Table = match tuff.get(ctx, "_open") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+                    let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+                        Value::Table(t) => t,
+                        _ => return Ok(CallbackReturn::Return),
+                    };
+                    let open: Table = match tuff.get(ctx, "_open") {
+                        Value::Table(t) => t,
+                        _ => return Ok(CallbackReturn::Return),
+                    };
                     let id = table_string(ctx, &open, &uuid).unwrap_or_default();
                     if id.is_empty() {
                         false
                     } else {
-                        let menus: Table = match tuff.get(ctx, "_menus") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-                        let per_player: Table = match menus.get(ctx, uuid.clone()) { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-                        let meta: Table = match per_player.get(ctx, id.clone()) { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+                        let menus: Table = match tuff.get(ctx, "_menus") {
+                            Value::Table(t) => t,
+                            _ => return Ok(CallbackReturn::Return),
+                        };
+                        let per_player: Table = match menus.get(ctx, uuid.clone()) {
+                            Value::Table(t) => t,
+                            _ => return Ok(CallbackReturn::Return),
+                        };
+                        let meta: Table = match per_player.get(ctx, id.clone()) {
+                            Value::Table(t) => t,
+                            _ => return Ok(CallbackReturn::Return),
+                        };
                         let rows = table_int(ctx, &meta, "rows").unwrap_or(1).clamp(1, 6) as u8;
                         let title = table_string(ctx, &meta, "title").unwrap_or_default();
                         let items = meta.get(ctx, "items");
-                        tuff_plugin_sdk::menu::open(&uuid, &id, rows, &title, &menu_items(ctx, &items)).is_ok()
+                        tuff_plugin_sdk::menu::open(
+                            &uuid,
+                            &id,
+                            rows,
+                            &title,
+                            &menu_items(ctx, &items),
+                        )
+                        .is_ok()
                     }
                 }
                 None => false,
@@ -697,7 +781,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         stack.push_back(Value::Boolean(updated));
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "update_inventory", Value::from(update_inventory_cb)).ok();
+    player
+        .set(ctx, "update_inventory", Value::from(update_inventory_cb))
+        .ok();
 
     let add_effect_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -708,18 +794,16 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         if let Value::Table(self_table) = self_value {
             if let Some(uuid) = table_string(ctx, &self_table, "uuid") {
                 tuff_plugin_sdk::players::add_effect(
-                    &uuid,
-                    &effect,
-                    duration,
-                    amplifier,
-                    particles,
+                    &uuid, &effect, duration, amplifier, particles,
                 )
                 .ok();
             }
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "add_effect", Value::from(add_effect_cb)).ok();
+    player
+        .set(ctx, "add_effect", Value::from(add_effect_cb))
+        .ok();
 
     let clear_effects_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -732,7 +816,9 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         }
         Ok(CallbackReturn::Return)
     });
-    player.set(ctx, "clear_effects", Value::from(clear_effects_cb)).ok();
+    player
+        .set(ctx, "clear_effects", Value::from(clear_effects_cb))
+        .ok();
 
     let set_xp_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
@@ -801,10 +887,7 @@ fn menu_item<'gc>(
 }
 
 /// Builds the items of a Lua array of menu item tables.
-fn menu_items<'gc>(
-    ctx: Context<'gc>,
-    value: &Value<'gc>,
-) -> Vec<tuff_plugin_sdk::menu::MenuItem> {
+fn menu_items<'gc>(ctx: Context<'gc>, value: &Value<'gc>) -> Vec<tuff_plugin_sdk::menu::MenuItem> {
     let Value::Table(items) = value else {
         return Vec::new();
     };
@@ -818,16 +901,34 @@ fn menu_items<'gc>(
 
 /// The item id shown in the player's open plugin menu at `slot`, if any.
 fn menu_item_name<'gc>(ctx: Context<'gc>, uuid: &str, slot: i64) -> String {
-    let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return String::new() };
-    let open: Table = match tuff.get(ctx, "_open") { Value::Table(t) => t, _ => return String::new() };
+    let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
+    let open: Table = match tuff.get(ctx, "_open") {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
     let id = table_string(ctx, &open, uuid).unwrap_or_default();
     if id.is_empty() {
         return String::new();
     }
-    let menus: Table = match tuff.get(ctx, "_menus") { Value::Table(t) => t, _ => return String::new() };
-    let per_player: Table = match menus.get(ctx, uuid.to_owned()) { Value::Table(t) => t, _ => return String::new() };
-    let meta: Table = match per_player.get(ctx, id) { Value::Table(t) => t, _ => return String::new() };
-    let items: Table = match meta.get(ctx, "items") { Value::Table(t) => t, _ => return String::new() };
+    let menus: Table = match tuff.get(ctx, "_menus") {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
+    let per_player: Table = match menus.get(ctx, uuid.to_owned()) {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
+    let meta: Table = match per_player.get(ctx, id) {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
+    let items: Table = match meta.get(ctx, "items") {
+        Value::Table(t) => t,
+        _ => return String::new(),
+    };
     match items.get(ctx, slot + 1) {
         Value::Table(entry) => table_string(ctx, &entry, "item").unwrap_or_default(),
         _ => String::new(),
@@ -850,8 +951,14 @@ fn install_tuff(ctx: Context) {
     let on_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let event = pop_string(&mut stack);
         let handler = stack.pop_front();
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-        let handlers: Table = match tuff.get(ctx, "_handlers") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
+        let handlers: Table = match tuff.get(ctx, "_handlers") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
         handlers.set(ctx, event, handler).ok();
         Ok(CallbackReturn::Return)
     });
@@ -931,10 +1038,7 @@ fn install_tuff(ctx: Context) {
 
     let online_players_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let list = Table::new(&ctx);
-        for (index, player) in tuff_plugin_sdk::players::online()
-            .into_iter()
-            .enumerate()
-        {
+        for (index, player) in tuff_plugin_sdk::players::online().into_iter().enumerate() {
             list.set(
                 ctx,
                 (index + 1) as i64,
@@ -954,12 +1058,8 @@ fn install_tuff(ctx: Context) {
     let teams_all_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let list = Table::new(&ctx);
         for (index, name) in world::teams().into_iter().enumerate() {
-            list.set(
-                ctx,
-                (index + 1) as i64,
-                Value::from(team_table(ctx, &name)),
-            )
-            .ok();
+            list.set(ctx, (index + 1) as i64, Value::from(team_table(ctx, &name)))
+                .ok();
         }
         stack.push_back(Value::from(list));
         Ok(CallbackReturn::Return)
@@ -975,9 +1075,7 @@ fn install_tuff(ctx: Context) {
         }
         Ok(CallbackReturn::Return)
     });
-    teams
-        .set(ctx, "by_name", Value::from(team_by_name_cb))
-        .ok();
+    teams.set(ctx, "by_name", Value::from(team_by_name_cb)).ok();
     tuff.set(ctx, "teams", Value::from(teams)).ok();
 
     let after_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
@@ -988,8 +1086,14 @@ fn install_tuff(ctx: Context) {
             cell.set(next);
             next
         });
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
+        let timers: Table = match tuff.get(ctx, "_timers") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
         timers.set(ctx, id, handler).ok();
         after(ticks, move || {
             with_lua(|lua| call_timer(lua, id, true));
@@ -1006,8 +1110,14 @@ fn install_tuff(ctx: Context) {
             cell.set(next);
             next
         });
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
+        let timers: Table = match tuff.get(ctx, "_timers") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
         timers.set(ctx, id, handler).ok();
         every(ticks, move || {
             with_lua(|lua| call_timer(lua, id, false));
@@ -1015,8 +1125,6 @@ fn install_tuff(ctx: Context) {
         Ok(CallbackReturn::Return)
     });
     tuff.set(ctx, "every", Value::from(every_cb)).ok();
-
-
 
     let storage = Table::new(&ctx);
 
@@ -1054,15 +1162,23 @@ fn install_tuff(ctx: Context) {
         stack.push_back(Value::Boolean(removed));
         Ok(CallbackReturn::Return)
     });
-    storage.set(ctx, "remove", Value::from(store_remove_cb)).ok();
+    storage
+        .set(ctx, "remove", Value::from(store_remove_cb))
+        .ok();
 
     tuff.set(ctx, "store", Value::from(storage)).ok();
 
     let command_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let handler = stack.pop_front();
         let name = pop_string(&mut stack);
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
-        let commands: Table = match tuff.get(ctx, "_commands") { Value::Table(t) => t, _ => return Ok(CallbackReturn::Return) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
+        let commands: Table = match tuff.get(ctx, "_commands") {
+            Value::Table(t) => t,
+            _ => return Ok(CallbackReturn::Return),
+        };
         commands.set(ctx, name.clone(), handler).ok();
         let registered = literal(name.clone())
             .executes(make_command_handler(name.clone()))
@@ -1074,8 +1190,10 @@ fn install_tuff(ctx: Context) {
     });
     tuff.set(ctx, "command", Value::from(command_cb)).ok();
 
-    tuff.set(ctx, "_commands", Value::from(Table::new(&ctx))).ok();
-    tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx))).ok();
+    tuff.set(ctx, "_commands", Value::from(Table::new(&ctx)))
+        .ok();
+    tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx)))
+        .ok();
     tuff.set(ctx, "_timers", Value::from(Table::new(&ctx))).ok();
     tuff.set(ctx, "_sneak", Value::from(Table::new(&ctx))).ok();
     tuff.set(ctx, "_menus", Value::from(Table::new(&ctx))).ok();
@@ -1091,8 +1209,14 @@ fn call_handler(
     location: Option<(&str, f64, f64, f64)>,
 ) -> bool {
     match lua.enter(|ctx| -> Result<bool, String> {
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(false) };
-        let handlers: Table = match tuff.get(ctx, "_handlers") { Value::Table(t) => t, _ => return Ok(false) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(false),
+        };
+        let handlers: Table = match tuff.get(ctx, "_handlers") {
+            Value::Table(t) => t,
+            _ => return Ok(false),
+        };
         let handler = handlers.get(ctx, event.to_owned());
         if handler.is_nil() {
             return Ok(false);
@@ -1107,13 +1231,40 @@ fn call_handler(
             Ok(CallbackReturn::Return)
         });
         table.set(ctx, "cancel", Value::from(cancel_cb)).ok();
+        if event == "join" || event == "leave" {
+            let set_message_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+                let _self_value = stack.pop_front();
+                let value = stack.pop_front();
+                match value {
+                    Value::Nil => {
+                        let _ = tuff_plugin_sdk::events::suppress_announcement();
+                    }
+                    value => {
+                        let (text, minimessage) = text_value(ctx, value);
+                        if minimessage {
+                            let _ = tuff_plugin_sdk::events::set_announcement_minimessage(&text);
+                        } else {
+                            let _ = tuff_plugin_sdk::events::set_announcement(&text);
+                        }
+                    }
+                }
+                Ok(CallbackReturn::Return)
+            });
+            table
+                .set(ctx, "set_message", Value::from(set_message_cb))
+                .ok();
+        }
         if let Some((dimension, x, y, z)) = location {
             let location = Table::new(&ctx);
             location.set(ctx, "x", x).ok();
             location.set(ctx, "y", y).ok();
             location.set(ctx, "z", z).ok();
             location
-                .set(ctx, "dimension", piccolo::String::from_slice(&ctx, dimension))
+                .set(
+                    ctx,
+                    "dimension",
+                    piccolo::String::from_slice(&ctx, dimension),
+                )
                 .ok();
             table.set(ctx, "location", Value::from(location)).ok();
         }
@@ -1157,7 +1308,11 @@ end
 "#;
 
 /// Compiles `source` into a `Function` on `ctx`.
-fn compile_function<'gc>(ctx: Context<'gc>, name: &str, source: &str) -> Result<Function<'gc>, String> {
+fn compile_function<'gc>(
+    ctx: Context<'gc>,
+    name: &str,
+    source: &str,
+) -> Result<Function<'gc>, String> {
     let prototype = FunctionPrototype::compile(ctx, name, std::io::Cursor::new(source.as_bytes()))
         .map_err(|e| e.to_string())?;
     let closure = Closure::new(&ctx, prototype, Some(ctx.globals())).map_err(|e| e.to_string())?;
@@ -1176,8 +1331,14 @@ fn run_function<'gc>(ctx: Context<'gc>, function: Function<'gc>) {
 /// Invokes a stored timer handler by id, optionally removing it (one-shot).
 fn call_timer(lua: &mut Lua, id: i64, remove: bool) {
     let _ = lua.enter(|ctx| -> Result<(), String> {
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(()) };
-        let timers: Table = match tuff.get(ctx, "_timers") { Value::Table(t) => t, _ => return Ok(()) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
+        let timers: Table = match tuff.get(ctx, "_timers") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
         let handler = timers.get(ctx, id);
         if handler.is_nil() {
             return Ok(());
@@ -1197,9 +1358,17 @@ fn call_timer(lua: &mut Lua, id: i64, remove: bool) {
 
 fn mark_sneak(lua: &mut Lua, uuid: &str, sneaking: bool) {
     let _ = lua.enter(|ctx| -> Result<(), String> {
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(()) };
-        let sneak: Table = match tuff.get(ctx, "_sneak") { Value::Table(t) => t, _ => return Ok(()) };
-        sneak.set(ctx, uuid.to_owned(), Value::Boolean(sneaking)).ok();
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
+        let sneak: Table = match tuff.get(ctx, "_sneak") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
+        sneak
+            .set(ctx, uuid.to_owned(), Value::Boolean(sneaking))
+            .ok();
         Ok(())
     });
 }
@@ -1224,19 +1393,33 @@ fn make_command_handler(name: String) -> impl Fn(Ctx) -> Outcome + 'static {
 /// Calls the Lua function registered for command `name`.
 fn call_command(lua: &mut Lua, name: &str, args: &str, sender: Option<&Player>) -> Option<()> {
     lua.enter(|ctx| -> Result<(), String> {
-        let tuff: Table = match ctx.globals().get(ctx, "tuff") { Value::Table(t) => t, _ => return Ok(()) };
-        let commands: Table = match tuff.get(ctx, "_commands") { Value::Table(t) => t, _ => return Ok(()) };
+        let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
+        let commands: Table = match tuff.get(ctx, "_commands") {
+            Value::Table(t) => t,
+            _ => return Ok(()),
+        };
         let handler = commands.get(ctx, name.to_owned());
         if handler.is_nil() {
             return Ok(());
         }
         let function = Function::from_value(ctx, handler).map_err(|e| e.to_string())?;
         let table = Table::new(&ctx);
-        table.set(ctx, "name", piccolo::String::from_slice(&ctx, name)).ok();
-        table.set(ctx, "args", piccolo::String::from_slice(&ctx, args)).ok();
+        table
+            .set(ctx, "name", piccolo::String::from_slice(&ctx, name))
+            .ok();
+        table
+            .set(ctx, "args", piccolo::String::from_slice(&ctx, args))
+            .ok();
         if let Some(player) = sender {
             table
-                .set(ctx, "player", Value::from(player_table(ctx, &player.name, &player.uuid.to_string())))
+                .set(
+                    ctx,
+                    "player",
+                    Value::from(player_table(ctx, &player.name, &player.uuid.to_string())),
+                )
                 .ok();
         }
         let executor = Executor::start(ctx, function, (Value::from(table),));
@@ -1265,7 +1448,9 @@ fn load_script(sources: HashMap<String, String>) {
             let name = path.rsplit('/').next().unwrap_or(path);
             let name = name.strip_suffix(".lua").unwrap_or(name);
             let function = compile_function(ctx, path, source)?;
-            modules.set(ctx, name.to_owned(), Value::from(function)).ok();
+            modules
+                .set(ctx, name.to_owned(), Value::from(function))
+                .ok();
         }
         ctx.globals()
             .set(ctx, "__tuff_modules", Value::from(modules))
@@ -1390,63 +1575,53 @@ impl Plugin for LuaHost {
         on::<ev::Join>(|player| {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
-            let handled = with_lua(|lua| {
+            with_lua(|lua| {
                 call_handler(
                     lua,
                     "join",
                     &[("name", Field::Str(name.clone()))],
                     Some((&name, &uuid)),
                     None,
-                )
-            })
-            .unwrap_or(false);
-            if !handled {
-                broadcast(&format!("{name} joined the game"));
-            }
+                );
+            });
         })?;
         on::<ev::Leave>(|player| {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
-            let handled = with_lua(|lua| {
+            with_lua(|lua| {
                 call_handler(
                     lua,
                     "leave",
                     &[("name", Field::Str(name.clone()))],
                     Some((&name, &uuid)),
                     None,
-                )
-            })
-            .unwrap_or(false);
-            if !handled {
-                broadcast(&format!("{name} left the game"));
-            }
+                );
+            });
         })?;
-        on::<ev::PlayerState>(|change| {
-            match change {
-                tuff_plugin_sdk::types::StateChange::Respawn(respawn) => {
-                    let name = respawn.player.name.clone();
-                    let uuid = respawn.player.uuid.to_string();
-                    let location = Some((
-                        respawn.dimension.as_str(),
-                        respawn.pos.x,
-                        respawn.pos.y,
-                        respawn.pos.z,
-                    ));
-                    with_lua(|lua| {
-                        call_handler(lua, "respawn", &[], Some((&name, &uuid)), location);
-                    });
-                }
-                tuff_plugin_sdk::types::StateChange::Sneak(sneak) => {
-                    let name = sneak.player.name.clone();
-                    let uuid = sneak.player.uuid.to_string();
-                    let fields = [("sneaking", Field::Bool(sneak.sneaking))];
-                    with_lua(|lua| {
-                        mark_sneak(lua, &uuid, sneak.sneaking);
-                        call_handler(lua, "sneak", &fields, Some((&name, &uuid)), None);
-                    });
-                }
-                _ => {}
+        on::<ev::PlayerState>(|change| match change {
+            tuff_plugin_sdk::types::StateChange::Respawn(respawn) => {
+                let name = respawn.player.name.clone();
+                let uuid = respawn.player.uuid.to_string();
+                let location = Some((
+                    respawn.dimension.as_str(),
+                    respawn.pos.x,
+                    respawn.pos.y,
+                    respawn.pos.z,
+                ));
+                with_lua(|lua| {
+                    call_handler(lua, "respawn", &[], Some((&name, &uuid)), location);
+                });
             }
+            tuff_plugin_sdk::types::StateChange::Sneak(sneak) => {
+                let name = sneak.player.name.clone();
+                let uuid = sneak.player.uuid.to_string();
+                let fields = [("sneaking", Field::Bool(sneak.sneaking))];
+                with_lua(|lua| {
+                    mark_sneak(lua, &uuid, sneak.sneaking);
+                    call_handler(lua, "sneak", &fields, Some((&name, &uuid)), None);
+                });
+            }
+            _ => {}
         })?;
         on::<ev::PlayerHurt>(|damage| {
             let name = damage.player.name.clone();
@@ -1753,13 +1928,7 @@ impl Plugin for LuaHost {
     }
 
     fn content(content: ContentBuilder) -> ContentBuilder {
-        content
-            .recipe("lua-host:team_bed", TEAM_BED_RECIPE)
-            .assets(
-                "lua-host:lang",
-                "minecraft",
-                &[("lang/en_us.json", HIDE_JOIN_LEAVE.as_bytes())],
-            )
+        content.recipe("lua-host:team_bed", TEAM_BED_RECIPE)
     }
 
     fn enable() {
@@ -1780,6 +1949,6 @@ plugin!(LuaHost {
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
         player_write("all", "Messages, items and chest menus for scripts"),
-        content("lua-host, minecraft", "Team Bed recipe and join/leave text"),
+        content("lua-host, minecraft", "Team Bed recipe"),
     ],
 });

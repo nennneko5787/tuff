@@ -13,13 +13,13 @@ use rand::rngs::StdRng;
 use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
 use tuff_vanilla_data::{Item, tag};
 
-use super::equine::{self, Equine, FLAGS, Feed, MIN_MAX_HEALTH, Profile, RunAroundLikeCrazy};
+use super::equine::{self, Equine, FLAGS, Feed, Profile, RunAroundLikeCrazy};
 use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{
     Breed, FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt,
 };
 use super::llama_spit::LlamaSpit;
-use super::target::{HurtByTarget, NearestAttackableEntity, TargetView};
+use super::target::{HurtByTarget, NearestAttackableEntity, TargetView, view};
 use super::{Mob, MobCore, MobSounds, Species};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::entity::{
@@ -75,6 +75,7 @@ fn roll_strength(rng: &mut StdRng) -> u8 {
 #[derive(Debug)]
 pub struct Spit {
     speed: f64,
+    target: Option<i32>,
     see_time: i32,
     attack_time: i32,
 }
@@ -83,6 +84,7 @@ impl Spit {
     pub fn new(speed: f64) -> Self {
         Self {
             speed,
+            target: None,
             see_time: 0,
             attack_time: -1,
         }
@@ -95,14 +97,25 @@ impl Goal for Spit {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        mob.target_view(cx).is_some_and(|t| t.alive)
+        let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
+            return false;
+        };
+        self.target = Some(target.id);
+        true
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        self.can_use(mob, cx) || !mob.navigation.is_done()
+        if self.can_use(mob, cx) {
+            return true;
+        }
+        self.target
+            .and_then(|id| view(cx, id))
+            .is_some_and(|t| t.alive)
+            && !mob.navigation.is_done()
     }
 
     fn stop(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.target = None;
         self.see_time = 0;
         self.attack_time = -1;
     }
@@ -112,7 +125,7 @@ impl Goal for Spit {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
+        let Some(target) = self.target.and_then(|id| view(cx, id)).filter(|t| t.alive) else {
             return;
         };
         let distance = mob.distance_sq(target.position);
@@ -368,7 +381,7 @@ impl Goal for FollowCaravan {
         if (a - x).powi(2) + (b - y).powi(2) + (c - z).powi(2) > 676.0 {
             if self.speed <= 3.0 {
                 self.speed *= 1.2;
-                self.check = 40;
+                self.check = super::goal::reduced_delay(40);
                 return true;
             }
             if self.check == 0 {
@@ -387,10 +400,6 @@ impl Goal for FollowCaravan {
             .set_head(mob.base.uuid, None);
         self.head = None;
         self.speed = CARAVAN_SPEED;
-    }
-
-    fn every_tick(&self) -> bool {
-        true
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -509,9 +518,6 @@ impl Species for Llama {
     fn configure(core: &mut MobCore) {
         core.make_animal();
         core.tame = Some(super::animal::Tame::default());
-        core.set_attribute_base(Attribute::MaxHealth, MIN_MAX_HEALTH);
-        core.set_attribute_base(Attribute::MovementSpeed, 0.175);
-        core.set_attribute_base(Attribute::JumpStrength, 0.5);
         core.goals = llama_goals(core);
     }
 
@@ -589,10 +595,10 @@ impl Species for Llama {
     }
 
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        core.set_attribute_base(Attribute::MaxHealth, equine::roll_health(cx.rng));
-        core.health = core.max_health();
         self.strength = roll_strength(cx.rng);
         self.variant = cx.rng.gen_range(0..4);
+        core.set_attribute_base(Attribute::MaxHealth, equine::roll_health(cx.rng));
+        core.health = core.max_health();
     }
 }
 
@@ -737,6 +743,10 @@ impl Species for TraderLlama {
 
     fn sounds(&self, core: &MobCore) -> MobSounds {
         self.0.sounds(core)
+    }
+
+    fn ambient_sound_interval(&self) -> i32 {
+        400
     }
 
     fn is_food<M: tuff_item::item::Mode>(&self, stack: &ItemStack<M>) -> bool {

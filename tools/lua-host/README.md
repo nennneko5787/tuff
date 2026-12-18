@@ -24,7 +24,7 @@ you open the scripts folder: argument names/types as you type, `Location` /
 
 The module goes in `plugins/`; scripts go in the plugin's file store,
 `plugins/lua-host/files/`. Grant the plugin `files`, `player-write` and
-`content` (the bundled Team Bed recipe and join/leave text override), then
+`content` (the bundled Team Bed recipe), then
 load `lua-host` or restart:
 
 ```text

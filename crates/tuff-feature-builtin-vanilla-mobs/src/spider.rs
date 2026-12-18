@@ -77,12 +77,14 @@ impl Species for Spider {
             NearestAttackableEntity::new(&[EntityType::IronGolem], true).when(in_the_dark),
         );
         goals.add(1, Float::new(core));
+        // Vanilla only avoids Armadillos that are not scared
+        // (`!Armadillo.isScared()`); EntitySummary does not carry that yet.
         goals.add(
             2,
             AvoidPlayer::entities(&[EntityType::Armadillo], 6.0, 1.0, 1.2),
         );
         goals.add(3, LeapAtTarget::new(0.4));
-        goals.add(4, MeleeAttack::new(1.0, true).shy());
+        goals.add(4, MeleeAttack::new(1.0, true).shy().not_riding());
         goals.add(5, RandomStroll::water_avoiding(0.8));
         goals.add(6, LookAtPlayer::new(8.0));
         goals.add(6, RandomLookAround::default());
@@ -129,6 +131,8 @@ impl Species for Spider {
 }
 
 /// A spider jockey: a fresh skeleton boards when the spider is added.
+/// Vanilla creates it with `EntitySpawnReason.JOCKEY` and finalizes it with
+/// the spider's own spawn reason; Tuff has no Jockey reason on passengers.
 pub fn carry_skeleton(core: &mut MobCore) {
     core.base.passengers.push(
         tuff_nbt::Compound::new()

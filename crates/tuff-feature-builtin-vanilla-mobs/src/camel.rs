@@ -11,19 +11,21 @@
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::entity::Pose;
-use tuff_vanilla_data::registry::{EntityType, SoundEvent};
+use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 use tuff_vanilla_data::{Item, tag};
 
-use super::goal::GoalSelector;
+use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{
     Breed, Float, FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt,
 };
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::{MetadataValue, metadata};
-use tuff_core::world::entity::{EntityInteraction, InteractOutcome, RiderInput, TickContext};
+use tuff_core::world::entity::{
+    Effect, EntityInteraction, InteractOutcome, RiderInput, TickContext,
+};
+use tuff_core::world::game_event::GameEvent;
 use tuff_item::item::ItemStack;
 use tuff_nbt::Compound;
-use tuff_vanilla_data::registry::Attribute;
 
 const IS_DASHING: u8 = data::SPECIES + 1;
 const LAST_POSE_CHANGE_TICK: u8 = data::SPECIES + 2;
@@ -34,6 +36,26 @@ fn camel_food(item: Item) -> bool {
 
 fn camel_husk_food(item: Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::CAMEL_HUSK_FOOD, item)
+}
+
+fn block_speed_factor(core: &MobCore, cx: &TickContext) -> f64 {
+    let here = super::physics::block_pos(core.base.position);
+    let state = (cx.block)(here);
+    let factor = state.map_or(1.0_f32, |s| s.block().movement().speed_factor);
+    let water = state.is_some_and(|s| {
+        matches!(
+            s.block(),
+            tuff_vanilla_data::Block::Water | tuff_vanilla_data::Block::BubbleColumn
+        )
+    });
+    let base = if water || factor != 1.0 {
+        factor
+    } else {
+        let below = core.on_pos(0.500_001, cx);
+        (cx.block)(below).map_or(1.0, |s| s.block().movement().speed_factor)
+    };
+    let efficiency = core.attribute(Attribute::MovementEfficiency) as f32;
+    f64::from(base + (1.0 - base) * efficiency)
 }
 
 struct Sounds {
@@ -78,9 +100,6 @@ const CAMEL_HUSK_SOUNDS: Sounds = Sounds {
 const SIT_TICKS: u64 = 40;
 const STAND_TICKS: u64 = 52;
 const MIN_POSE_TICKS: u64 = 400;
-const PICK_REST: std::ops::Range<u64> = 30..60;
-const PICK_MOVE: u64 = 20;
-const TEMPT_RANGE_SQ: f64 = 100.0;
 const DASH_COOLDOWN: i32 = 55;
 const DASH_HORIZONTAL: f64 = 22.2222;
 const DASH_VERTICAL: f64 = 1.4285;
@@ -95,7 +114,54 @@ pub struct Camel<const HUSK: bool = false> {
     /// The tick of the last pose change; `None` once fully stood up.
     changed_at: Option<u64>,
     now: u64,
-    next_pick: u64,
+    was_panicking: bool,
+}
+
+/// A camel or husk that stops panicking while a mob controls it.
+#[derive(Debug)]
+struct CamelPanic {
+    inner: Panic,
+    husk: bool,
+}
+
+impl CamelPanic {
+    fn new(speed: f64, husk: bool) -> Self {
+        Self {
+            inner: Panic::new(speed),
+            husk,
+        }
+    }
+
+    fn mob_controlled(core: &MobCore) -> bool {
+        tuff_core::world::entity::all_passengers(&core.base)
+            .first()
+            .is_some_and(|id| core.base.entity_riders.contains(id))
+    }
+}
+
+impl Goal for CamelPanic {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.husk && Self::mob_controlled(mob) {
+            return false;
+        }
+        self.inner.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.inner.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.inner.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.inner.stop(mob, cx);
+    }
 }
 
 /// The undead camel.
@@ -118,7 +184,7 @@ impl<const HUSK: bool> Camel<HUSK> {
 
     fn pose_time(&self) -> u64 {
         self.changed_at
-            .map_or(u64::MAX, |at| self.now.saturating_sub(at))
+            .map_or(self.now, |at| self.now.saturating_sub(at))
     }
 
     fn in_transition(&self) -> bool {
@@ -134,32 +200,69 @@ impl<const HUSK: bool> Camel<HUSK> {
         core.changed(LAST_POSE_CHANGE_TICK);
     }
 
+    fn game_event(core: &MobCore, cx: &mut TickContext) {
+        cx.effects.push(Effect::GameEvent {
+            event: GameEvent::EntityAction,
+            position: core.base.position,
+            source: Some(core.base.id),
+        });
+    }
+
+    fn can_change_pose(&self, core: &MobCore, cx: &TickContext) -> bool {
+        let target_sitting = !self.sitting;
+        let height = if target_sitting {
+            if core.is_baby() {
+                0.425
+            } else {
+                (f64::from(core.size.height) - 1.43).max(0.425)
+            }
+        } else if core.is_baby() {
+            1.4
+        } else {
+            f64::from(core.size.height)
+        };
+        let half = f64::from(core.size.width) / 2.0;
+        let [x, y, z] = core.base.position;
+        super::physics::no_collision(
+            [x - half, y, z - half, x + half, y + height, z + half],
+            cx.block,
+        )
+    }
+
     fn sit_down(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if self.sitting {
             return;
         }
+        self.now = cx.tick;
         core.sound(Self::SOUNDS.sit, 1.0, 1.0, cx);
         self.sitting = true;
         self.changed_at = Some(cx.tick);
         Self::pose_changed(core);
+        Self::game_event(core, cx);
     }
 
     fn stand_up(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if !self.sitting {
             return;
         }
+        self.now = cx.tick;
         core.sound(Self::SOUNDS.stand, 1.0, 1.0, cx);
         self.sitting = false;
         self.changed_at = Some(cx.tick);
         Self::pose_changed(core);
+        Self::game_event(core, cx);
     }
 
-    fn stand_up_instantly(&mut self, core: &mut MobCore) {
-        if self.sitting || self.changed_at.is_some() {
-            self.sitting = false;
-            self.changed_at = None;
-            Self::pose_changed(core);
+    fn stand_up_instantly(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.now = cx.tick;
+        let was_sitting = self.sitting;
+        self.sitting = false;
+        self.changed_at = Some(cx.tick.saturating_sub(STAND_TICKS + 1));
+        if was_sitting {
+            core.changed(metadata::POSE);
         }
+        core.changed(LAST_POSE_CHANGE_TICK);
+        Self::game_event(core, cx);
     }
 
     fn last_pose_tick(&self) -> i64 {
@@ -167,11 +270,26 @@ impl<const HUSK: bool> Camel<HUSK> {
         if self.sitting { -at } else { at }
     }
 
-    fn tempted(core: &MobCore, cx: &TickContext) -> bool {
-        cx.players.iter().any(|p| {
-            tuff_core::world::distance_sq(p.position, core.base.position) <= TEMPT_RANGE_SQ
-                && p.held.iter().flatten().any(|item| Self::food(*item))
-        })
+    fn has_controlling_passenger(core: &MobCore, cx: &TickContext) -> bool {
+        let Some(first) = tuff_core::world::entity::all_passengers(&core.base)
+            .first()
+            .copied()
+        else {
+            return false;
+        };
+        if core.base.riders.iter().any(|rider| rider.id == first) {
+            return super::equine::saddled(core);
+        }
+        if core.base.entity_riders.contains(&first) {
+            return cx.entities.iter().find(|e| e.id == first).is_none_or(|e| {
+                e.living.is_some()
+                    && !tuff_datapack::tags::is(
+                        tag::entity_type::key::NON_CONTROLLING_RIDER,
+                        e.kind,
+                    )
+            });
+        }
+        false
     }
 }
 
@@ -236,9 +354,9 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
             self.stand_up(core, cx);
         }
         if let Some(charge) = input.jump_charge
+            && super::equine::saddled(core)
             && self.dash_cooldown == 0
             && core.base.on_ground
-            && !self.refuses_to_move()
         {
             let amount = if charge >= 90 {
                 1.0
@@ -246,14 +364,22 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
                 0.4 + 0.4 * f64::from(charge) / 90.0
             };
             let yaw = f64::from(input.yaw).to_radians();
-            let push = DASH_HORIZONTAL * amount * speed;
+            let push = DASH_HORIZONTAL * amount * speed * block_speed_factor(core, cx);
             core.base.velocity[0] -= yaw.sin() * push;
             core.base.velocity[2] += yaw.cos() * push;
-            core.base.velocity[1] +=
-                DASH_VERTICAL * amount * core.attribute(Attribute::JumpStrength);
+            let jump_boost = core
+                .effects
+                .amplifier(MobEffect::JumpBoost)
+                .map_or(0.0, |amplifier| 0.1 * (f64::from(amplifier) + 1.0));
+            let jump_power = core.attribute(Attribute::JumpStrength)
+                * f64::from(core.jump_factor(cx))
+                + jump_boost;
+            core.base.velocity[1] += DASH_VERTICAL * amount * jump_power;
             self.dash_cooldown = DASH_COOLDOWN;
             self.dashing = true;
+            core.impulse = true;
             core.changed(IS_DASHING);
+            Self::game_event(core, cx);
             core.sound(Self::SOUNDS.dash, 1.0, 1.0, cx);
         }
         let bonus = if input.sprinting && self.dash_cooldown == 0 {
@@ -264,39 +390,22 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
         ((speed + bonus) / speed.max(1.0e-9)) as f32
     }
 
+    fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        let panicking = core.is_panicking();
+        if panicking && !self.was_panicking {
+            self.stand_up_instantly(core, cx);
+        }
+        self.was_panicking = panicking;
+    }
+
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         self.now = cx.tick;
-        if self.sitting && core.in_liquid() {
-            self.stand_up_instantly(core);
-        }
-        if self.sitting && !self.in_transition() && Self::tempted(core, cx) {
-            self.stand_up(core, cx);
-        }
-        let idle = !core.in_liquid()
-            && core.base.on_ground
-            && core.leash.is_none()
-            && core.base.riders.is_empty()
-            && core.base.entity_riders.is_empty()
-            && !core.movement.has_wanted()
-            && self.pose_time() >= MIN_POSE_TICKS;
-        if idle && core.is_alive() && !core.no_ai && cx.tick >= self.next_pick {
-            let options = if self.sitting { 2 } else { 4 };
-            match cx.rng.gen_range(0..options) {
-                0 => {
-                    if self.sitting {
-                        self.stand_up(core, cx);
-                    } else {
-                        self.sit_down(core, cx);
-                    }
-                    self.next_pick = cx.tick + PICK_MOVE;
-                }
-                1 => self.next_pick = cx.tick + cx.rng.gen_range(PICK_REST),
-                _ => self.next_pick = cx.tick + PICK_MOVE,
-            }
+        if self.sitting && core.body.in_water {
+            self.stand_up_instantly(core, cx);
         }
         if self.dashing
             && self.dash_cooldown < 50
-            && (core.base.on_ground || core.in_liquid() || !core.base.riders.is_empty())
+            && (core.base.on_ground || core.in_liquid() || core.base.vehicle.is_some())
         {
             self.dashing = false;
             core.changed(IS_DASHING);
@@ -305,6 +414,20 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
             self.dash_cooldown -= 1;
             if self.dash_cooldown == 0 {
                 core.sound(Self::SOUNDS.dash_ready, 1.0, 1.0, cx);
+            }
+        }
+        let can_change_pose = self.can_change_pose(core, cx);
+        let idle = !core.body.in_water
+            && core.base.on_ground
+            && core.leash.is_none()
+            && !Self::has_controlling_passenger(core, cx)
+            && self.pose_time() >= MIN_POSE_TICKS
+            && can_change_pose;
+        if idle && core.is_alive() && !core.no_ai {
+            if self.sitting {
+                self.stand_up(core, cx);
+            } else if !core.is_panicking() {
+                self.sit_down(core, cx);
             }
         }
     }
@@ -332,7 +455,7 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
         core.make_animal();
         let mut goals = GoalSelector::default();
         goals.add(0, Float::new(core));
-        goals.add(1, Panic::new(4.0));
+        goals.add(1, CamelPanic::new(4.0, HUSK));
         goals.add(3, Tempt::new(2.5, Self::food));
         if HUSK {
             core.age = None;
@@ -364,8 +487,27 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
         ]
     }
 
-    fn after_hurt(&mut self, core: &mut MobCore, _damage: &super::Damage, _cx: &mut TickContext) {
-        self.stand_up_instantly(core);
+    fn after_hurt(&mut self, core: &mut MobCore, _damage: &super::Damage, cx: &mut TickContext) {
+        self.stand_up_instantly(core, cx);
+    }
+
+    fn lead_pulled(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        if self.sitting && !self.in_transition() && self.can_change_pose(core, cx) {
+            self.stand_up(core, cx);
+        }
+    }
+
+    fn leash_profile(&self, core: &MobCore) -> Option<tuff_core::world::leash::LeashProfile> {
+        crate::leash::default_profile(core.kind())?;
+        if HUSK {
+            let controlled = tuff_core::world::entity::all_passengers(&core.base)
+                .first()
+                .is_some_and(|id| core.base.entity_riders.contains(id));
+            if controlled {
+                return None;
+            }
+        }
+        Some(crate::leash::profile_of(core.kind()))
     }
 
     fn save(&self, _core: &MobCore, out: &mut Compound) {
@@ -377,6 +519,7 @@ impl<const HUSK: bool> Species for Camel<HUSK> {
             tuff_core::world::entity::take_number(nbt, "LastPoseTick").map_or(0, |n| n as i64);
         self.sitting = tick < 0;
         self.changed_at = (tick != 0).then_some(tick.unsigned_abs());
+        self.was_panicking = false;
     }
 
     fn sounds(&self, _core: &MobCore) -> MobSounds {
@@ -484,7 +627,8 @@ mod tests {
             loaded.load(core, &mut saved);
             assert!(loaded.sitting);
             assert_eq!(loaded.changed_at, camel.changed_at);
-            camel.stand_up_instantly(core);
+            cx.tick = STAND_TICKS + 2;
+            camel.stand_up_instantly(core, cx);
             assert!(!camel.sitting && !camel.refuses_to_move());
         });
     }

@@ -243,11 +243,20 @@ fn pack_declares_the_running_format_and_is_deterministic() {
     );
     let meta: Value = serde_json::from_slice(&read[3].1).unwrap();
     let version = tuff_vanilla_data::version::RESOURCE_PACK_VERSION;
-    let format = serde_json::json!([version.major, version.minor]);
-    assert_eq!(meta["pack"]["min_format"], format);
-    assert_eq!(meta["pack"]["max_format"], format);
+    assert_eq!(meta["pack"]["pack_format"], MIN_PACK_FORMAT);
+    assert_eq!(
+        meta["pack"]["supported_formats"],
+        serde_json::json!([MIN_PACK_FORMAT, version.major])
+    );
+    assert_eq!(
+        meta["pack"]["min_format"],
+        serde_json::json!([MIN_PACK_FORMAT, 0])
+    );
+    assert_eq!(
+        meta["pack"]["max_format"],
+        serde_json::json!([version.major, version.minor])
+    );
     assert!(meta["pack"]["description"].is_string());
-    assert!(meta["pack"].get("pack_format").is_none());
 
     let mut other = entries.clone();
     other[0] = entry("a:1", "a", set("a", &[("items/x.json", "{\"changed\":1}")]));

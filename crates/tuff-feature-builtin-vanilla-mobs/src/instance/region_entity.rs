@@ -432,12 +432,12 @@ impl<S: Species> RegionEntity for Mob<S> {
         Some(tuff_core::world::messages::HandEffect::Consume(1))
     }
 
-    fn took_item(&mut self, stack: ItemStack) {
+    fn took_item(&mut self, stack: ItemStack, cx: &mut TookItemContext) {
         if crate::raider::took_banner(&mut self.core, &stack) {
             stack.burn(tuff_item::item::BurnReason::Transform);
             return;
         }
-        self.species.took_item(&mut self.core, stack);
+        self.species.took_item(&mut self.core, stack, cx);
     }
 
     fn notice(&mut self, notice: Notice) {

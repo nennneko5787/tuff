@@ -115,7 +115,7 @@ impl Species for Tadpole {
         goals.add(0, Panic::new(2.0));
         goals.add(1, Tempt::new(1.25, frog_food));
         goals.add(2, RandomStroll::swimming(SWIM_SPEED, SWIM_INTERVAL));
-        goals.add(3, LookAtPlayer::new(6.0));
+        goals.add(3, LookAtPlayer::periodic(6.0, 30, 60));
         core.goals = goals;
     }
 
@@ -157,6 +157,10 @@ impl Species for Tadpole {
             step: None,
             volume: 1.0,
         }
+    }
+
+    fn ambient_sound_interval(&self) -> i32 {
+        120
     }
 
     fn interact(

@@ -816,10 +816,23 @@ impl PlayerSession {
                     .resource_packs
                     .player_left(self.profile.id)
                     .await;
-                if let Err(panic) = CatchUnwind::new(self.leave_boxed()).await {
-                    self.panicked_leaving(panic_message(&*panic));
-                    abandoned = true;
-                }
+                let announce_left = CatchUnwind::new(self.leave_boxed()).await;
+                let announce_left = match announce_left {
+                    Ok(announce) => announce,
+                    Err(panic) => {
+                        self.panicked_leaving(panic_message(&*panic));
+                        abandoned = true;
+                        true
+                    }
+                };
+                let _ = self
+                    .shared
+                    .coordinator
+                    .send(CoordinatorMessage::Left {
+                        player: self.id,
+                        announce: announce_left,
+                    })
+                    .await;
             }
             Err(err) => {
                 log::error!(
@@ -830,13 +843,16 @@ impl PlayerSession {
                     "multiplayer.disconnect.invalid_player_data",
                     [],
                 )));
+                let _ = self
+                    .shared
+                    .coordinator
+                    .send(CoordinatorMessage::Left {
+                        player: self.id,
+                        announce: false,
+                    })
+                    .await;
             }
         }
-        let _ = self
-            .shared
-            .coordinator
-            .send(CoordinatorMessage::Left { player: self.id })
-            .await;
         if !abandoned && let Some(lease) = self.lease.take() {
             lease.release();
         }
@@ -848,6 +864,10 @@ impl PlayerSession {
         Box::pin(async {
             self.enter().await;
             self.joined_hooks().await;
+            if self.join_announcement_hooks().await {
+                self.coordinator(CoordinatorMessage::JoinAnnouncement { player: self.id })
+                    .await;
+            }
         })
     }
 
@@ -855,7 +875,7 @@ impl PlayerSession {
         Box::pin(self.play())
     }
 
-    fn leave_boxed(&mut self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn leave_boxed(&mut self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(self.leave())
     }
 
@@ -1240,7 +1260,7 @@ impl PlayerSession {
         }
     }
 
-    pub async fn leave(&mut self) {
+    pub async fn leave(&mut self) -> bool {
         self.progress.stats.award_custom(CustomStat::LeaveGame, 1);
         self.disconnected = true;
         self.close_menu(false).await;
@@ -1252,6 +1272,7 @@ impl PlayerSession {
         self.published.seq += 1;
         self.leave_vehicle_offline().await;
         self.leaving_hooks().await;
+        let announce = self.leave_announcement_hooks().await;
         self.detach_from_regions().await;
         self.keep_granted_items().await;
         let deferred = self
@@ -1264,6 +1285,7 @@ impl PlayerSession {
             .conservation
             .release(crate::world::conservation::Subject::Player(self.id));
         log::info!("{} left the game", self.profile.name);
+        announce
     }
 
     /// Stops taking events and keeps every item a region already gave

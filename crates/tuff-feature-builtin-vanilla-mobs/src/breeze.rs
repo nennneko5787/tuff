@@ -9,8 +9,8 @@ use tuff_vanilla_data::registry::{EntityType, MobEffect, SoundEvent};
 use tuff_vanilla_data::{Block, BlockState};
 
 use super::goal::{Flags, Goal, GoalSelector};
-use super::goals::{LookAtPlayer, RandomLookAround, RandomStroll};
-use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer, TargetView};
+use super::physics::block_pos;
+use super::target::{TargetView, view};
 use super::{MobCore, MobSounds, Species};
 use tuff_core::world::entity::{Culprit, TickContext};
 use tuff_core::world::projectile::{self, Launch, Owner, Shot, shot_velocity};
@@ -45,6 +45,341 @@ const JUMP_ANGLES: [i32; 5] = [40, 55, 60, 75, 80];
 const MAX_JUMP_VELOCITY_PER_RANGE: f32 = 0.058_333_334;
 const JUMP_SCALE: f64 = 0.949_999_988_079_071;
 const SHOT_POWER: f32 = 0.7;
+const SWIM_CHANCE: f32 = 0.8;
+const SENSOR_INTERVAL: i32 = 20;
+const ATTACKABLE_MEMORY_TICKS: i32 = 100;
+
+/// The breeze's core swim goal: it jumps out of deep water and lava at 0.8
+/// chance, using its eye height as the depth threshold.
+#[derive(Debug, Default)]
+struct BreezeSwim;
+
+impl Goal for BreezeSwim {
+    fn flags(&self) -> Flags {
+        Flags::JUMP
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        mob.body.water_height > f64::from(mob.size.eye_height) || mob.in_lava()
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.can_use(mob, cx)
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if cx.rng.r#gen::<f32>() < SWIM_CHANCE {
+            mob.jump.jump = true;
+        }
+    }
+}
+
+fn breeze_can_attack(mob: &MobCore, target: &TargetView, cx: &TickContext) -> bool {
+    matches!(target.kind, EntityType::Player | EntityType::IronGolem) && mob.can_attack(target, cx)
+}
+
+fn breeze_targetable(
+    mob: &MobCore,
+    target: &TargetView,
+    visibility: f64,
+    cx: &TickContext,
+) -> bool {
+    breeze_can_attack(mob, target, cx)
+        && mob.targetable_within(target, mob.follow_range(), visibility, true, cx)
+}
+
+/// The breeze's target sensor and Start/StopAttacking behaviors: a 20-tick
+/// scan of living entities, only players and iron golems attackable, and a
+/// target kept while it was attackable within the last 100 ticks.
+#[derive(Debug, Default)]
+struct BreezeTarget {
+    initialized: bool,
+    scan_countdown: i32,
+    nearest_attackable: Option<i32>,
+    attackable_memory: i32,
+}
+
+impl BreezeTarget {
+    fn scan(&self, mob: &MobCore, cx: &TickContext) -> Option<i32> {
+        let mut candidates: Vec<(f64, i32)> = Vec::new();
+        for player in cx.players {
+            if player.id == mob.base.id {
+                continue;
+            }
+            let target = TargetView::of_player(player);
+            if breeze_targetable(mob, &target, player.visibility(mob.kind()), cx) {
+                candidates.push((mob.distance_sq(target.position), player.id));
+            }
+        }
+        for entity in cx.entities {
+            if entity.id == mob.base.id
+                || !matches!(entity.kind, EntityType::Player | EntityType::IronGolem)
+            {
+                continue;
+            }
+            if let Some(target) = view(cx, entity.id)
+                && breeze_targetable(mob, &target, 1.0, cx)
+            {
+                candidates.push((mob.distance_sq(target.position), target.id));
+            }
+        }
+        candidates
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+}
+
+impl Goal for BreezeTarget {
+    fn flags(&self) -> Flags {
+        Flags::TARGET
+    }
+
+    fn can_use(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        true
+    }
+
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        true
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if !self.initialized {
+            self.initialized = true;
+            self.scan_countdown = cx.rng.gen_range(0..SENSOR_INTERVAL);
+        }
+        self.scan_countdown -= 1;
+        if self.scan_countdown <= 0 {
+            self.scan_countdown = SENSOR_INTERVAL;
+            self.nearest_attackable = self.scan(mob, cx);
+        }
+        if let Some(target) = mob.target_view(cx) {
+            if !target.alive || !breeze_can_attack(mob, &target, cx) {
+                mob.target = None;
+                self.attackable_memory = 0;
+                return;
+            }
+            if mob
+                .navigation
+                .cant_reach_since
+                .is_some_and(|since| cx.tick.saturating_sub(since) > 200)
+            {
+                mob.target = None;
+                self.attackable_memory = 0;
+                return;
+            }
+            let visibility = if target.is_player() {
+                cx.players
+                    .iter()
+                    .find(|p| p.id == target.id)
+                    .map_or(1.0, |p| p.visibility(mob.kind()))
+            } else {
+                1.0
+            };
+            let attackable =
+                breeze_can_attack(mob, &target, cx) && !mob.allied_to(&target, cx) && {
+                    let range = (mob.follow_range() * visibility).max(2.0);
+                    mob.distance_sq(target.position) <= range * range
+                        && mob.has_line_of_sight(&target, cx)
+                };
+            if attackable {
+                self.attackable_memory = ATTACKABLE_MEMORY_TICKS;
+            } else {
+                self.attackable_memory -= 1;
+                if self.attackable_memory < 0 {
+                    mob.target = None;
+                    self.attackable_memory = 0;
+                }
+            }
+            return;
+        }
+        if let Some(id) = self.nearest_attackable
+            && let Some(target) = view(cx, id)
+            && target.alive
+            && breeze_can_attack(mob, &target, cx)
+        {
+            mob.target = Some(id);
+            self.attackable_memory = 0;
+            mob.navigation.cant_reach_since = None;
+            return;
+        }
+        if let Some((attacker, at)) = mob.last_hurt_by_mob
+            && cx.tick.saturating_sub(at) <= HURT_MEMORY_TICKS
+            && let Some(target) = view(cx, attacker)
+            && target.alive
+            && breeze_can_attack(mob, &target, cx)
+        {
+            mob.target = Some(attacker);
+            self.attackable_memory = 0;
+            mob.navigation.cant_reach_since = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BreezeWalk {
+    target: [f64; 3],
+    speed: f64,
+}
+
+/// The breeze's idle activity: a sliding MoveToTargetSink (20..40 ticks)
+/// consuming walk targets, and the weighted RunOne that either strolls at
+/// 0.6 or does nothing for 20..100 ticks.
+#[derive(Debug)]
+struct BreezeIdle {
+    walk: Option<BreezeWalk>,
+    sink_active: bool,
+    sink_remaining: i32,
+    sink_cooldown: i32,
+    gate_running: bool,
+    gate_end: u64,
+}
+
+impl Default for BreezeIdle {
+    fn default() -> Self {
+        Self {
+            walk: None,
+            sink_active: false,
+            sink_remaining: 0,
+            sink_cooldown: 0,
+            gate_running: false,
+            gate_end: 0,
+        }
+    }
+}
+
+impl BreezeIdle {
+    fn reached(mob: &MobCore, target: [f64; 3]) -> bool {
+        let here = block_pos(mob.base.position);
+        let there = block_pos(target);
+        here.x == there.x && here.y == there.y && here.z == there.z
+    }
+
+    fn stop_sink(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(walk) = self.walk
+            && !Self::reached(mob, walk.target)
+            && mob.navigation.is_stuck()
+        {
+            self.sink_cooldown = cx.rng.gen_range(0..40);
+        }
+        self.sink_active = false;
+        self.walk = None;
+        mob.navigation.stop();
+        if mob.pose == Some(Pose::Sliding) {
+            mob.set_pose(Some(Pose::Standing));
+        }
+    }
+
+    fn tick_sink(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some(walk) = self.walk else {
+            return;
+        };
+        if self.sink_active {
+            self.sink_remaining -= 1;
+            if self.sink_remaining < 0
+                || Self::reached(mob, walk.target)
+                || mob.navigation.is_done()
+            {
+                self.stop_sink(mob, cx);
+            }
+            return;
+        }
+        if self.sink_cooldown > 0 {
+            self.sink_cooldown -= 1;
+            return;
+        }
+        if Self::reached(mob, walk.target) {
+            self.walk = None;
+            return;
+        }
+        let path = mob.create_path(block_pos(walk.target), 0, false, cx);
+        if path.is_some() && mob.move_along(path, walk.speed, cx) {
+            self.sink_active = true;
+            self.sink_remaining = cx.rng.gen_range(20..=40);
+            mob.sound(SoundEvent::EntityBreezeSlide, 1.0, 1.0, cx);
+            mob.set_pose(Some(Pose::Sliding));
+        } else {
+            self.walk = None;
+        }
+    }
+
+    fn tick_gate(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.gate_running {
+            if cx.tick > self.gate_end {
+                self.gate_running = false;
+            }
+            return;
+        }
+        let mut order: Vec<(u8, f64)> = [(0u8, 1i32), (1u8, 2i32)]
+            .into_iter()
+            .map(|(choice, weight)| {
+                let roll = f64::from(cx.rng.r#gen::<f32>());
+                (choice, -roll.powf(1.0 / f64::from(weight)))
+            })
+            .collect();
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (choice, _) in order {
+            match choice {
+                0 => {
+                    let duration: i32 = cx.rng.gen_range(20..=100);
+                    self.gate_running = true;
+                    self.gate_end = cx.tick + duration as u64;
+                    return;
+                }
+                1 => {
+                    if self.walk.is_none() {
+                        if let Some(target) = super::random_pos::land_pos(mob, 10, 7, cx) {
+                            self.walk = Some(BreezeWalk { target, speed: 0.6 });
+                        }
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Goal for BreezeIdle {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        mob.target.is_none()
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.can_use(mob, cx)
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.walk.is_some() || self.sink_active {
+            self.stop_sink(mob, cx);
+        }
+        self.gate_running = false;
+        if mob.pose == Some(Pose::Sliding) {
+            mob.set_pose(Some(Pose::Standing));
+        }
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.tick_sink(mob, cx);
+        self.tick_gate(mob, cx);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
@@ -101,10 +436,19 @@ impl BreezeFight {
         }
     }
 
-    fn tick_running(&mut self, mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
+    fn tick_running(
+        &mut self,
+        mob: &mut MobCore,
+        target: Option<&TargetView>,
+        cx: &mut TickContext,
+    ) {
         match self.phase {
             Phase::Ready => {}
             Phase::Shoot { ticks } => {
+                let Some(target) = target else {
+                    self.stop_shoot(mob);
+                    return;
+                };
                 if ticks > SHOOT_DURATION || self.shoot_memory == 0 {
                     self.stop_shoot(mob);
                     return;
@@ -215,6 +559,7 @@ impl BreezeFight {
         }
         mob.sound(SoundEvent::EntityBreezeJump, 1.0, 1.0, cx);
         mob.set_pose(Some(Pose::LongJumping));
+        mob.base.yaw = mob.body_yaw;
         mob.discard_friction = true;
         mob.base.velocity = vector;
     }
@@ -227,7 +572,11 @@ impl BreezeFight {
             self.shoot_memory = 0;
             return false;
         }
-        if self.shoot_memory == 0 || self.shoot_cooldown > 0 || self.charging > 0 {
+        if self.shoot_memory == 0
+            || self.shoot_cooldown > 0
+            || self.charging > 0
+            || self.recovering > 0
+        {
             return false;
         }
         self.recovering = 0;
@@ -362,11 +711,19 @@ impl Goal for BreezeFight {
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if matches!(self.phase, Phase::Jump { .. }) {
+            return true;
+        }
         self.can_use(mob, cx)
     }
 
     fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
-        *self = Self::default();
+        match self.phase {
+            Phase::Shoot { .. } => self.stop_shoot(mob),
+            Phase::Jump { .. } => self.stop_jump(mob),
+            Phase::Slide { .. } => self.stop_slide(mob),
+            Phase::Ready => {}
+        }
         mob.set_pose(None);
         mob.discard_friction = false;
         mob.navigation.stop();
@@ -377,15 +734,24 @@ impl Goal for BreezeFight {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
+        let target = mob.target_view(cx).filter(|t| t.alive);
+        if target.is_none() && !matches!(self.phase, Phase::Jump { .. }) {
             return;
-        };
-        self.age_memories();
-        self.tick_running(mob, &target, cx);
+        }
+        self.tick_running(mob, target.as_ref(), cx);
         if self.phase != Phase::Ready {
             return;
         }
-        if self.try_shoot(mob, &target, cx) || self.try_long_jump(mob, &target, cx) {
+        let Some(target) = target else {
+            return;
+        };
+        if self.try_shoot(mob, &target, cx) {
+            return;
+        }
+        if self.try_long_jump(mob, &target, cx) {
+            return;
+        }
+        if mob.target.is_none() {
             return;
         }
         self.try_shoot_when_stuck(mob);
@@ -501,18 +867,7 @@ fn tuff_core_is_air(state: BlockState) -> bool {
 }
 
 fn dangerous_block(state: BlockState) -> bool {
-    matches!(
-        state.block(),
-        Block::Fire
-            | Block::SoulFire
-            | Block::Lava
-            | Block::MagmaBlock
-            | Block::WitherRose
-            | Block::SweetBerryBush
-            | Block::Cactus
-            | Block::PowderSnow
-    ) || matches!(state.block(), Block::Campfire | Block::SoulCampfire)
-        && state.get("lit") == Some("true")
+    state.is_dangerous_to(EntityType::Breeze)
 }
 
 fn optimal_jump_vector(mob: &MobCore, to: [f64; 3], cx: &mut TickContext) -> Option<[f64; 3]> {
@@ -582,14 +937,24 @@ fn jump_vector(
 fn shoot(mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
     let [x, y, z] = mob.base.position;
     let start = [x, y + f64::from(mob.size.height) * 0.5 + 0.3, z];
-    let aim_y = target.bounds[1] + (target.bounds[4] - target.bounds[1]) * 0.3;
+    let passenger = cx.players.iter().find(|p| p.id == target.id).map_or_else(
+        || {
+            cx.entities
+                .iter()
+                .find(|e| e.id == target.id)
+                .is_some_and(|e| e.vehicle.is_some())
+        },
+        |p| p.vehicle.is_some(),
+    );
+    let scale = if passenger { 0.8 } else { 0.3 };
+    let aim_y = target.bounds[1] + (target.bounds[4] - target.bounds[1]) * scale;
     let direction = [
         target.position[0] - x,
         aim_y - start[1],
         target.position[2] - z,
     ];
     let uncertainty = 5.0 - f32::from(cx.shared.difficulty.borrow().id()) * 4.0;
-    let velocity = shot_velocity(direction, SHOT_POWER, uncertainty.max(0.0), cx.rng);
+    let velocity = shot_velocity(direction, SHOT_POWER, uncertainty, cx.rng);
     let owner: Owner = Owner::of(Culprit::entity(&mob.base), None);
     let id = cx.shared.next_entity_id();
     let shot = Shot::WindCharge {
@@ -616,6 +981,12 @@ impl Species for Breeze {
         Self
     }
 
+    fn tick(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
+        if let Some(fight) = core.goals.find_mut::<BreezeFight>() {
+            fight.age_memories();
+        }
+    }
+
     fn debug_value(
         &self,
         core: &MobCore,
@@ -636,19 +1007,13 @@ impl Species for Breeze {
     fn configure(core: &mut MobCore) {
         core.make_monster();
         core.xp_reward = BREEZE_XP;
-        core.set_path_malus(tuff_vanilla_data::entity::PathType::DropDown, -1.0);
+        core.set_path_malus(tuff_vanilla_data::entity::PathType::OnTopOfDropDown, -1.0);
         core.set_path_malus(tuff_vanilla_data::entity::PathType::Fire, -1.0);
         let mut goals = GoalSelector::default();
-        goals.add(1, HurtByTarget::new(&[]));
-        goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
-        goals.add(
-            2,
-            NearestAttackableEntity::new(&[EntityType::IronGolem], true),
-        );
+        goals.add(0, BreezeSwim);
+        goals.add(2, BreezeTarget::default());
         goals.add(3, BreezeFight::default());
-        goals.add(7, RandomStroll::water_avoiding(0.6));
-        goals.add(8, LookAtPlayer::new(8.0));
-        goals.add(8, RandomLookAround::default());
+        goals.add(7, BreezeIdle::default());
         core.goals = goals;
     }
 

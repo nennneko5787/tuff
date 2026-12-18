@@ -136,6 +136,10 @@ fn swimming(player: &NearbyPlayer, cx: &TickContext) -> bool {
     player.height < 1.0 && box_in_water(player.bounds(), cx)
 }
 
+fn dolphin_can_attack(mob: &MobCore, _cx: &TickContext) -> bool {
+    !mob.is_baby()
+}
+
 /// Escorts the nearest swimming player within ten blocks, keeping it in
 /// Dolphin's Grace.
 #[derive(Debug, Default)]
@@ -180,10 +184,13 @@ impl Goal for SwimWithPlayer {
         let nearest = cx
             .players
             .iter()
-            .map(|p| (mob.distance_sq(p.position), p))
-            .filter(|(d, _)| *d <= 100.0)
+            .map(|p| {
+                let range = (10.0 * p.visibility(mob.kind())).max(2.0);
+                (mob.distance_sq(p.position), range, p)
+            })
+            .filter(|(d, range, _)| *d <= range * range)
             .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, p)| p);
+            .map(|(_, _, p)| p);
         self.player = nearest
             .filter(|p| swimming(p, cx) && mob.target != Some(p.id))
             .map(|p| p.id);
@@ -491,12 +498,13 @@ impl std::fmt::Debug for SwimToTreasure {
 impl SwimToTreasure {
     fn arrived(&self, mob: &MobCore) -> bool {
         self.treasure.is_none_or(|treasure| {
-            let [x, _, z] = mob.base.position;
-            let (dx, dz) = (
-                f64::from(treasure.x) + 0.5 - x,
-                f64::from(treasure.z) + 0.5 - z,
-            );
-            dx * dx + dz * dz < 16.0
+            let [_, y, z] = mob.base.position;
+            let center = [
+                f64::from(treasure.x) + 0.5,
+                y.floor() + 0.5,
+                f64::from(treasure.z) + 0.5,
+            ];
+            mob.distance_sq(center) < 16.0
         })
     }
 
@@ -505,15 +513,18 @@ impl SwimToTreasure {
     }
 
     fn pick_next(mob: &MobCore, center: [f64; 3], cx: &mut TickContext) -> Option<[f64; 3]> {
-        let narrow = random_pos::pos_towards_within(mob, 16, 1, center, 0.392_699_098_372_9, cx)
+        let next = random_pos::pos_towards_within(mob, 16, 1, center, 0.392_699_098_372_9, cx)
             .or_else(|| {
                 random_pos::pos_towards_within(mob, 8, 4, center, std::f64::consts::FRAC_PI_2, cx)
             })?;
-        if water_at(cx, block_pos(narrow)) {
-            return Some(narrow);
+        let block = block_pos(next);
+        let swimmable = water_at(cx, block)
+            && (cx.block)(block).is_some_and(|state| state.is_water_pathfindable());
+        if swimmable {
+            Some(next)
+        } else {
+            random_pos::pos_towards_within(mob, 8, 5, center, std::f64::consts::FRAC_PI_2, cx)
         }
-        random_pos::pos_towards_within(mob, 8, 5, center, std::f64::consts::FRAC_PI_2, cx)
-            .or(Some(narrow))
     }
 }
 
@@ -606,7 +617,7 @@ impl Goal for SwimToTreasure {
             .set_look_at(next, mob.max_head_y_rot + 20.0, mob.max_head_x_rot);
         self.next = Some(next);
         mob.move_to_position(next, 1.3, cx);
-        if cx.rng.gen_range(0..80) == 0 {
+        if cx.rng.gen_range(0..self.adjusted_delay(80)) == 0 {
             mob.entity_event(38, cx);
         }
     }
@@ -789,7 +800,7 @@ impl Species for Dolphin {
         goals.add(0, BreathAir);
         goals.add(0, FindWater::steering());
         goals.add(1, SwimToTreasure::default());
-        goals.add(1, HurtByTarget::new(GUARDIANS));
+        goals.add(1, HurtByTarget::new(GUARDIANS).when(dolphin_can_attack));
         goals.add(2, SwimWithPlayer::default());
         goals.add(4, RandomStroll::swimming(SWIM_SPEED, SWIM_INTERVAL));
         goals.add(4, RandomLookAround::default());
@@ -896,7 +907,12 @@ impl Species for Dolphin {
         self.pick_up(core, cx);
     }
 
-    fn took_item(&mut self, core: &mut MobCore, stack: ItemStack) {
+    fn took_item(
+        &mut self,
+        core: &mut MobCore,
+        stack: ItemStack,
+        _cx: &mut tuff_core::world::entity::TookItemContext,
+    ) {
         if !holding(core) {
             core.equipment.set(EquipmentSlot::Mainhand, Some(stack));
             core.equipment.set_drop_chance(
@@ -1000,6 +1016,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 
@@ -1174,7 +1191,14 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, Effect::TakeItem { item: 77, count: 1 }))
             );
-            dolphin.took_item(core, ItemStack::mint(Item::Stick, 1, MintReason::Test));
+            {
+                let mut take = crate::tests::took_context(cx);
+                dolphin.took_item(
+                    core,
+                    ItemStack::mint(Item::Stick, 1, MintReason::Test),
+                    &mut take,
+                );
+            }
             assert!(holding(core));
             assert!(PlayWithItems.can_use(core, cx));
             PlayWithItems.tick(core, cx);

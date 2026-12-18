@@ -218,6 +218,8 @@ pub struct PlayerLooks {
     pub perchable: bool,
     /// Running, which scares an armadillo.
     pub sprinting: bool,
+    /// How much it resists being knocked back (0 none, 1 immune).
+    pub knockback_resistance: f64,
 }
 
 const _: () = assert!(
@@ -261,6 +263,7 @@ impl Default for PlayerLooks {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 }

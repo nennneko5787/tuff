@@ -12,7 +12,8 @@ use rand::Rng;
 use super::{PICKUP_RESERVATION_TICKS, RegionActor, framed, packets};
 use crate::protocol::play::{self, MetadataValue, metadata};
 use crate::world::entity::{
-    self, Effect, EntitySummary, NearbyPlayer, RegionEntity, Tick, TickContext, TrackedEntity,
+    self, Effect, EntitySummary, NearbyPlayer, RegionEntity, Tick, TickContext, TookItemContext,
+    TrackedEntity,
 };
 use crate::world::entity::{EntityAttack, EntityGrid, EntityHit, EntityInteraction, Reservation};
 use crate::world::experience;
@@ -639,6 +640,7 @@ impl RegionActor {
                 last_hurt_mob: p.looks.last_hurt_mob,
                 perchable: p.looks.perchable,
                 sprinting: p.looks.sprinting,
+                knockback_resistance: p.looks.knockback_resistance,
             })
             .collect()
     }
@@ -839,6 +841,7 @@ impl RegionActor {
                 base,
                 outcome,
                 effects,
+                mut rng,
             }) = result
             else {
                 continue;
@@ -922,10 +925,19 @@ impl RegionActor {
             self.ents.lifts = Some(Vec::new());
             let cause = BlockCause::entity(&*tracked.entity);
             self.with_cause(cause, |region| region.apply_effects(id, from, effects));
+            let mut took_effects = Vec::new();
             for (collector, stack) in std::mem::take(&mut self.ents.taken_stacks) {
                 if collector == id {
-                    tracked.entity.took_item(stack);
+                    let mut context = TookItemContext {
+                        rng: &mut rng,
+                        effects: &mut took_effects,
+                    };
+                    tracked.entity.took_item(stack, &mut context);
                 }
+            }
+            if !took_effects.is_empty() {
+                let cause = BlockCause::entity(&*tracked.entity);
+                self.with_cause(cause, |region| region.apply_effects(id, from, took_effects));
             }
             for (holder, block) in std::mem::take(&mut self.ents.taken_blocks) {
                 if holder == id {

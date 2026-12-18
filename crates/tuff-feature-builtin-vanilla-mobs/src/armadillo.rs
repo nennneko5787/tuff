@@ -5,6 +5,7 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use tuff_vanilla_data::entity::MobCategory;
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 use tuff_vanilla_data::{Item, tag};
 
@@ -19,7 +20,7 @@ use tuff_core::world::entity::{Effect, EntityInteraction, InteractOutcome, TickC
 use tuff_core::world::game_event::GameEvent;
 use tuff_core::world::messages::HandEffect;
 use tuff_core::world::region_api::DispenseOutcome;
-use tuff_item::item::{ItemStack, MintReason};
+use tuff_item::item::ItemStack;
 use tuff_nbt::Compound;
 
 use super::Damage;
@@ -201,7 +202,7 @@ impl Armadillo {
     }
 
     fn pick_peek(cx: &mut TickContext) -> i32 {
-        SCARED_DURATION + cx.rng.gen_range(100..=240)
+        SCARED_DURATION + cx.rng.gen_range(100..=400)
     }
 
     fn ball_up(&mut self, core: &mut MobCore, cx: &mut TickContext) {
@@ -302,10 +303,13 @@ impl Species for Armadillo {
     }
 
     fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
-        if core.no_ai {
+        if core.no_ai || !core.is_alive() {
             return;
         }
-        if damage.attacker.is_some() {
+        let living_attacker = damage.attacker.is_some_and(|(_, kind)| {
+            kind == EntityType::Player || kind.category() != MobCategory::Misc
+        });
+        if living_attacker {
             self.danger = DANGER_TICKS;
             if Self::can_stay_rolled_up(core) {
                 self.roll_up(core, cx);
@@ -324,20 +328,26 @@ impl Species for Armadillo {
         interaction: &EntityInteraction,
         cx: &mut TickContext,
     ) -> InteractOutcome {
+        if !core.is_alive() {
+            return None;
+        }
         let brush = interaction
             .stack
             .as_ref()
             .is_some_and(|stack| stack.item() == Item::Brush);
         if brush && !core.is_baby() {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "item a mob spawns, wears or throws (interact)"
-            )]
-            core.drop_item(
-                ItemStack::mint(Item::ArmadilloScute, 1, MintReason::Spawn),
-                0.0,
-                cx,
-            );
+            let facts = EntityFacts {
+                kind: Some(core.base.kind),
+                tables: Some(cx.shared.loot_tables()),
+                ..Default::default()
+            };
+            let drops =
+                cx.shared
+                    .block_loot()
+                    .entity_drops("minecraft:brush/armadillo", &facts, cx.rng);
+            for stack in drops {
+                core.drop_item(stack, 0.0, cx);
+            }
             core.sound(SoundEvent::EntityArmadilloBrush, 1.0, 1.0, cx);
             cx.effects.push(Effect::GameEvent {
                 event: GameEvent::EntityInteract,
@@ -367,7 +377,10 @@ impl Species for Armadillo {
         core.make_animal();
         let mut goals = GoalSelector::default();
         goals.add(0, Float::new(core));
-        goals.add(1, Panic::new(2.0));
+        goals.add(
+            1,
+            Panic::new(2.0).caused_by("minecraft:panic_environmental_causes"),
+        );
         goals.add(2, Breed::new(1.0).brain());
         goals.add(3, Tempt::new(1.25, armadillo_food));
         goals.add(4, FollowParent::new(1.25));
@@ -383,19 +396,27 @@ impl Species for Armadillo {
         stack: &tuff_core::world::region_api::Fired,
         cx: &mut TickContext,
     ) -> Option<DispenseOutcome> {
-        if stack.item() != Item::Brush || core.is_baby() {
+        if stack.item() != Item::Brush || core.is_baby() || !core.is_alive() {
             return None;
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "item a mob spawns, wears or throws (dispensed_on)"
-        )]
-        core.drop_item(
-            ItemStack::mint(Item::ArmadilloScute, 1, MintReason::Spawn),
-            0.0,
-            cx,
-        );
+        let facts = EntityFacts {
+            kind: Some(core.base.kind),
+            tables: Some(cx.shared.loot_tables()),
+            ..Default::default()
+        };
+        let drops =
+            cx.shared
+                .block_loot()
+                .entity_drops("minecraft:brush/armadillo", &facts, cx.rng);
+        for stack in drops {
+            core.drop_item(stack, 0.0, cx);
+        }
         core.sound(SoundEvent::EntityArmadilloBrush, 1.0, 1.0, cx);
+        cx.effects.push(Effect::GameEvent {
+            event: GameEvent::EntityInteract,
+            position: core.base.position,
+            source: Some(core.base.id),
+        });
         Some(DispenseOutcome::Worn(BRUSH_WEAR))
     }
 
@@ -480,6 +501,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting,
+            knockback_resistance: 0.0,
         }
     }
 

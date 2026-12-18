@@ -23,8 +23,8 @@ use tuff_core::world::drops::EntityFacts;
 use tuff_core::world::effects::{self, EffectAction, EffectChange};
 use tuff_core::world::entity::{
     AttackOutcome, Effect, EntityAttack, EntityBase, EntityHit, EntityInteraction, InteractOutcome,
-    LivingSummary, Notice, RegionEntity, RiderInput, Tick, TickContext, take, take_bool,
-    take_number,
+    LivingSummary, Notice, RegionEntity, RiderInput, Tick, TickContext, TookItemContext, take,
+    take_bool, take_number,
 };
 use tuff_core::world::{block_contact, contact, framed, freezing, packets};
 use tuff_item::item::ItemStack;

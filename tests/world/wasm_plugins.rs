@@ -373,7 +373,7 @@ async fn a_plugin_loads_runs_and_unloads_without_a_trace() {
     assert!(steve.answered("greet", "Welcome back!").await);
     assert_eq!(steve.run("time set day").await.0, Verdict::Allow);
 
-    bridge::Sessions.joined(&mut steve.session).await;
+    bridge::Sessions.join_announcement(&mut steve.session).await;
     assert_eq!(count(&world, "Steve joined; say hello!").await, 1);
 
     const REMINDER: &str = "Reminder: say hi to someone today.";
@@ -395,7 +395,7 @@ async fn a_plugin_loads_runs_and_unloads_without_a_trace() {
     assert_eq!(steve.run("greet").await.0, Verdict::Allow);
     let player = Player::new(77, "Steve");
     assert_eq!(host(&world).command(player, "greet".into()).await, None);
-    bridge::Sessions.joined(&mut steve.session).await;
+    bridge::Sessions.join_announcement(&mut steve.session).await;
     world.ticks(200).await;
     assert_eq!(
         count(&world, REMINDER).await,
@@ -426,7 +426,9 @@ async fn leaving_drops_a_players_state() {
     let mut steve = Client::new(&world);
     assert!(steve.answered("greet", "Hello! Nice to meet you.").await);
     assert!(steve.answered("greet", "Welcome back!").await);
-    bridge::Sessions.leaving(&mut steve.session).await;
+    bridge::Sessions
+        .leave_announcement(&mut steve.session)
+        .await;
     host(&world).sync().await;
     assert!(steve.answered("greet", "Hello! Nice to meet you.").await);
     world.shutdown().await;
@@ -639,7 +641,7 @@ async fn behaves_like_the_greeter(id: &str, bytes: &[u8]) {
         "{id}"
     );
     assert!(steve.answered("greet", "Welcome back!").await, "{id}");
-    bridge::Sessions.joined(&mut steve.session).await;
+    bridge::Sessions.join_announcement(&mut steve.session).await;
     assert_eq!(count(&world, "Steve joined; say hello!").await, 1, "{id}");
     assert!(
         steve.answered("greet later", "remind everyone").await,

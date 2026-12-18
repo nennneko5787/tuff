@@ -7,6 +7,7 @@
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::Item;
+use tuff_vanilla_data::item::EquipmentSlot;
 use tuff_vanilla_data::registry::{
     EntityType, MobEffect, SoundEvent, VillagerProfession, VillagerType,
 };
@@ -49,9 +50,32 @@ pub struct ZombieVillager {
     pub xp: i32,
     /// Ticks until cured, and who started the cure.
     pub conversion: Option<(i32, Option<u128>)>,
+    /// A loaded conversion still owes its entity event 16 on the next tick.
+    loaded_cure_event: bool,
+}
+
+/// Inventory index vanilla's `getSlot(300 + slot.getIndex())` addresses
+/// when preserved armor transfers to the cured villager.
+fn equipment_slot_index(slot: EquipmentSlot) -> usize {
+    match slot {
+        EquipmentSlot::Mainhand
+        | EquipmentSlot::Feet
+        | EquipmentSlot::Body
+        | EquipmentSlot::Saddle => 0,
+        EquipmentSlot::Offhand | EquipmentSlot::Legs => 1,
+        EquipmentSlot::Chest => 2,
+        EquipmentSlot::Head => 3,
+    }
 }
 
 impl ZombieVillager {
+    fn apply_conversion_effects(core: &mut MobCore, time: i32) {
+        if let Some(change) = core.effects.remove(MobEffect::Weakness) {
+            core.pending_effects.push(change);
+        }
+        core.add_effect(ActiveEffect::timed(MobEffect::Strength, time.into(), 0));
+    }
+
     fn start_converting(
         &mut self,
         core: &mut MobCore,
@@ -61,10 +85,7 @@ impl ZombieVillager {
     ) {
         self.conversion = Some((time, player));
         core.changed(CONVERTING);
-        if let Some(change) = core.effects.remove(MobEffect::Weakness) {
-            core.pending_effects.push(change);
-        }
-        core.add_effect(ActiveEffect::timed(MobEffect::Strength, time.into(), 0));
+        Self::apply_conversion_effects(core, time);
         core.entity_event(CURE_EVENT, cx);
     }
 
@@ -119,6 +140,44 @@ impl ZombieVillager {
     /// The cure is done: a villager takes its place.
     fn finish(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         let mut villager = super::convert::<Villager>(core, EntityType::Villager, false, cx);
+        // `dropPreservedEquipment(level, stack -> !has(PREVENT_ARMOR_CHANGE))`:
+        // armor bound to the zombie transfers to the villager's inventory,
+        // other equipment with a preserved drop chance drops, and the rest
+        // is lost with the discarded zombie.
+        let mut preserved = Vec::new();
+        for slot in [
+            EquipmentSlot::Mainhand,
+            EquipmentSlot::Offhand,
+            EquipmentSlot::Feet,
+            EquipmentSlot::Legs,
+            EquipmentSlot::Chest,
+            EquipmentSlot::Head,
+            EquipmentSlot::Body,
+            EquipmentSlot::Saddle,
+        ] {
+            let Some(stack) = core.equipment.get(slot) else {
+                continue;
+            };
+            if stack.has_enchantment_effect(|e| e.prevent_armor_change) {
+                if let Some(stack) = core.equipment.take(slot) {
+                    preserved.push((slot, stack));
+                }
+            } else if core.equipment.drop_chance(slot) > 1.0
+                && let Some(stack) = core.equipment.take(slot)
+            {
+                core.drop_item(stack, 0.0, cx);
+            }
+        }
+        for (slot, stack) in preserved {
+            let index = equipment_slot_index(slot);
+            if let Some(existing) = villager.species.inventory.get_mut(index) {
+                if let Some(old) = existing.replace(stack) {
+                    old.burn(tuff_item::item::BurnReason::Discarded);
+                }
+            } else {
+                stack.burn(tuff_item::item::BurnReason::Discarded);
+            }
+        }
         let species = &mut villager.species;
         species.finalized = self.finalized;
         species.data = self.data;
@@ -127,30 +186,35 @@ impl ZombieVillager {
         }
         species.offers = self.offers.take();
         species.xp = self.xp;
-        let mut spawned: Mob<Villager> = villager;
-        spawned.core.can_pick_up_loot = true;
-        spawned
-            .core
-            .add_effect(ActiveEffect::timed(MobEffect::Nausea, CONVERSION_NAUSEA, 0));
+        villager.species.finalize_spawn(&mut villager.core, cx);
+        // Vanilla refreshBrain stops every running behavior and rebuilds
+        // the brain from its packed memories; reset the transient state and
+        // keep the memories.
+        let memories = std::mem::take(&mut villager.species.brain.memories);
+        villager.species.brain = super::villager::brain::Brain::default();
+        villager.species.brain.memories = memories;
         if let Some((_, Some(player))) = self.conversion {
-            spawned.species.reputation_event(
-                &spawned.core,
-                Reputation::ZombieVillagerCured,
-                player,
-                cx,
-            );
             cx.effects.push(Effect::Advancement {
                 player,
                 event: Box::new(
                     tuff_core::world::messages::AdvancementEvent::CuredZombieVillager {
                         zombie: core.facts(),
-                        villager: spawned.core.facts(),
+                        villager: villager.core.facts(),
                     },
                 ),
             });
+            villager.species.reputation_event(
+                &villager.core,
+                Reputation::ZombieVillagerCured,
+                player,
+                cx,
+            );
         }
+        villager
+            .core
+            .add_effect(ActiveEffect::timed(MobEffect::Nausea, CONVERSION_NAUSEA, 0));
         Self::level_event(core, CONVERTED_EVENT, cx);
-        cx.effects.push(Effect::Spawn(Box::new(spawned)));
+        cx.effects.push(Effect::Spawn(Box::new(villager)));
         core.discarded = true;
     }
 }
@@ -201,6 +265,9 @@ impl Species for ZombieVillager {
         let player = take(nbt, "ConversionPlayer", Tag::as_uuid);
         if time != -1 {
             self.conversion = Some((time, player));
+            core.changed(CONVERTING);
+            Self::apply_conversion_effects(core, time);
+            self.loaded_cure_event = true;
         }
     }
 
@@ -250,6 +317,9 @@ impl Species for ZombieVillager {
     }
 
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        if std::mem::take(&mut self.loaded_cure_event) {
+            core.entity_event(CURE_EVENT, cx);
+        }
         if !core.is_alive() {
             return;
         }
@@ -274,6 +344,8 @@ impl Species for ZombieVillager {
             return None;
         }
         if !core.effects.has(MobEffect::Weakness) {
+            // Vanilla returns `InteractionResult.CONSUME`: handled, but
+            // nothing is consumed and no cure starts.
             return Some(HandEffect::None);
         }
         let time = cx.rng.gen_range(0..CONVERSION_SPREAD) + CONVERSION_MIN;
@@ -332,18 +404,28 @@ pub fn infect(
         Difficulty::Normal => {}
         _ => return false,
     }
+    let can_pick_up_loot = core.can_pick_up_loot;
+    let baby = core.is_baby();
     let mut zombie = super::convert::<ZombieVillager>(core, EntityType::ZombieVillager, true, cx);
-    if core.is_baby() {
+    if baby {
         zombie.core.set_zombie_baby(true);
     }
-    let species = &mut zombie.species;
-    species.zombie.setup_spawn(&mut zombie.core, cx, false);
-    zombie.core.health = zombie.core.max_health();
-    species.finalized = villager.finalized;
-    species.data = villager.data;
-    species.gossips = Some(villager.gossips.clone());
-    species.offers = Some(villager.offers(core, cx.rng).clone());
-    species.xp = villager.xp;
+    // `ConversionParams.single(villager, true, true)` preserves pickup loot.
+    zombie.core.can_pick_up_loot = can_pick_up_loot;
+    {
+        let Mob {
+            core: zombie_core,
+            species,
+        } = &mut zombie;
+        species.zombie.setup_conversion(zombie_core, cx);
+        // `finalizeSpawn(CONVERSION)` runs `finalizeVillagerType`, which
+        // finalizes an unfinalized data before the source data is copied.
+        species.finalized = true;
+        species.data = villager.data;
+        species.gossips = Some(villager.gossips.clone());
+        species.offers = Some(villager.offers(core, cx.rng).clone());
+        species.xp = villager.xp;
+    }
     ZombieVillager::level_event(core, INFECTED_EVENT, cx);
     cx.effects.push(Effect::Spawn(Box::new(zombie)));
     core.discarded = true;
@@ -390,6 +472,93 @@ mod tests {
                 !converted.core.goals.is_empty(),
                 "converted zombie villager should have goals"
             );
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn loading_a_conversion_applies_start_effects_and_event() {
+        crate::tests::with_context(|core, cx| {
+            core.base.kind = EntityType::ZombieVillager;
+            core.add_effect(ActiveEffect::timed(MobEffect::Weakness, 100, 0));
+            let mut nbt = Compound::new().with("ConversionTime", 200);
+            let mut zombie_villager = ZombieVillager::default();
+            zombie_villager.load(core, &mut nbt);
+            assert_eq!(zombie_villager.conversion.map(|(time, _)| time), Some(200));
+            assert!(!core.effects.has(MobEffect::Weakness));
+            assert_eq!(
+                core.effects
+                    .get(MobEffect::Strength)
+                    .map(|effect| effect.duration),
+                Some(200)
+            );
+            cx.effects.clear();
+            zombie_villager.tick(core, cx);
+            assert!(
+                cx.effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::EntityPackets(_)))
+            );
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn curing_transfers_binding_armor_and_drops_preserved_equipment() {
+        crate::tests::with_context(|core, cx| {
+            core.base.kind = EntityType::ZombieVillager;
+            let mut helmet = tuff_item::item::ItemStack::mint(
+                Item::IronHelmet,
+                1,
+                tuff_item::item::MintReason::Test,
+            );
+            helmet.components.enchantments = Some(tuff_item::item::Enchantments::new([(
+                "minecraft:binding_curse".to_string(),
+                1,
+            )]));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "item a mob spawns, wears or throws (test)"
+            )]
+            core.equipment.set(EquipmentSlot::Head, Some(helmet));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "item a mob spawns, wears or throws (test)"
+            )]
+            core.equipment.set(
+                EquipmentSlot::Mainhand,
+                Some(tuff_item::item::ItemStack::mint(
+                    Item::IronSword,
+                    1,
+                    tuff_item::item::MintReason::Test,
+                )),
+            );
+            core.equipment.set_drop_chance(EquipmentSlot::Mainhand, 2.0);
+            let mut zombie_villager = ZombieVillager::default();
+            zombie_villager.finalized = true;
+            zombie_villager.finish(core, cx);
+            assert!(core.discarded);
+            assert!(cx.effects.iter().any(|effect| matches!(
+                effect,
+                Effect::DropItem { stack, .. } if stack.item() == Item::IronSword
+            )));
+            let spawned = cx
+                .effects
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Spawn(entity) => Some(entity),
+                    _ => None,
+                })
+                .expect("villager spawned");
+            let villager = spawned.downcast_ref::<Mob<Villager>>().unwrap();
+            assert_eq!(
+                villager.species.inventory[3]
+                    .as_ref()
+                    .map(|stack| stack.item()),
+                Some(Item::IronHelmet)
+            );
+            assert!(villager.core.can_pick_up_loot);
+            assert!(villager.core.effects.has(MobEffect::Nausea));
         });
     }
 }

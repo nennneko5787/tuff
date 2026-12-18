@@ -268,6 +268,7 @@ async fn plugin_dimensions_join_the_world_with_their_types_and_biomes() {
         registry: DIMENSION_TYPE.key,
         entries: DIMENSION_TYPE.entries,
         custom: &types,
+        with_data: false,
     });
     let decoded =
         crate::trace_decode::typed_text(tuff_trace::ConnState::Configuration, &packet.into_bytes())

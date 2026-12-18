@@ -8,8 +8,8 @@ use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 
 use super::attack::MeleeAttack;
 use super::door::{BreakDoor, OpenDoor};
-use super::goal::GoalSelector;
-use super::goals::{AvoidPlayer, Float, LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goal::{Flags, Goal, GoalSelector};
+use super::goals::{AvoidPlayer, Float, LookAtMob, LookAtPlayer, RandomLookAround, RandomStroll};
 use super::navigation::NavKind;
 use super::physics::block_pos;
 use super::raid::Raids;
@@ -23,6 +23,46 @@ use tuff_item::item::{ItemStack, MintReason};
 
 #[derive(Debug, Default)]
 pub struct Vindicator;
+
+/// Clears the idle timer when the wrapped target goal starts, as Johnny's
+/// attack goal does.
+#[derive(Debug)]
+struct ClearNoAction<G: Goal>(G);
+
+impl<G: Goal> Goal for ClearNoAction<G> {
+    fn flags(&self) -> Flags {
+        self.0.flags()
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.0.can_use(mob, cx)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        self.0.can_continue(mob, cx)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        mob.no_action_time = 0;
+        self.0.start(mob, cx);
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.stop(mob, cx);
+    }
+
+    fn interruptable(&self) -> bool {
+        self.0.interruptable()
+    }
+
+    fn every_tick(&self) -> bool {
+        self.0.every_tick()
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.0.tick(mob, cx);
+    }
+}
 
 fn is_johnny(core: &MobCore, _cx: &TickContext) -> bool {
     core.base
@@ -50,13 +90,24 @@ impl Species for Vindicator {
         );
         goals.add(3, raider::RaidOnly::new(OpenDoor::new(false)));
         goals.add(4, raider::HoldGroundAttack::new(10.0));
-        goals.add(1, HurtByTarget::new(&[]).alerting(illager::RAIDERS));
+        goals.add(
+            1,
+            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Vindicator]),
+        );
         goals.add(2, NearestAttackablePlayer::new(true));
         illager::add_villager_targets(&mut goals, 3, true, true);
-        goals.add(4, NearestAttackableEntity::any_living(true).when(is_johnny));
+        goals.add(
+            4,
+            ClearNoAction(
+                NearestAttackableEntity::any_living(true)
+                    .with_players()
+                    .when(is_johnny),
+            ),
+        );
         goals.add(5, MeleeAttack::new(1.0, false));
         goals.add(8, RandomStroll::with_interval(0.6, RandomStroll::INTERVAL));
-        goals.add(9, LookAtPlayer::new(3.0));
+        goals.add(9, LookAtPlayer::with_probability(3.0, 1.0));
+        goals.add(10, LookAtMob::new(8.0));
         goals.add(9, RandomLookAround::default());
         raider::add_goals(&mut goals);
         core.goals = goals;

@@ -15,6 +15,7 @@ use tuff_core::world::entity::{
     Effect, EntityInteraction, InteractOutcome, TickContext, take_bool, take_number,
 };
 use tuff_core::world::explosion::{BlockInteraction, Explosion};
+use tuff_core::world::game_event::GameEvent;
 use tuff_core::world::messages::HandEffect;
 use tuff_nbt::Compound;
 
@@ -60,6 +61,15 @@ impl Creeper {
     }
 }
 
+/// `Creeper.setTarget` refuses Goats, so a Goat can never be its target.
+fn targeting_goat(core: &MobCore, cx: &TickContext) -> bool {
+    core.target.is_some_and(|id| {
+        cx.entities
+            .iter()
+            .any(|e| e.id == id && e.kind == EntityType::Goat)
+    })
+}
+
 /// Swells while its target stays close and in sight.
 #[derive(Debug, Default)]
 struct Swell {
@@ -72,6 +82,9 @@ impl Goal for Swell {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if targeting_goat(mob, cx) {
+            return false;
+        }
         mob.signal > 0
             || mob
                 .target_view(cx)
@@ -95,7 +108,7 @@ impl Goal for Swell {
         let target = self
             .target
             .and_then(|id| super::target::view(cx, id))
-            .filter(|t| t.alive);
+            .filter(|t| t.alive && t.kind != EntityType::Goat);
         mob.signal = match target {
             Some(t)
                 if mob.distance_sq(t.position) <= SWELL_STOP_SQ
@@ -165,6 +178,8 @@ impl Creeper {
                 ..tuff_core::world::entity::Culprit::entity(&core.base)
             })),
         }));
+        super::death_effects::removed(core, cx);
+        let _ = core.effects.clear();
         core.discarded = true;
     }
 }
@@ -180,7 +195,7 @@ impl Species for Creeper {
         core.signal = -1;
         let mut goals = GoalSelector::default();
         goals.add(1, NearestAttackablePlayer::new(true));
-        goals.add(2, HurtByTarget::new(&[]));
+        goals.add(2, HurtByTarget::new(&[EntityType::Goat]));
         goals.add(1, Float::new(core));
         goals.add(2, Swell::default());
         goals.add(
@@ -238,11 +253,19 @@ impl Species for Creeper {
         if !core.is_alive() {
             return;
         }
+        if targeting_goat(core, cx) {
+            core.target = None;
+        }
         if self.ignited {
             core.signal = 1;
         }
         if core.signal > 0 && self.swell == 0 {
             core.sound(SoundEvent::EntityCreeperPrimed, 1.0, 0.5, cx);
+            cx.effects.push(Effect::GameEvent {
+                event: GameEvent::PrimeFuse,
+                position: core.base.position,
+                source: Some(core.base.id),
+            });
         }
         self.swell = (self.swell + core.signal).max(0);
         if self.swell >= self.fuse {
@@ -253,12 +276,7 @@ impl Species for Creeper {
     }
 
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        if let Some(target) = core.target
-            && cx
-                .entities
-                .iter()
-                .any(|e| e.id == target && e.kind == EntityType::Goat)
-        {
+        if targeting_goat(core, cx) {
             core.target = None;
         }
         if let Some(fall) = core.landed_fall.take() {
@@ -375,6 +393,31 @@ mod tests {
             core.target = Some(5);
             creeper.ai_step(core, cx);
             assert_eq!(core.target, Some(5));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_creeper_does_not_swell_for_a_goat_target() {
+        super::super::tests::with_entities(&[goat_summary()], |core, cx| {
+            let mut swell = Swell::default();
+            core.target = Some(77);
+            assert!(!swell.can_use(core, cx));
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn starting_to_swell_emits_the_prime_fuse_game_event() {
+        super::super::tests::with_context(|core, cx| {
+            let mut creeper = Creeper::default();
+            core.signal = 1;
+            creeper.tick(core, cx);
+            assert_eq!(creeper.swell, 1);
+            assert!(cx.effects.iter().any(|effect| match effect {
+                Effect::GameEvent { event, .. } => *event == GameEvent::PrimeFuse,
+                _ => false,
+            }));
         });
     }
 

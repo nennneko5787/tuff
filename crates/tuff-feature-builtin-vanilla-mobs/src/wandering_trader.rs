@@ -34,7 +34,7 @@ const SPEED: f64 = 0.35;
 const HOME_RADIUS: i32 = 16;
 /// Ticks a trader spawned by the world stays before it leaves.
 pub const DESPAWN_DELAY: i32 = 48_000;
-const TRADE_RANGE_SQ: f64 = 16.0 * 16.0;
+const TRADE_RANGE_SQ: f64 = 4.0 * 4.0;
 const INVISIBILITY_TICKS: i64 = 3600;
 const DRINK_TICKS: u32 = 32;
 
@@ -266,7 +266,12 @@ fn invisible(mob: &MobCore) -> bool {
 }
 
 fn dusk(mob: &MobCore, cx: &TickContext) -> bool {
-    !super::goals::bright_outside(cx) && !invisible(mob)
+    let fixed_time = cx
+        .shared
+        .dimension(cx.dimension)
+        .environment()
+        .has_fixed_time;
+    !fixed_time && !super::goals::bright_outside(cx) && !invisible(mob)
 }
 
 fn dawn(mob: &MobCore, cx: &TickContext) -> bool {
@@ -282,8 +287,8 @@ fn trading_player(mob: &MobCore, cx: &TickContext) -> Option<[f64; 3]> {
     cx.players
         .iter()
         .find(|p| p.id == mob.signal)
+        .filter(|p| mob.distance_sq(p.position) <= TRADE_RANGE_SQ)
         .map(|p| p.eye())
-        .filter(|eye| mob.distance_sq(*eye) <= TRADE_RANGE_SQ)
 }
 
 /// Stands still while a player trades with it.
@@ -299,6 +304,7 @@ impl Goal for TradeWithPlayer {
         mob.is_alive()
             && !mob.body.in_water
             && mob.base.on_ground
+            && mob.hurt_time <= 0
             && trading_player(mob, cx).is_some()
     }
 
@@ -521,7 +527,13 @@ impl Species for WanderingTrader {
         if self.wander_target.is_some() && !core.homeward {
             self.wander_target = None;
         }
-        if self.trading.is_some() && trading_player(core, cx).is_none() {
+        if self.trading.is_some()
+            && (!core.is_alive()
+                || core.body.in_water
+                || !core.base.on_ground
+                || core.hurt_time > 0
+                || trading_player(core, cx).is_none())
+        {
             self.stop_trading_now(core, cx);
         }
     }

@@ -73,6 +73,8 @@
 
 ---@class EventContext
 --- The context passed to `tuff.on` handlers. Fields vary by event.
+--- On `join`/`leave`, `ctx:set_message(value)` replaces the vanilla yellow
+--- announcement and `ctx:set_message(nil)` suppresses it.
 ---@field name string|nil
 ---@field message string|nil
 ---@field command string|nil
@@ -80,6 +82,7 @@
 ---@field state string|nil
 ---@field face string|nil
 ---@field cancel fun(self: EventContext)|nil
+---@field set_message fun(self: EventContext, value: string|MessageTable|nil)|nil
 ---@field location Location|nil
 ---@field sneaking boolean|nil
 ---@field damage_type string|nil

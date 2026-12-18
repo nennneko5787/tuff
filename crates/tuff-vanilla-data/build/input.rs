@@ -65,8 +65,10 @@ pub struct Input {
     pub redstone_properties: String,
     /// `MapProperties.java` output (see `codegen/maps.rs`).
     pub map_properties: String,
-    /// `NetworkRegistries.java` output (see `codegen/data_registries.rs`).
-    pub network_registries: String,
+    /// `NetworkRegistries.java` output (see `codegen/data_registries.rs`):
+    /// the synchronized data registries and every entry's network NBT, in
+    /// send order.
+    pub network_registries: Vec<NetworkRegistry>,
     /// The multi-noise parameter list reports (`reports/biome_parameters`),
     /// by preset name.
     pub biome_parameters: BTreeMap<String, Value>,
@@ -156,6 +158,17 @@ pub struct DatapackRegistry {
     pub stable: bool,
 }
 
+/// One synchronized registry and its entries' network NBT, in network order.
+pub struct NetworkRegistry {
+    pub key: String,
+    pub entries: Vec<NetworkEntry>,
+}
+
+pub struct NetworkEntry {
+    pub id: String,
+    pub data: Vec<u8>,
+}
+
 impl Input {
     pub fn load(version: &str, vanilla: &Vanilla) -> Result<Self> {
         let reports = &vanilla.reports;
@@ -225,9 +238,8 @@ impl Input {
             )?,
             map_properties: fs::read_to_string(&vanilla.map_properties)
                 .with_context(|| format!("failed to read {}", vanilla.map_properties.display()))?,
-            network_registries: fs::read_to_string(&vanilla.network_registries).with_context(
-                || format!("failed to read {}", vanilla.network_registries.display()),
-            )?,
+            network_registries: read_network_registries(&vanilla.network_registries)
+                .with_context(|| format!("parsing {}", vanilla.network_registries.display()))?,
             biome_parameters: read_biome_parameters(reports)?,
             structure_templates: BTreeMap::new(),
             lang: BTreeMap::new(),
@@ -447,4 +459,77 @@ fn read_entry<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Result
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))
+}
+
+struct NetworkCursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> NetworkCursor<'a> {
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.position
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        ensure!(
+            len <= self.remaining(),
+            "network registry dump ended early at byte {}",
+            self.position
+        );
+        let start = self.position;
+        self.position += len;
+        Ok(&self.bytes[start..self.position])
+    }
+
+    fn read_u32(&mut self) -> Result<u32> {
+        let bytes = self.read_bytes(4)?;
+        Ok(u32::from_be_bytes(
+            bytes.try_into().expect("read_bytes returned four bytes"),
+        ))
+    }
+
+    fn read_string(&mut self) -> Result<String> {
+        let len = self.read_u32()? as usize;
+        let bytes = self.read_bytes(len)?;
+        String::from_utf8(bytes.to_vec()).context("network registry dump contains invalid UTF-8")
+    }
+}
+
+fn read_network_registries(path: &Path) -> Result<Vec<NetworkRegistry>> {
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut cursor = NetworkCursor {
+        bytes: &bytes,
+        position: 0,
+    };
+    ensure!(
+        cursor.read_bytes(4)? == b"TRND".as_slice(),
+        "network registry dump has bad magic"
+    );
+    let mut registries: Vec<NetworkRegistry> = Vec::new();
+    while cursor.remaining() > 0 {
+        let key = cursor.read_string()?;
+        ensure!(
+            !registries.iter().any(|registry| registry.key == key),
+            "network registry dump lists {key} twice"
+        );
+        let count = cursor.read_u32()? as usize;
+        ensure!(
+            count <= cursor.remaining() / 8,
+            "network registry dump declares too many entries for {key}"
+        );
+        let mut entries: Vec<NetworkEntry> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let id = cursor.read_string()?;
+            ensure!(
+                !entries.iter().any(|entry| entry.id == id),
+                "network registry dump lists {id} twice in {key}"
+            );
+            let len = cursor.read_u32()? as usize;
+            let data = cursor.read_bytes(len)?.to_vec();
+            entries.push(NetworkEntry { id, data });
+        }
+        registries.push(NetworkRegistry { key, entries });
+    }
+    Ok(registries)
 }

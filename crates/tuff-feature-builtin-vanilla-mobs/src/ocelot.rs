@@ -4,15 +4,13 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use tuff_vanilla_data::entity::Pose;
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 use tuff_vanilla_data::{Item, tag};
 
-use super::attack::LeapAtTarget;
+use super::attack::{LeapAtTarget, OcelotAttack};
 use super::goal::GoalSelector;
-use super::goal::{Flags, Goal};
-use super::goals::{
-    AvoidPlayer, Breed, Float, LookAtPlayer, RandomLookAround, RandomStroll, Tempt,
-};
+use super::goals::{AvoidPlayer, Breed, Float, LookAtPlayer, RandomStroll, Tempt};
 use super::target::NearestAttackableEntity;
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
@@ -27,66 +25,9 @@ use tuff_nbt::Compound;
 pub const WILD_DESPAWN_AGE: u64 = 2400;
 const TRUST_FAILED: i8 = 40;
 const TRUST_SUCCEEDED: i8 = 41;
-const TRUST_CHANCE: f64 = 1.0 / 3.0;
 
 fn ocelot_food(item: Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::OCELOT_FOOD, item)
-}
-
-/// Closes in on the target at a speed that depends on how far it is and
-/// bites once every second.
-#[derive(Debug, Default)]
-struct OcelotAttack {
-    attack_time: i32,
-}
-
-impl Goal for OcelotAttack {
-    fn flags(&self) -> Flags {
-        Flags::MOVE | Flags::LOOK
-    }
-
-    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        mob.target_view(cx).is_some()
-    }
-
-    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        mob.target_view(cx)
-            .is_some_and(|t| t.alive && mob.distance_sq(t.position) <= 225.0)
-            && (!mob.navigation.is_done() || self.can_use(mob, cx))
-    }
-
-    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
-        mob.navigation.stop();
-    }
-
-    fn every_tick(&self) -> bool {
-        true
-    }
-
-    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
-            return;
-        };
-        mob.look.set_look_at(target.eye, 30.0, 30.0);
-        let width = f64::from(mob.size.width);
-        let melee = width * 2.0 * width * 2.0;
-        let distance = mob.distance_sq(target.position);
-        let speed = if distance > melee && distance < 16.0 {
-            1.33
-        } else if distance < 225.0 {
-            0.6
-        } else {
-            0.8
-        };
-        mob.move_to_entity_reach(target.position, 0, speed, cx);
-        self.attack_time = (self.attack_time - 1).max(0);
-        if distance > melee || self.attack_time > 0 {
-            return;
-        }
-        self.attack_time = 20;
-        mob.swing(cx);
-        mob.hurt_target(&target, cx);
-    }
 }
 
 #[derive(Debug, Default)]
@@ -111,14 +52,13 @@ impl Species for Ocelot {
         core.make_animal();
         let mut goals = GoalSelector::default();
         goals.add(1, Float::new(core));
-        goals.add(3, Tempt::new(0.6, ocelot_food));
+        goals.add(3, Tempt::new(0.6, ocelot_food).can_scare(true));
         goals.add(4, AvoidPlayer::new(16.0, 0.8, 1.33));
         goals.add(7, LeapAtTarget::new(0.3));
         goals.add(8, OcelotAttack::default());
         goals.add(9, Breed::new(0.8));
         goals.add(10, RandomStroll::water_avoiding(0.8));
         goals.add(11, LookAtPlayer::new(10.0));
-        goals.add(12, RandomLookAround::default());
         goals.add(
             1,
             NearestAttackableEntity::new(&[EntityType::Chicken], false),
@@ -142,6 +82,20 @@ impl Species for Ocelot {
 
     fn metadata(&self, _core: &MobCore) -> Vec<(u8, MetadataValue)> {
         vec![(data::SPECIES, MetadataValue::Boolean(self.trusting))]
+    }
+
+    fn ambient_sound_interval(&self) -> i32 {
+        900
+    }
+
+    fn custom_ai_step(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
+        let crouching =
+            core.movement.has_wanted() && (core.movement.speed_modifier - 0.6).abs() < 1.0e-6;
+        core.set_pose(Some(if crouching {
+            Pose::Crouching
+        } else {
+            Pose::Standing
+        }));
     }
 
     fn sounds(&self, _core: &MobCore) -> MobSounds {
@@ -168,10 +122,12 @@ impl Species for Ocelot {
             return None;
         }
         let stack = interaction.stack.as_deref()?;
-        if !ocelot_food(stack.item()) {
+        if !ocelot_food(stack.item())
+            || tuff_core::world::distance_sq(core.base.position, interaction.position) >= 9.0
+        {
             return None;
         }
-        if cx.rng.gen_bool(TRUST_CHANCE) {
+        if cx.rng.gen_range(0..3) == 0 {
             self.trusting = true;
             self.sync_avoid(core);
             core.persistence_required = true;
@@ -211,7 +167,7 @@ mod tests {
         EntityInteraction {
             player: 1,
             player_uuid: 1,
-            position: [0.0; 3],
+            position: [0.5, 64.0, 0.5],
             location: [0.0; 3],
             stack: item.map(|item| tuff_item::item::ItemSnapshot::new(item, 1)),
             hand: tuff_core::world::entity::HandOffer::new(

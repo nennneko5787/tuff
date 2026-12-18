@@ -12,8 +12,9 @@
 -- `tell`/`broadcast` take a plain string, or a table `{ text = ..., minimessage = true }`.
 -- `tuff.command(name, fn)` registers a slash command; `fn` gets `{ name, args, player }`.
 --
--- The host hides the client's default join/leave text, so the broadcasts
--- below are the only ones players see. Hot reload: edit any .lua file, then
+-- `join`/`leave` run before the vanilla yellow announcement. Calling
+-- `ctx:set_message(value)` replaces that announcement directly (pass
+-- `nil` to suppress it). Hot reload: edit any .lua file, then
 -- `/tuff plugin reload lua-host`.
 
 local util = require("util")
@@ -28,7 +29,7 @@ end
 tuff.log("info", "lua-host team beds loaded")
 
 tuff.on("join", function(ctx)
-    tuff.broadcast(mm("<yellow>" .. ctx.name .. "がワールドに参加しました"))
+    ctx:set_message(mm("<yellow>" .. ctx.name .. "がワールドに参加しました"))
     ctx.player:show_title("Welcome", "Enjoy your stay", 10, 70, 20)
     local team = ctx.player.team
     if team ~= nil then
@@ -37,7 +38,7 @@ tuff.on("join", function(ctx)
 end)
 
 tuff.on("leave", function(ctx)
-    tuff.broadcast(mm("<yellow>" .. ctx.name .. "がワールドから退出しました"))
+    ctx:set_message(mm("<yellow>" .. ctx.name .. "がワールドから退出しました"))
 end)
 
 tuff.command("beds", function(ctx)

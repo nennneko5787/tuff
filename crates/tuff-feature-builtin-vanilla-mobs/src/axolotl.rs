@@ -204,7 +204,7 @@ impl Goal for PlayDead {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
-        !mob.seen_as_enemy
+        mob.body.in_water && !mob.seen_as_enemy
     }
 
     fn interruptable(&self) -> bool {
@@ -369,11 +369,11 @@ impl Species for Axolotl {
     }
 
     fn tick(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
-        if core.signal > 0 {
-            core.signal -= 1;
-        }
         if core.no_ai {
             return;
+        }
+        if core.signal > 0 {
+            core.signal -= 1;
         }
         if self.play_dead > 0 {
             let left = if in_love(core) { 0 } else { self.play_dead - 1 };

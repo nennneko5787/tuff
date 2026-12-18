@@ -1125,6 +1125,29 @@ impl MobCore {
         });
     }
 
+    /// [`Self::drop_item`] with a bare random source and effect list, for
+    /// a take applied after the mob's own tick.
+    pub fn drop_item_with_rng(
+        &self,
+        stack: ItemStack,
+        offset_y: f64,
+        rng: &mut StdRng,
+        effects: &mut Vec<Effect>,
+    ) {
+        let [x, y, z] = self.base.position;
+        let velocity = [
+            rng.r#gen::<f64>() * 0.2 - 0.1,
+            0.2,
+            rng.r#gen::<f64>() * 0.2 - 0.1,
+        ];
+        effects.push(Effect::DropItem {
+            stack,
+            position: [x, y + offset_y, z],
+            velocity,
+            pickup_delay: tuff_core::world::items::BLOCK_DROP_PICKUP_DELAY,
+        });
+    }
+
     pub(super) fn summary(&self) -> LivingSummary {
         LivingSummary {
             alive: self.is_alive(),
@@ -1141,6 +1164,7 @@ impl MobCore {
             owner: self.tame.as_ref().and_then(|t| t.owner),
             chasing: self.chasing,
             unpushable: self.unpushable || self.pushed_off,
+            knockback_resistance: self.attribute(Attribute::KnockbackResistance),
         }
     }
 }

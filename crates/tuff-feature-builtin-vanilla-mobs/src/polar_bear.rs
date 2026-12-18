@@ -5,22 +5,29 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use tuff_core::world::entity::{
+    Effect, NearbyPlayer, NeighbourTask, Notice, RegionEntity, TickContext,
+};
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 
-use super::attack::MeleeAttack;
-use super::goal::GoalSelector;
+use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll};
 use super::physics;
-use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer};
+use super::target::{
+    NearestAttackableEntity, NearestAttackablePlayer, ResetUniversalAnger, TargetView,
+};
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
-use tuff_core::world::entity::{NearbyPlayer, TickContext};
 use tuff_world_model::BlockPos;
 
 const STANDING: u8 = data::SPECIES;
 const CUB_RANGE: [f64; 3] = [8.0, 4.0, 8.0];
 const ANGER_FOLLOW_INTERVAL: i32 = 10;
 const PROTECTIVE_INTERVAL: i32 = 20;
+const ATTACK_INTERVAL: i32 = 20;
+const CAN_USE_COOLDOWN: u64 = 20;
+const WARNING_TICKS: i32 = 40;
+const ALERT_RANGE_Y: f64 = 10.0;
 
 fn animal_experience(rng: &mut StdRng) -> i32 {
     1 + rng.gen_range(0..3)
@@ -49,9 +56,292 @@ fn grudge(mob: &MobCore, player: &NearbyPlayer) -> bool {
     mob.angry_at_player(player.uuid)
 }
 
+/// A polar bear's melee attack: also raises itself and warns shortly
+/// before each blow, whenever the target is close.
+#[derive(Debug)]
+struct PolarBearAttack {
+    speed: f64,
+    path_target: Option<[f64; 3]>,
+    until_repath: i32,
+    until_attack: i32,
+    last_can_use: Option<u64>,
+    path: Option<super::path::Path>,
+}
+
+impl PolarBearAttack {
+    fn new(speed: f64) -> Self {
+        Self {
+            speed,
+            path_target: None,
+            until_repath: 0,
+            until_attack: 0,
+            last_can_use: None,
+            path: None,
+        }
+    }
+
+    fn chase(&mut self, mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
+        self.until_repath = (self.until_repath - 1).max(0);
+        let stale = self.path_target.is_none_or(|last| {
+            tuff_core::world::distance_sq(target.position, last) >= 1.0
+                || cx.rng.r#gen::<f32>() < 0.05
+        });
+        if !(self.until_repath <= 0 && stale) {
+            return;
+        }
+        self.path_target = Some(target.position);
+        let gap_sq = mob.distance_sq(target.position);
+        let range_penalty = if gap_sq > 1024.0 {
+            10
+        } else if gap_sq > 256.0 {
+            5
+        } else {
+            0
+        };
+        let mut wait = 4 + cx.rng.gen_range(0..7) + range_penalty;
+        if !mob.move_to_entity_reach(target.position, 0, self.speed, cx) {
+            wait += 15;
+        }
+        self.until_repath = self.adjusted_delay(wait);
+    }
+}
+
+impl Goal for PolarBearAttack {
+    fn flags(&self) -> Flags {
+        Flags::MOVE | Flags::LOOK
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self
+            .last_can_use
+            .is_some_and(|last| cx.tick.saturating_sub(last) < CAN_USE_COOLDOWN)
+        {
+            return false;
+        }
+        self.last_can_use = Some(cx.tick);
+        let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
+            return false;
+        };
+        let path = mob.create_path(physics::block_pos(target.position), 0, true, cx);
+        let found = path.is_some();
+        self.path = path;
+        found || mob.within_melee_range(&target)
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
+            return false;
+        };
+        if !mob.within_home(physics::block_pos(target.position)) {
+            return false;
+        }
+        !(target.is_player() && target.creative)
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let path = self.path.take();
+        mob.move_along(path, self.speed, cx);
+        mob.set_aggressive(false);
+        self.until_repath = 0;
+        self.until_attack = 0;
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if mob
+            .target_view(cx)
+            .is_none_or(|t| t.is_player() && t.creative)
+        {
+            mob.target = None;
+        }
+        mob.set_aggressive(false);
+        mob.navigation.stop();
+    }
+
+    fn every_tick(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some(target) = mob.target_view(cx) else {
+            return;
+        };
+        mob.look.set_look_at(target.eye, 30.0, 30.0);
+        self.chase(mob, &target, cx);
+        self.until_attack = (self.until_attack - 1).max(0);
+        let width = target.bounds[3] - target.bounds[0];
+        let distance = mob.distance_sq(target.position);
+        let can_attack = self.until_attack <= 0
+            && mob.within_melee_range(&target)
+            && mob.has_line_of_sight(&target, cx);
+        if can_attack {
+            self.until_attack = self.adjusted_delay(ATTACK_INTERVAL);
+            mob.hurt_target(&target, cx);
+            mob.set_aggressive(false);
+        } else if distance < (width + 3.0) * (width + 3.0) {
+            if self.until_attack <= 0 {
+                mob.set_aggressive(false);
+                self.until_attack = self.adjusted_delay(ATTACK_INTERVAL);
+            }
+            if self.until_attack <= 10 {
+                mob.set_aggressive(true);
+                mob.signal = 1;
+            }
+        } else {
+            self.until_attack = self.adjusted_delay(ATTACK_INTERVAL);
+            mob.set_aggressive(false);
+        }
+    }
+}
+
+/// The baby's and adult's panic damage tags differ: babies panic at every
+/// panic cause, adults only at environmental ones.
+#[derive(Debug)]
+struct PolarBearPanic {
+    adult: Panic,
+    baby: Panic,
+    active_baby: bool,
+}
+
+impl PolarBearPanic {
+    fn new() -> Self {
+        Self {
+            adult: Panic::new(2.0).caused_by("minecraft:panic_environmental_causes"),
+            baby: Panic::new(2.0).caused_by("minecraft:panic_causes"),
+            active_baby: false,
+        }
+    }
+}
+
+impl Goal for PolarBearPanic {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        let baby = mob.is_baby();
+        let can = if baby {
+            self.baby.can_use(mob, cx)
+        } else {
+            self.adult.can_use(mob, cx)
+        };
+        if can {
+            self.active_baby = baby;
+        }
+        can
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if self.active_baby {
+            self.baby.can_continue(mob, cx)
+        } else {
+            self.adult.can_continue(mob, cx)
+        }
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.active_baby {
+            self.baby.start(mob, cx);
+        } else {
+            self.adult.start(mob, cx);
+        }
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if self.active_baby {
+            self.baby.stop(mob, cx);
+        } else {
+            self.adult.stop(mob, cx);
+        }
+    }
+}
+
+/// A hurt cub calls nearby adults for help instead of fighting itself.
+#[derive(Debug, Default)]
+struct PolarBearCubHurtBy {
+    timestamp: Option<u64>,
+}
+
+impl Goal for PolarBearCubHurtBy {
+    fn flags(&self) -> Flags {
+        Flags::TARGET
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if !mob.is_baby() {
+            return false;
+        }
+        let Some((attacker, at)) = mob.last_hurt_by_mob else {
+            return false;
+        };
+        if self.timestamp == Some(at) {
+            return false;
+        }
+        let Some(target) = super::target::view(cx, attacker) else {
+            return false;
+        };
+        if target.is_player() && cx.shared.game_rules.borrow().bool("universal_anger") {
+            return false;
+        }
+        mob.can_attack(&target, cx) && mob.within_home(super::physics::block_pos(target.position))
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        let Some((attacker, at)) = mob.last_hurt_by_mob else {
+            return;
+        };
+        self.timestamp = Some(at);
+        let range = mob.follow_range();
+        let [x, y, z] = mob.base.position;
+        let (bx, by, bz) = (x.floor(), y.floor(), z.floor());
+        let area = [
+            bx - range,
+            by - ALERT_RANGE_Y,
+            bz - range,
+            bx + 1.0 + range,
+            by + 1.0 + ALERT_RANGE_Y,
+            bz + 1.0 + range,
+        ];
+        cx.effects.push(Effect::InNeighbours {
+            area,
+            run: NeighbourTask(std::sync::Arc::new(move |world| {
+                let ids = world.entity_ids_of(&[EntityType::PolarBear]);
+                for id in ids {
+                    let helps = world.entity(id).is_some_and(|tracked| {
+                        tracked.entity.living().is_some_and(|living| {
+                            living.alive && living.target.is_none() && living.age >= 0
+                        }) && tuff_core::world::physics::intersects(tracked.entity.bounds(), area)
+                    });
+                    if helps && let Some(tracked) = world.entity_mut(id) {
+                        tracked.entity.notice(Notice::Alert { attacker });
+                    }
+                }
+            })),
+        });
+        for other in cx.entities {
+            let helps = other.id != mob.base.id
+                && other.kind == EntityType::PolarBear
+                && other
+                    .living
+                    .is_some_and(|l| l.alive && l.target.is_none() && l.age >= 0)
+                && physics::intersects(other.bounds, area);
+            if helps {
+                cx.effects.push(Effect::Notify {
+                    target: other.id,
+                    notice: Notice::Alert { attacker },
+                });
+            }
+        }
+    }
+
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        false
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct PolarBear {
     standing: bool,
+    warning_ticks: i32,
 }
 
 impl Species for PolarBear {
@@ -67,14 +357,18 @@ impl Species for PolarBear {
         core.make_animal();
         let mut goals = GoalSelector::default();
         goals.add(0, super::goals::Float::new(core));
-        goals.add(1, MeleeAttack::new(1.25, true));
-        goals.add(1, Panic::new(2.0));
+        goals.add(1, PolarBearAttack::new(1.25));
+        goals.add(1, PolarBearPanic::new());
         goals.add(4, FollowParent::new(1.25));
-        goals.add(5, RandomStroll::water_avoiding(1.0));
+        goals.add(5, RandomStroll::with_interval(1.0, RandomStroll::INTERVAL));
         goals.add(6, LookAtPlayer::new(6.0));
         goals.add(7, RandomLookAround::default());
-        goals.add(1, HurtByTarget::new(&[]).alerting(&[EntityType::PolarBear]));
-        goals.add(5, super::target::ResetUniversalAnger::new(false));
+        goals.add(
+            1,
+            super::target::HurtByTarget::new(&[]).when(|mob, _| !mob.is_baby()),
+        );
+        goals.add(1, PolarBearCubHurtBy::default());
+        goals.add(5, ResetUniversalAnger::new(false));
         goals.add(
             2,
             NearestAttackablePlayer::with_interval(PROTECTIVE_INTERVAL, true, None)
@@ -109,15 +403,25 @@ impl Species for PolarBear {
         }
     }
 
+    fn tick(&mut self, _core: &mut MobCore, _cx: &mut TickContext) {
+        if self.warning_ticks > 0 {
+            self.warning_ticks -= 1;
+        }
+    }
+
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         core.update_anger(true, cx);
         let standing = core.aggressive;
         if standing != self.standing {
-            if standing {
-                core.sound(SoundEvent::EntityPolarBearWarning, 1.0, 1.0, cx);
-            }
             self.standing = standing;
             core.changed(STANDING);
+        }
+        if core.signal != 0 {
+            core.signal = 0;
+            if self.warning_ticks <= 0 {
+                core.sound(SoundEvent::EntityPolarBearWarning, 1.0, 1.0, cx);
+                self.warning_ticks = WARNING_TICKS;
+            }
         }
     }
 
@@ -258,6 +562,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -358,6 +663,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         };
         let stranger = NearbyPlayer {
             uuid: 7,

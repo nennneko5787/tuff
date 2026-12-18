@@ -148,7 +148,9 @@ impl Goal for RandomDrift {
 
 /// Swims away from whoever last hurt it, while in water and close enough.
 #[derive(Debug, Default)]
-struct Flee;
+struct Flee {
+    flee_ticks: i32,
+}
 
 impl Goal for Flee {
     fn flags(&self) -> Flags {
@@ -167,7 +169,12 @@ impl Goal for Flee {
         true
     }
 
+    fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+        self.flee_ticks = 0;
+    }
+
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        self.flee_ticks += 1;
         let Some(attacker) = mob
             .last_hurt_by_mob
             .and_then(|(id, _)| target::view(cx, id))
@@ -175,7 +182,7 @@ impl Goal for Flee {
             return;
         };
         let [x, y, z] = mob.base.position;
-        let mut away = [
+        let away = [
             x - attacker.position[0],
             y - attacker.position[1],
             z - attacker.position[2],
@@ -188,23 +195,34 @@ impl Goal for Flee {
             )
         });
         let air = state.is_some_and(tuff_world_model::chunk::is_air);
-        if !(water || air) {
-            return;
-        }
-        let length = away.iter().map(|c| c * c).sum::<f64>().sqrt();
-        if length > 0.0 {
-            let mut speed = FLEE_SPEED;
-            if length > FLEE_SLOW_FROM {
-                speed -= (length - FLEE_SLOW_FROM) / FLEE_SLOW_FROM;
+        if water || air {
+            let length = away.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let mut velocity = away;
+            if length > 0.0 {
+                let mut speed = FLEE_SPEED;
+                if length > FLEE_SLOW_FROM {
+                    speed -= (length - FLEE_SLOW_FROM) / FLEE_SLOW_FROM;
+                }
+                if speed > 0.0 {
+                    velocity = velocity.map(|c| c * speed);
+                }
             }
-            if speed > 0.0 {
-                away = away.map(|c| c * speed);
+            if air {
+                velocity[1] = 0.0;
             }
+            mob.drift = velocity.map(|c| c / 20.0);
         }
-        if air {
-            away[1] = 0.0;
+        if self.flee_ticks % 10 == 5 {
+            let packet = framed(&play::Particles {
+                particle: ParticleType::Bubble.id(),
+                position: [x, y, z],
+                spread: [0.0; 3],
+                speed: 0.0,
+                count: 1,
+                alternative: false,
+            });
+            cx.effects.push(Effect::ChunkPackets(packets([packet])));
         }
-        mob.drift = away.map(|c| c / 20.0);
     }
 }
 
@@ -259,8 +277,19 @@ impl Species for Squid {
         animal_experience(rng)
     }
 
-    fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
-        if damage.attacker.is_some() {
+    fn after_hurt(&mut self, core: &mut MobCore, _damage: &Damage, cx: &mut TickContext) {
+        if core.last_hurt_by_mob.is_some() {
+            spawn_ink(
+                core,
+                ParticleType::SquidInk,
+                SoundEvent::EntitySquidSquirt,
+                cx,
+            );
+        }
+    }
+
+    fn died(&mut self, core: &mut MobCore, _damage: &Damage, cx: &mut TickContext) {
+        if core.last_hurt_by_mob.is_some() {
             spawn_ink(
                 core,
                 ParticleType::SquidInk,
@@ -338,10 +367,37 @@ impl Species for GlowSquid {
             self.dark_ticks -= 1;
             core.changed(DARK_TICKS);
         }
+        let [x, y, z] = core.base.position;
+        let packet = framed(&play::Particles {
+            particle: ParticleType::Glow.id(),
+            position: [
+                x + (cx.rng.r#gen::<f64>() * 2.0 - 1.0) * 0.6,
+                y + cx.rng.r#gen::<f64>(),
+                z + (cx.rng.r#gen::<f64>() * 2.0 - 1.0) * 0.6,
+            ],
+            spread: [0.0; 3],
+            speed: 0.0,
+            count: 1,
+            alternative: false,
+        });
+        cx.effects.push(Effect::ChunkPackets(packets([packet])));
     }
 
-    fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
-        if damage.attacker.is_some() {
+    fn after_hurt(&mut self, core: &mut MobCore, _damage: &Damage, cx: &mut TickContext) {
+        if core.last_hurt_by_mob.is_some() {
+            self.dark_ticks = 100;
+            core.changed(DARK_TICKS);
+            spawn_ink(
+                core,
+                ParticleType::GlowSquidInk,
+                SoundEvent::EntityGlowSquidSquirt,
+                cx,
+            );
+        }
+    }
+
+    fn died(&mut self, core: &mut MobCore, _damage: &Damage, cx: &mut TickContext) {
+        if core.last_hurt_by_mob.is_some() {
             self.dark_ticks = 100;
             core.changed(DARK_TICKS);
             spawn_ink(
@@ -478,6 +534,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -494,7 +551,7 @@ mod tests {
         let entities = [attacker(7, [5.0, 64.0, 0.5])];
         with_entities_context(&entities, |core, cx| {
             core.last_hurt_by_mob = Some((7, cx.tick));
-            let mut flee = Flee;
+            let mut flee = Flee::default();
             assert!(!flee.can_use(core, cx), "not in water");
             core.body.in_water = true;
             assert!(flee.can_use(core, cx));
@@ -508,7 +565,7 @@ mod tests {
         with_entities_context(&entities, |core, cx| {
             core.body.in_water = true;
             core.last_hurt_by_mob = Some((7, cx.tick));
-            let mut flee = Flee;
+            let mut flee = Flee::default();
             flee.tick(core, cx);
             assert!(
                 core.drift[0] < 0.0,
@@ -574,9 +631,33 @@ mod tests {
                 attacker: Some((9, EntityType::Player)),
                 ..Damage::of(&damage_type::GENERIC)
             };
+            core.last_hurt_by_mob = Some((9, cx.tick));
             squid.after_hurt(core, &damage, cx);
             assert_eq!(squid.dark_ticks, 100);
             assert!(!cx.effects.is_empty());
+        });
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_fleeing_squid_releases_bubbles_every_ten_ticks() {
+        let entities = [attacker(7, [5.5, 64.0, 0.5])];
+        with_entities_context(&entities, |core, cx| {
+            core.body.in_water = true;
+            core.last_hurt_by_mob = Some((7, cx.tick));
+            let mut flee = Flee::default();
+            flee.start(core, cx);
+            for _ in 0..4 {
+                flee.tick(core, cx);
+            }
+            assert!(cx.effects.is_empty());
+            flee.tick(core, cx);
+            assert!(
+                cx.effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::ChunkPackets(_))),
+                "the fifth fleeing tick releases a bubble"
+            );
         });
     }
 

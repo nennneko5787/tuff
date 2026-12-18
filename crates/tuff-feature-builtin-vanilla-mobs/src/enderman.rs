@@ -4,18 +4,20 @@
 //! and pick up and put down blocks.
 
 use rand::Rng;
+use tuff_vanilla_data::entity::MobCategory;
 use tuff_vanilla_data::registry::{EntityType, SoundEvent};
 use tuff_vanilla_data::{Block, BlockState, damage_type};
 
 use super::attack::MeleeAttack;
 use super::goal::{Flags, Goal, GoalSelector, reduced_delay};
-use super::goals::{Float, LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goals::{Float, LookAtPlayer, RandomLookAround, RandomStroll, bright_outside};
 use super::physics::{self, block_pos};
 use super::target::{HurtByTarget, NearestAttackableEntity, TargetView, view};
 use super::{Damage, MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::{self, MetadataValue};
 use tuff_core::world::block_ledger::{BlockBurn, HeldBlock};
 use tuff_core::world::entity::{Effect, NearbyPlayer, TickContext, take};
+use tuff_core::world::game_event::GameEvent;
 use tuff_core::world::{framed, packets};
 use tuff_nbt::Compound;
 use tuff_world_model::BlockPos;
@@ -74,10 +76,46 @@ fn player(cx: &TickContext, id: i32) -> Option<NearbyPlayer<'static>> {
         .map(|p| NearbyPlayer { name: "", ..*p })
 }
 
+fn vehicle_of(cx: &TickContext, id: i32) -> Option<i32> {
+    if let Some(player) = cx.players.iter().find(|p| p.id == id) {
+        return player.vehicle;
+    }
+    cx.entities
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| e.vehicle)
+}
+
+fn has_indirect_passenger(cx: &TickContext, rider: i32, ancestor: i32) -> bool {
+    let mut current = vehicle_of(cx, rider);
+    for _ in 0..16 {
+        let Some(vehicle) = current else {
+            return false;
+        };
+        if vehicle == ancestor {
+            return true;
+        }
+        current = vehicle_of(cx, vehicle);
+    }
+    false
+}
+
+fn is_raining_at(core: &MobCore, pos: BlockPos, cx: &TickContext) -> bool {
+    cx.raining
+        && core.can_see_sky(pos, cx)
+        && (cx.biome)(pos)
+            .and_then(tuff_vanilla_data::biome::Biome::get)
+            .is_some_and(|biome| biome.has_precipitation)
+}
+
 impl MobCore {
     /// Teleports to the first standing spot at or below `(x, y, z)`, if it
     /// is free, dry and not somewhere endermen shun.
     pub fn random_teleport(&mut self, x: f64, y: f64, z: f64, cx: &mut TickContext) -> bool {
+        if self.base.vehicle.is_some() {
+            return false;
+        }
+        let [x, z] = cx.shared.dimension(cx.dimension).border().clamp(x, z);
         let mut pos = block_pos([x, y, z]);
         if (cx.block)(pos).is_none() {
             return false;
@@ -125,14 +163,6 @@ impl MobCore {
             y + f64::from(self.size.height),
             z + half,
         ];
-        if !cx
-            .shared
-            .dimension(cx.dimension)
-            .border()
-            .contains_box([area[0], area[2]], [area[3], area[5]])
-        {
-            return false;
-        }
         if !physics::no_collision(area, cx.block) {
             return false;
         }
@@ -166,27 +196,35 @@ impl MobCore {
         self.navigation.stop();
         self.impulse = true;
         self.entity_event(play::entity_event::TELEPORT, cx);
-        let (from, to) = (block_pos(old), block_pos(self.base.position));
-        let diff = |a: i32, b: i32| ((b - a).clamp(-127, 127) + 127) & 255;
-        let packed = (diff(from.x, to.x) << 16) | (diff(from.y, to.y) << 8) | diff(from.z, to.z);
-        let event = framed(&play::LevelEvent {
-            event: TELEPORT_PARTICLES,
-            position: from,
-            data: packed,
-            global: false,
+        cx.effects.push(Effect::GameEvent {
+            event: GameEvent::Teleport,
+            position: old,
+            source: Some(self.base.id),
         });
-        let sound = |position: [f64; 3], cx: &mut TickContext| {
-            framed(&play::Sound {
-                sound_event: SoundEvent::EntityEndermanTeleport.id(),
-                category: play::sound_category::HOSTILE,
-                position,
-                volume: 1.0,
-                pitch: 1.0,
-                seed: cx.rng.r#gen(),
-            })
-        };
-        let packets_out = packets([event, sound(old, cx), sound(self.base.position, cx)]);
-        cx.effects.push(Effect::ChunkPackets(packets_out));
+        if !self.base.silent {
+            let (from, to) = (block_pos(old), block_pos(self.base.position));
+            let diff = |a: i32, b: i32| ((b - a).clamp(-127, 127) + 127) & 255;
+            let packed =
+                (diff(from.x, to.x) << 16) | (diff(from.y, to.y) << 8) | diff(from.z, to.z);
+            let event = framed(&play::LevelEvent {
+                event: TELEPORT_PARTICLES,
+                position: from,
+                data: packed,
+                global: false,
+            });
+            let sound = |position: [f64; 3], cx: &mut TickContext| {
+                framed(&play::Sound {
+                    sound_event: SoundEvent::EntityEndermanTeleport.id(),
+                    category: play::sound_category::HOSTILE,
+                    position,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    seed: cx.rng.r#gen(),
+                })
+            };
+            let packets_out = packets([event, sound(old, cx), sound(self.base.position, cx)]);
+            cx.effects.push(Effect::ChunkPackets(packets_out));
+        }
         true
     }
 
@@ -220,6 +258,9 @@ impl MobCore {
     }
 
     fn keep_teleporting(&mut self, cx: &mut TickContext) {
+        if self.base.vehicle.is_some() {
+            return;
+        }
         for _ in 0..TELEPORT_ATTEMPTS {
             if self.teleport_randomly(cx) {
                 return;
@@ -272,8 +313,28 @@ struct LookForStaringPlayer {
 
 impl LookForStaringPlayer {
     fn angers(mob: &MobCore, player: &NearbyPlayer, cx: &TickContext) -> bool {
+        if has_indirect_passenger(cx, player.id, mob.base.id) {
+            return false;
+        }
         let view = view(cx, player.id);
         stared_at_by(mob, player, cx) || view.is_some_and(|v| mob.is_angry_at(&v, cx))
+    }
+
+    fn targetable(mob: &MobCore, player: &NearbyPlayer, cx: &TickContext) -> Option<TargetView> {
+        let view = view(cx, player.id)?;
+        if !mob.can_attack(&view, cx)
+            || mob.allied_to(&view, cx)
+            || has_indirect_passenger(cx, player.id, mob.base.id)
+        {
+            return None;
+        }
+        let range = mob.follow_range();
+        if mob.distance_sq(player.position)
+            > (range * player.visibility(mob.kind())).max(2.0).powi(2)
+        {
+            return None;
+        }
+        mob.has_line_of_sight(&view, cx).then_some(view)
     }
 }
 
@@ -283,20 +344,15 @@ impl Goal for LookForStaringPlayer {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        let range = mob.follow_range();
-        let eye = mob.eye_position();
         self.pending = cx
             .players
             .iter()
             .filter(|p| {
-                let view = view(cx, p.id);
-                view.is_some_and(|v| mob.can_attack(&v, cx))
-                    && mob.distance_sq(p.position)
-                        <= (range * p.visibility(mob.kind())).max(2.0).powi(2)
-                    && mob.can_see_point(p.eye(), cx)
-                    && Self::angers(mob, p, cx)
+                Self::targetable(mob, p, cx).is_some()
+                    && (stared_at_by(mob, p, cx)
+                        || view(cx, p.id).is_some_and(|v| mob.is_angry_at(&v, cx)))
             })
-            .map(|p| (tuff_core::world::distance_sq(eye, p.position), p.id))
+            .map(|p| (mob.distance_sq(p.position), p.id))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, id)| id);
         self.pending.is_some()
@@ -323,17 +379,33 @@ impl Goal for LookForStaringPlayer {
             if !Self::angers(mob, &p, cx) {
                 return false;
             }
-            mob.turn_to(p.eye(), 10.0, 10.0);
+            mob.look.set_look_at(p.eye(), 10.0, 10.0);
             return true;
         }
-        let Some(target) = self.target.and_then(|id| view(cx, id)) else {
+        if let Some(target) = self.target {
+            if has_indirect_passenger(cx, target, mob.base.id) {
+                return false;
+            }
+            if let Some(view) = view(cx, target)
+                && mob.can_attack(&view, cx)
+                && !mob.allied_to(&view, cx)
+            {
+                mob.target = Some(target);
+                return true;
+            }
+        }
+        let Some(target) = mob.target.or(self.target).and_then(|id| view(cx, id)) else {
             return false;
         };
-        if mob.can_attack(&target, cx) {
-            mob.target = Some(target.id);
-            return true;
+        if !mob.can_attack(&target, cx) || mob.allied_to(&target, cx) {
+            return false;
         }
-        false
+        let range = mob.follow_range();
+        if mob.distance_sq(target.position) > range * range {
+            return false;
+        }
+        mob.target = Some(target.id);
+        true
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -349,22 +421,23 @@ impl Goal for LookForStaringPlayer {
             }
             return;
         }
-        let Some(target) = self.target.and_then(|id| player(cx, id)) else {
-            return;
-        };
-        let distance = mob.distance_sq(target.position);
-        if stared_at_by(mob, &target, cx) {
-            if distance < 16.0 {
-                mob.teleport_randomly(cx);
-            }
-            self.teleport_time = 0;
-        } else if distance > 256.0 {
-            self.teleport_time += 1;
-            if self.teleport_time > reduced_delay(30)
-                && let Some(view) = view(cx, target.id)
-                && mob.teleport_towards(&view, cx)
-            {
+        if mob.base.vehicle.is_none()
+            && let Some(target) = self.target.and_then(|id| player(cx, id))
+        {
+            let distance = mob.distance_sq(target.position);
+            if stared_at_by(mob, &target, cx) {
+                if distance < 16.0 {
+                    mob.teleport_randomly(cx);
+                }
                 self.teleport_time = 0;
+            } else if distance > 256.0 {
+                self.teleport_time += 1;
+                if self.teleport_time >= reduced_delay(30)
+                    && let Some(view) = view(cx, target.id)
+                    && mob.teleport_towards(&view, cx)
+                {
+                    self.teleport_time = 0;
+                }
             }
         }
     }
@@ -404,7 +477,7 @@ impl Goal for LeaveBlock {
         let crowded = cx
             .entities
             .iter()
-            .any(|e| physics::intersects(e.bounds, unit_box(pos)))
+            .any(|e| e.id != mob.base.id && physics::intersects(e.bounds, unit_box(pos)))
             || cx
                 .players
                 .iter()
@@ -421,6 +494,11 @@ impl Goal for LeaveBlock {
                 pos,
                 block,
                 state: placed,
+            });
+            cx.effects.push(Effect::GameEvent {
+                event: GameEvent::BlockPlace,
+                position: pos.center(),
+                source: Some(mob.base.id),
             });
         }
     }
@@ -482,12 +560,17 @@ impl Goal for TakeBlock {
         .is_some_and(|hit| hit.pos == pos);
         if reached {
             cx.effects.push(Effect::TakeUpBlock { pos });
+            cx.effects.push(Effect::GameEvent {
+                event: GameEvent::BlockDestroy,
+                position: pos.center(),
+                source: Some(mob.base.id),
+            });
         }
     }
 }
 
 impl Enderman {
-    fn sync(&mut self, core: &mut MobCore, cx: &TickContext) {
+    fn sync(&mut self, core: &mut MobCore, _cx: &TickContext) {
         let shown = core.carried_block.as_ref().map(HeldBlock::state);
         if shown != self.carried {
             self.carried = shown;
@@ -496,7 +579,7 @@ impl Enderman {
         if core.target != self.last_target {
             self.last_target = core.target;
             let targeting = core.target.is_some();
-            self.target_change_tick = if targeting { cx.tick } else { 0 };
+            self.target_change_tick = if targeting { core.tick_count } else { 0 };
             if self.creepy != targeting {
                 self.creepy = targeting;
                 core.changed(CREEPY);
@@ -532,11 +615,12 @@ impl Species for Enderman {
 
     fn configure(core: &mut MobCore) {
         core.make_monster();
+        core.walk_value = Some(|_, _, _| 0.0);
         core.set_path_malus(tuff_vanilla_data::entity::PathType::Water, -1.0);
         let mut goals = GoalSelector::default();
         goals.add(1, LookForStaringPlayer::default());
         goals.add(2, HurtByTarget::new(&[]));
-        goals.add(3, super::target::ResetUniversalAnger::new(false));
+        goals.add(4, super::target::ResetUniversalAnger::new(false));
         goals.add(
             3,
             NearestAttackableEntity::new(&[EntityType::Endermite], true),
@@ -603,9 +687,10 @@ impl Species for Enderman {
     }
 
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        let [x, _, z] = core.base.position;
-        let eye = block_pos([x, core.eye_position()[1], z]);
-        let rained_on = cx.raining && core.can_see_sky(eye, cx);
+        let [x, y, z] = core.base.position;
+        let feet = block_pos([x, y, z]);
+        let top = block_pos([x, y + f64::from(core.size.height), z]);
+        let rained_on = is_raining_at(core, feet, cx) || is_raining_at(core, top, cx);
         if core.is_alive() && (core.body.in_water || rained_on) {
             core.hurt_later(1.0, &damage_type::DROWN);
         }
@@ -613,7 +698,13 @@ impl Species for Enderman {
 
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         core.update_anger(true, cx);
-        if cx.sky_darken < 4 && cx.tick >= self.target_change_tick + MIN_DEAGGRESSION_TIME {
+        self.sync(core, cx);
+    }
+
+    fn custom_ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        self.sync(core, cx);
+        if bright_outside(cx) && core.tick_count >= self.target_change_tick + MIN_DEAGGRESSION_TIME
+        {
             let brightness = core.brightness(cx);
             let here = block_pos(core.base.position);
             if brightness > 0.5
@@ -622,13 +713,13 @@ impl Species for Enderman {
             {
                 core.target = None;
                 core.teleport_randomly(cx);
+                self.sync(core, cx);
             }
         }
-        self.sync(core, cx);
     }
 
     fn before_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) -> bool {
-        if damage.is("is_projectile") {
+        if core.base.vehicle.is_none() && damage.is("is_projectile") {
             core.keep_teleporting(cx);
             return false;
         }
@@ -636,7 +727,10 @@ impl Species for Enderman {
     }
 
     fn after_hurt(&mut self, core: &mut MobCore, damage: &Damage, cx: &mut TickContext) {
-        if damage.attacker.is_none() && cx.rng.gen_range(0..10) != 0 {
+        let living_attacker = damage.attacker.is_some_and(|(_, kind)| {
+            kind == EntityType::Player || kind.category() != MobCategory::Misc
+        });
+        if !living_attacker && cx.rng.gen_range(0..10) != 0 {
             core.teleport_randomly(cx);
         }
     }
@@ -768,6 +862,7 @@ mod tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }];
         let mut cx = TickContext {
             tick: 1,

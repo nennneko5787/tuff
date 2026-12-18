@@ -25,6 +25,7 @@ fn player(position: [f64; 3], vehicle: Option<i32>) -> NearbyPlayer<'static> {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     }
 }
 

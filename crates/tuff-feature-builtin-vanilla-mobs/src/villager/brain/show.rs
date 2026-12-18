@@ -40,10 +40,7 @@ impl Villager {
     fn shows_wares(&self) -> bool {
         matches!(
             self.brain.activity,
-            None | Some(Activity::Idle)
-                | Some(Activity::Work)
-                | Some(Activity::Meet)
-                | Some(Activity::Play)
+            None | Some(Activity::Idle) | Some(Activity::Work) | Some(Activity::Meet)
         )
     }
 

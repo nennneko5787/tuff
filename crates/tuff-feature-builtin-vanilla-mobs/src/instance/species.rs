@@ -128,7 +128,7 @@ pub trait Species: Sized + Send + Debug + 'static {
     }
 
     /// The stack an `Effect::TakeItem` it asked for took.
-    fn took_item(&mut self, _core: &mut MobCore, stack: ItemStack) {
+    fn took_item(&mut self, _core: &mut MobCore, stack: ItemStack, _cx: &mut TookItemContext) {
         stack.burn(tuff_item::item::BurnReason::Consumed);
     }
 

@@ -776,6 +776,7 @@ pub(crate) mod tests {
     use tuff_core::world::effects;
     use tuff_core::world::entity::EntityBase;
     use tuff_core::world::entity::TickContext;
+    use tuff_core::world::entity::TookItemContext;
     use tuff_world_model::BlockPos;
 
     #[tuff_core::watchdog]
@@ -822,6 +823,18 @@ pub(crate) mod tests {
     /// Runs `f` with a cow and a context over a flat grass world at y 64.
     pub(crate) fn with_context(f: impl FnOnce(&mut MobCore, &mut TickContext)) {
         with_entities(&[], f);
+    }
+
+    /// A take context drawing from `cx`'s random source and queuing into
+    /// its effects.
+    pub(crate) fn took_context<'a, 'b>(cx: &'a mut TickContext<'b>) -> TookItemContext<'a>
+    where
+        'b: 'a,
+    {
+        TookItemContext {
+            rng: &mut *cx.rng,
+            effects: &mut *cx.effects,
+        }
     }
 
     /// [`with_context`] with these other entities in the region.

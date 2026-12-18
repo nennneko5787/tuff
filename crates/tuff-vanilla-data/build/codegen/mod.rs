@@ -49,6 +49,7 @@ use anyhow::Result;
 use crate::input::Input;
 
 pub fn generate(input: &Input, out_dir: &Path) -> Result<()> {
+    let (data_registries, network_registry_data) = data_registries::generate(input)?;
     let files = [
         ("version.rs", version::generate(input)?),
         ("packets.rs", packets::generate(input)?),
@@ -63,7 +64,7 @@ pub fn generate(input: &Input, out_dir: &Path) -> Result<()> {
         ("providers.rs", providers::generate(input)?),
         ("components.rs", components::generate(input)?),
         ("tags.rs", tags::generate(input)?),
-        ("data_registries.rs", data_registries::generate(input)?),
+        ("data_registries.rs", data_registries),
         ("dimension_types.rs", dimension_types::generate(input)?),
         ("damage_types.rs", damage_types::generate(input)?),
         ("biomes.rs", biomes::generate(input)?),
@@ -102,6 +103,10 @@ pub fn generate(input: &Input, out_dir: &Path) -> Result<()> {
         .flat_map(|(_, bytes)| bytes.iter().copied())
         .collect();
     fs::write(out_dir.join("structure_templates.bin"), blob)?;
+    fs::write(
+        out_dir.join("network_registry_data.bin"),
+        network_registry_data,
+    )?;
     fs::write(
         out_dir.join("worldgen_pack.json"),
         serde_json::to_vec(&worldgen::pack_json(input))?,

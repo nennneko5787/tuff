@@ -5,15 +5,15 @@
 use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::registry::{EntityType, MobEffect, SoundEvent};
-use tuff_vanilla_data::{damage_type, tag};
+use tuff_vanilla_data::{Block, damage_type, tag};
 
 use super::attack::MeleeAttack;
 use super::control::MoveStyle;
 use super::goal::{Flags, Goal, GoalSelector};
-use super::goals::{Breed, LookAtPlayer, RandomLookAround, RandomStroll, Tempt};
+use super::goals::{Breed, Float, FollowParent, Tempt};
 use super::navigation::NavKind;
 use super::physics::block_pos;
-use super::target::HurtByTarget;
+use super::target::{HurtByTarget, NearestAttackablePlayer, ResetUniversalAnger};
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::effects::ActiveEffect;
@@ -44,6 +44,9 @@ const POLLINATE_MAX_TICKS: i32 = 600;
 const POLLINATE_STOP_COOLDOWN: i32 = 200;
 const POLLINATE_RETRY_MIN: i32 = 20;
 const POLLINATE_RETRY_MAX: i32 = 60;
+const VALIDATE_COOLDOWN_MIN: i32 = 20;
+const VALIDATE_COOLDOWN_MAX: i32 = 40;
+const ANGER_SYNC_SLACK: i64 = 20;
 
 fn bee_grudge(mob: &MobCore, player: &tuff_core::world::entity::NearbyPlayer) -> bool {
     mob.angry_at_player(player.uuid)
@@ -51,6 +54,14 @@ fn bee_grudge(mob: &MobCore, player: &tuff_core::world::entity::NearbyPlayer) ->
 
 fn bee_food(item: tuff_vanilla_data::Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::BEE_FOOD, item)
+}
+
+/// Whether a block attracts bees: tagged attractive, not waterlogged, and
+/// only the upper half of a sunflower.
+fn bee_attractive(state: tuff_vanilla_data::BlockState) -> bool {
+    tuff_datapack::tags::is(tag::block::key::BEE_ATTRACTIVE, state.block())
+        && state.get("waterlogged") != Some("true")
+        && (state.block() != Block::Sunflower || state.get("half") == Some("upper"))
 }
 
 fn poison_hook(
@@ -88,7 +99,7 @@ fn nearest_flower(mob: &MobCore, cx: &TickContext) -> Option<BlockPos> {
                 let Some(state) = (cx.block)(pos) else {
                     continue;
                 };
-                if !tuff_datapack::tags::is(tag::block::key::FLOWERS, state.block()) {
+                if !bee_attractive(state) {
                     continue;
                 }
                 let center = [pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5];
@@ -112,6 +123,17 @@ struct Pollinate {
     ticks: i32,
     pollinating: bool,
     retry: i32,
+    hover: Option<[f64; 3]>,
+    last_sound_tick: i32,
+}
+
+impl Pollinate {
+    fn new() -> Self {
+        Self {
+            retry: -1,
+            ..Self::default()
+        }
+    }
 }
 
 impl Goal for Pollinate {
@@ -120,65 +142,119 @@ impl Goal for Pollinate {
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if mob.nectar || mob.is_baby() || mob.anger.is_some() || cx.raining {
-            return false;
+        if self.retry < 0 {
+            self.retry = cx.rng.gen_range(POLLINATE_RETRY_MIN..=POLLINATE_RETRY_MAX);
         }
-        self.retry -= 1;
         if self.retry > 0 {
             return false;
         }
-        self.retry = cx.rng.gen_range(POLLINATE_RETRY_MIN..=POLLINATE_RETRY_MAX);
-        self.target = nearest_flower(mob, cx);
-        self.target.is_some()
+        if mob.nectar || mob.anger.is_some() || cx.raining {
+            return false;
+        }
+        if let Some(pos) = nearest_flower(mob, cx) {
+            mob.flower = Some(pos);
+            self.target = Some(pos);
+            mob.move_to_position(
+                [
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ],
+                1.2,
+                cx,
+            );
+            true
+        } else {
+            self.retry = cx.rng.gen_range(POLLINATE_RETRY_MIN..=POLLINATE_RETRY_MAX);
+            false
+        }
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if !self.pollinating
-            || self.target.is_none()
-            || mob.nectar
-            || mob.is_baby()
-            || mob.anger.is_some()
-            || cx.raining
-        {
+        if !self.pollinating || mob.flower.is_none() || mob.anger.is_some() || cx.raining {
             return false;
         }
-        self.successful <= POLLINATE_MIN_TICKS || cx.rng.gen_range(0.0..1.0f32) < 0.2
+        if self.successful > POLLINATE_MIN_TICKS {
+            cx.rng.gen_range(0.0..1.0f32) < 0.2
+        } else {
+            true
+        }
     }
 
-    fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
+    fn start(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
         self.successful = 0;
         self.ticks = 0;
+        self.last_sound_tick = 0;
+        self.hover = None;
         self.pollinating = true;
+        mob.ticks_without_nectar = 0;
     }
 
     fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
-        if let (true, Some(pos)) = (self.successful > POLLINATE_MIN_TICKS, self.target) {
+        if self.successful > POLLINATE_MIN_TICKS {
             mob.nectar = true;
+            mob.ticks_without_nectar = 0;
             mob.crops_grown = 0;
-            mob.flower = Some(pos);
             mob.changed(data::SPECIES);
         }
         self.pollinating = false;
         self.target = None;
+        self.hover = None;
+        mob.navigation.stop();
         self.retry = POLLINATE_STOP_COOLDOWN;
+    }
+
+    fn every_tick(&self) -> bool {
+        true
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         let Some(pos) = self.target else { return };
         self.ticks += 1;
         if self.ticks > POLLINATE_MAX_TICKS {
+            mob.flower = None;
             self.pollinating = false;
+            self.target = None;
+            self.hover = None;
+            self.retry = POLLINATE_STOP_COOLDOWN;
             return;
         }
-        let center = [pos.x as f64 + 0.5, pos.y as f64 + 0.6, pos.z as f64 + 0.5];
-        if mob.distance_sq(center) > 1.0 {
-            if mob.navigation.is_done() {
-                mob.move_to_position(center, 1.0, cx);
+        let base = [
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.6,
+            f64::from(pos.z) + 0.5,
+        ];
+        if mob.distance_sq(base) > 1.0 {
+            self.hover = Some(base);
+            mob.movement.set_wanted(base, 0.35);
+            return;
+        }
+        let hover = *self.hover.get_or_insert(base);
+        let on_hover = mob.distance_sq(hover) <= 0.1 * 0.1;
+        let mut wanted = true;
+        if on_hover {
+            if cx.rng.gen_range(0..25) == 0 {
+                let offset_x = (cx.rng.r#gen::<f32>() * 2.0 - 1.0) * 0.333_333_34;
+                let offset_z = (cx.rng.r#gen::<f32>() * 2.0 - 1.0) * 0.333_333_34;
+                self.hover = Some([
+                    base[0] + f64::from(offset_x),
+                    base[1],
+                    base[2] + f64::from(offset_z),
+                ]);
+                mob.navigation.stop();
+            } else {
+                wanted = false;
             }
-            return;
+            mob.look.set_look_at(base, 10.0, mob.max_head_x_rot);
         }
-        mob.movement.set_wanted(center, 0.35);
+        if wanted && let Some(hover) = self.hover {
+            mob.movement.set_wanted(hover, 0.35);
+        }
         self.successful += 1;
+        if cx.rng.gen_range(0.0..1.0f32) < 0.05 && self.successful > self.last_sound_tick + 60 {
+            self.last_sound_tick = self.successful;
+            mob.sound(SoundEvent::EntityBeePollinate, 1.0, 1.0, cx);
+        }
     }
 }
 
@@ -196,10 +272,12 @@ impl Goal for GrowCrop {
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
         mob.crops_grown < CROPS_PER_POLLINATION
             && cx.rng.gen_range(0.0..1.0f32) >= 0.3
+            && mob.anger.is_none()
             && mob.nectar
-            && mob
-                .hive
-                .is_some_and(|h| (cx.block)(h).is_some_and(hive_block))
+            && mob.hive.is_some_and(|h| {
+                (cx.block)(h).is_some_and(hive_block)
+                    && block_pos(mob.base.position).closer_than(h, TOO_FAR)
+            })
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
@@ -207,7 +285,7 @@ impl Goal for GrowCrop {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        if cx.rng.gen_range(0..30) != 0 {
+        if cx.rng.gen_range(0..self.adjusted_delay(30)) != 0 {
             return;
         }
         let at = block_pos(mob.base.position);
@@ -219,27 +297,275 @@ impl Goal for GrowCrop {
             if !tuff_datapack::tags::is(tag::block::key::BEE_GROWABLES, state.block()) {
                 continue;
             }
-            let Some(age) = state.get("age").and_then(|a| a.parse::<i32>().ok()) else {
-                continue;
+            let grown = match state.block() {
+                Block::CaveVines | Block::CaveVinesPlant => {
+                    if state.berries() != Some(false) {
+                        continue;
+                    }
+                    let Some(grown) = state.with_berries(true) else {
+                        continue;
+                    };
+                    grown
+                }
+                _ => {
+                    let Some(age) = state.get("age").and_then(|a| a.parse::<i32>().ok()) else {
+                        continue;
+                    };
+                    if state
+                        .property_values("age")
+                        .and_then(|values| values.last())
+                        .and_then(|max| max.parse::<i32>().ok())
+                        .is_some_and(|max| age >= max)
+                    {
+                        continue;
+                    }
+                    let Some(grown) = state.with("age", &(age + 1).to_string()) else {
+                        continue;
+                    };
+                    grown
+                }
             };
-            let Some(grown) = state.with("age", &(age + 1).to_string()) else {
-                continue;
-            };
+            super::monster::level_event(pos, 2011, 15, cx);
             cx.effects.push(Effect::SetBlock { pos, state: grown });
+            cx.effects.push(Effect::GameEvent {
+                event: tuff_core::world::game_event::GameEvent::BlockChange,
+                position: [
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ],
+                source: Some(mob.base.id),
+            });
             mob.crops_grown += 1;
         }
     }
 }
 
+/// Validates the remembered hive every so often, dropping it if it is
+/// gone, unloaded away from the bee, or out of range.
+#[derive(Debug)]
+struct ValidateHive {
+    cooldown: i32,
+    last_validate_tick: i64,
+    drop_requested: bool,
+}
+
+impl ValidateHive {
+    fn new() -> Self {
+        Self {
+            cooldown: 0,
+            last_validate_tick: -1,
+            drop_requested: false,
+        }
+    }
+}
+
+impl Goal for ValidateHive {
+    fn flags(&self) -> Flags {
+        Flags::NONE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob.anger.is_some() {
+            return false;
+        }
+        if self.cooldown == 0 {
+            self.cooldown = cx
+                .rng
+                .gen_range(VALIDATE_COOLDOWN_MIN..=VALIDATE_COOLDOWN_MAX);
+        }
+        cx.tick as i64 > self.last_validate_tick + i64::from(self.cooldown)
+    }
+
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        false
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(hive) = mob.hive
+            && let Some(state) = (cx.block)(hive)
+            && (!hive_block(state) || !block_pos(mob.base.position).closer_than(hive, TOO_FAR))
+        {
+            mob.hive = None;
+            self.drop_requested = true;
+        }
+        self.last_validate_tick = cx.tick as i64;
+    }
+}
+
+/// Validates the remembered flower every so often, dropping it if it is no
+/// longer a flower bees are attracted to.
+#[derive(Debug)]
+struct ValidateFlower {
+    cooldown: i32,
+    last_validate_tick: i64,
+    drop_requested: bool,
+}
+
+impl ValidateFlower {
+    fn new() -> Self {
+        Self {
+            cooldown: 0,
+            last_validate_tick: -1,
+            drop_requested: false,
+        }
+    }
+}
+
+impl Goal for ValidateFlower {
+    fn flags(&self) -> Flags {
+        Flags::NONE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob.anger.is_some() {
+            return false;
+        }
+        if self.cooldown == 0 {
+            self.cooldown = cx
+                .rng
+                .gen_range(VALIDATE_COOLDOWN_MIN..=VALIDATE_COOLDOWN_MAX);
+        }
+        cx.tick as i64 > self.last_validate_tick + i64::from(self.cooldown)
+    }
+
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        false
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(flower) = mob.flower
+            && let Some(state) = (cx.block)(flower)
+            && !bee_attractive(state)
+        {
+            mob.flower = None;
+            self.drop_requested = true;
+        }
+        self.last_validate_tick = cx.tick as i64;
+    }
+}
+
+fn hive_block(state: tuff_vanilla_data::BlockState) -> bool {
+    matches!(
+        state.block(),
+        tuff_vanilla_data::Block::Beehive | tuff_vanilla_data::Block::BeeNest
+    )
+}
+
+fn hive_valid(mob: &MobCore, cx: &TickContext) -> bool {
+    mob.hive.is_some_and(|hive| {
+        (cx.block)(hive).is_some_and(hive_block)
+            && block_pos(mob.base.position).closer_than(hive, TOO_FAR)
+    })
+}
+
+fn wants_hive(mob: &MobCore, cx: &TickContext) -> bool {
+    mob.cannot_enter_hive <= 0
+        && mob.anger.is_none()
+        && mob.target.is_none()
+        && (mob.nectar
+            || mob.ticks_without_nectar > NECTAR_TIMEOUT
+            || tuff_core::world::bees_stay_in_hive(cx.shared, cx.shared.dimension(cx.dimension)))
+        && !mob
+            .hive
+            .is_some_and(|hive| crate::hive::fire_near(cx.block, hive))
+}
+
+fn pathfind_randomly_towards(mob: &mut MobCore, cx: &mut TickContext, pos: BlockPos) {
+    let target = [
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    ];
+    let here = block_pos(mob.base.position);
+    let dy = pos.y - here.y;
+    let y_offset = if dy > 2 {
+        4
+    } else if dy < -2 {
+        -4
+    } else {
+        0
+    };
+    let mut horizontal = 6;
+    let mut vertical = 8;
+    let manhattan = here.dist_manhattan(pos);
+    if manhattan < 15 {
+        horizontal = manhattan / 2;
+        vertical = manhattan / 2;
+    }
+    let Some(point) = super::random_pos::pos_towards_within(
+        mob,
+        horizontal,
+        vertical,
+        target,
+        0.314_159_274_101_257_3,
+        cx,
+    ) else {
+        return;
+    };
+    let point = [point[0], point[1] + f64::from(y_offset), point[2]];
+    mob.move_to_position(point, 1.0, cx);
+}
+
+/// Enters a hive the bee is already hovering next to.
+#[derive(Debug, Default)]
+struct EnterHiveNear {
+    has_stung: bool,
+    pollinating: bool,
+}
+
+impl Goal for EnterHiveNear {
+    fn flags(&self) -> Flags {
+        Flags::NONE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if mob.anger.is_some() || self.has_stung || self.pollinating || !wants_hive(mob, cx) {
+            return false;
+        }
+        mob.hive.is_some_and(|hive| {
+            (cx.block)(hive).is_some_and(hive_block) && mob.distance_sq(hive.center()) < 4.0
+        })
+    }
+
+    fn can_continue(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        false
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(hive) = mob.hive
+            && (cx.block)(hive).is_some_and(hive_block)
+        {
+            cx.state
+                .get::<crate::hive::Entries>()
+                .push(mob.base.id, hive);
+            mob.cannot_enter_hive = 20;
+        }
+    }
+}
+
+fn sync_hive_goals(core: &mut MobCore, has_stung: bool, pollinating: bool) {
+    if let Some(goal) = core.goals.find_mut::<EnterHiveNear>() {
+        goal.has_stung = has_stung;
+        goal.pollinating = pollinating;
+    }
+    if let Some(goal) = core.goals.find_mut::<EnterHive>() {
+        goal.has_stung = has_stung;
+        goal.pollinating = pollinating;
+    }
+}
+
 /// Heads for the hive the bee knows (or the nearest with room) when it
-/// carries nectar or it is dark or wet, and goes in once close.
+/// carries nectar or it is dark or wet.
 #[derive(Debug, Default)]
 struct EnterHive {
     retry: i32,
     blacklist: Vec<BlockPos>,
     travelling: i32,
     stuck: i32,
-    last_distance: f64,
+    has_stung: bool,
+    pollinating: bool,
+    last_path: Option<super::path::Path>,
 }
 
 impl EnterHive {
@@ -253,63 +579,33 @@ impl EnterHive {
         self.retry = 200;
         self.travelling = 0;
         self.stuck = 0;
-    }
-}
-
-fn hive_block(state: tuff_vanilla_data::BlockState) -> bool {
-    matches!(
-        state.block(),
-        tuff_vanilla_data::Block::Beehive | tuff_vanilla_data::Block::BeeNest
-    )
-}
-
-fn hive_heading(mob: &MobCore, cx: &TickContext) -> Option<[f64; 3]> {
-    let hive = mob
-        .hive
-        .filter(|hive| (cx.block)(*hive).is_some_and(hive_block))?;
-    let threshold = 24.0;
-    let to_hive = [
-        f64::from(hive.x) + 0.5 - mob.base.position[0],
-        f64::from(hive.y) + 0.5 - mob.base.position[1],
-        f64::from(hive.z) + 0.5 - mob.base.position[2],
-    ];
-    let length =
-        (to_hive[0] * to_hive[0] + to_hive[1] * to_hive[1] + to_hive[2] * to_hive[2]).sqrt();
-    (length >= threshold).then(|| to_hive.map(|c| c / length))
-}
-
-fn wants_hive(mob: &MobCore, cx: &TickContext) -> bool {
-    mob.cannot_enter_hive <= 0
-        && mob.anger.is_none()
-        && (mob.nectar
-            || mob.ticks_without_nectar > NECTAR_TIMEOUT
-            || cx.raining
-            || cx.sky_darken >= 4)
-        && !mob
-            .hive
-            .is_some_and(|hive| crate::hive::fire_near(cx.block, hive))
-}
-
-impl Goal for EnterHive {
-    fn flags(&self) -> Flags {
-        Flags::MOVE
+        self.last_path = None;
     }
 
-    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        if !wants_hive(mob, cx) {
-            return false;
-        }
-        self.retry -= 1;
-        if self.retry > 0 {
-            return false;
-        }
-        self.retry = 20;
-        if mob
-            .hive
-            .is_some_and(|h| (cx.block)(h).is_some_and(hive_block))
-        {
-            return true;
-        }
+    fn base_ready(&self, mob: &MobCore, cx: &TickContext) -> bool {
+        mob.anger.is_none()
+            && !self.has_stung
+            && !self.pollinating
+            && mob.home.is_none()
+            && wants_hive(mob, cx)
+    }
+
+    fn reached_target(&self, mob: &MobCore, hive: BlockPos) -> bool {
+        block_pos(mob.base.position).closer_than(hive, 2.0)
+            || mob
+                .navigation
+                .path
+                .as_ref()
+                .is_some_and(|path| path.target == hive && path.reached && path.is_done())
+    }
+
+    fn target_valid(&self, mob: &MobCore, cx: &TickContext, hive: BlockPos) -> bool {
+        (cx.block)(hive).is_some_and(hive_block)
+            && block_pos(mob.base.position).closer_than(hive, TOO_FAR)
+            && !self.reached_target(mob, hive)
+    }
+
+    fn locate_hive(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
         let found: Vec<BlockPos> = cx
             .pois
             .closest_first(
@@ -322,66 +618,125 @@ impl Goal for EnterHive {
             .map(|(pos, _)| pos)
             .filter(|pos| (cx.block)(*pos).is_some_and(hive_block))
             .collect();
-        mob.hive = found.iter().copied().find(|p| !self.blacklist.contains(p));
-        if mob.hive.is_none() && !found.is_empty() {
-            self.blacklist.clear();
-            mob.hive = found.first().copied();
+        if found.is_empty() {
+            return false;
         }
-        mob.hive.is_some()
+        if let Some(pos) = found
+            .iter()
+            .copied()
+            .find(|pos| !self.blacklist.contains(pos))
+        {
+            mob.hive = Some(pos);
+            return true;
+        }
+        self.blacklist.clear();
+        mob.hive = Some(found[0]);
+        true
+    }
+}
+
+impl Goal for EnterHive {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        if !self.base_ready(mob, cx) {
+            return false;
+        }
+        if mob.hive.is_none() {
+            if self.retry > 0 {
+                return false;
+            }
+            self.retry = 200;
+            if !self.locate_hive(mob, cx) {
+                return false;
+            }
+        }
+        let Some(hive) = mob.hive else {
+            return false;
+        };
+        self.target_valid(mob, cx, hive)
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        wants_hive(mob, cx) && mob.hive.is_some()
+        if !self.base_ready(mob, cx) {
+            return false;
+        }
+        let Some(hive) = mob.hive else {
+            return false;
+        };
+        self.target_valid(mob, cx, hive)
     }
 
     fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
         self.travelling = 0;
         self.stuck = 0;
-        self.last_distance = f64::INFINITY;
+        self.last_path = None;
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        self.travelling = 0;
+        self.stuck = 0;
+        self.last_path = None;
+        mob.navigation.stop();
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         let Some(hive) = mob.hive else { return };
         if !(cx.block)(hive).is_some_and(hive_block) {
-            mob.hive = None;
-            return;
-        }
-        let center = [
-            hive.x as f64 + 0.5,
-            hive.y as f64 + 0.5,
-            hive.z as f64 + 0.5,
-        ];
-        if mob.distance_sq(center) < 4.0 {
-            cx.state
-                .get::<crate::hive::Entries>()
-                .push(mob.base.id, hive);
-            mob.cannot_enter_hive = 20;
             return;
         }
         self.travelling += 1;
-        if self.travelling > TRAVEL_TICKS || mob.distance_sq(center) > TOO_FAR * TOO_FAR {
+        if self.travelling > self.adjusted_delay(TRAVEL_TICKS) {
             self.drop_and_blacklist(mob);
             return;
         }
-        if mob.navigation.is_done() {
-            if !mob.move_to_position(center, 1.0, cx) {
+        if !mob.navigation.is_done() {
+            return;
+        }
+        let here = block_pos(mob.base.position);
+        if here.closer_than(hive, 16.0) {
+            let reach = if here.closer_than(hive, 3.0) { 1 } else { 2 };
+            let _ = mob.move_to_entity_reach(
+                [f64::from(hive.x), f64::from(hive.y), f64::from(hive.z)],
+                reach,
+                1.0,
+                cx,
+            );
+            if !mob
+                .navigation
+                .path
+                .as_ref()
+                .is_some_and(|path| path.reached)
+            {
                 self.drop_and_blacklist(mob);
                 return;
             }
-            let distance = mob.distance_sq(center);
-            if distance < self.last_distance {
-                self.stuck = 0;
-            } else {
+            let same = self.last_path.as_ref().is_some_and(|last| {
+                mob.navigation
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| path.same_nodes(last))
+            });
+            if same {
                 self.stuck += 1;
                 if self.stuck > HIVE_STUCK_TICKS {
                     mob.hive = None;
                     self.retry = 200;
                     self.stuck = 0;
-                    return;
                 }
+            } else {
+                self.last_path = mob.navigation.path.clone();
             }
-            self.last_distance = distance;
+            return;
         }
+        if !here.closer_than(hive, TOO_FAR) {
+            mob.hive = None;
+            self.retry = 200;
+            return;
+        }
+        pathfind_randomly_towards(mob, cx, hive);
     }
 }
 
@@ -390,6 +745,7 @@ impl Goal for EnterHive {
 #[derive(Debug, Default)]
 struct GoToKnownFlower {
     travelling: i32,
+    drop_requested: bool,
 }
 
 impl Goal for GoToKnownFlower {
@@ -401,19 +757,14 @@ impl Goal for GoToKnownFlower {
         let Some(flower) = mob.flower else {
             return false;
         };
-        if (cx.block)(flower)
-            .is_some_and(|s| !tuff_datapack::tags::is(tag::block::key::FLOWERS, s.block()))
-        {
+        if (cx.block)(flower).is_some_and(|s| !bee_attractive(s)) {
             mob.flower = None;
             return false;
         }
         mob.anger.is_none()
+            && mob.home.is_none()
             && mob.ticks_without_nectar > KNOWN_FLOWER_DELAY
-            && mob.distance_sq([
-                f64::from(flower.x) + 0.5,
-                f64::from(flower.y) + 0.5,
-                f64::from(flower.z) + 0.5,
-            ]) >= 4.0
+            && !block_pos(mob.base.position).closer_than(flower, 2.0)
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
@@ -422,23 +773,98 @@ impl Goal for GoToKnownFlower {
 
     fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
         self.travelling = 0;
+        self.drop_requested = false;
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        self.travelling = 0;
+        mob.navigation.stop();
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         let Some(flower) = mob.flower else { return };
         self.travelling += 1;
-        let center = [
-            f64::from(flower.x) + 0.5,
-            f64::from(flower.y) + 0.5,
-            f64::from(flower.z) + 0.5,
-        ];
-        if self.travelling > TRAVEL_TICKS || mob.distance_sq(center) > TOO_FAR * TOO_FAR {
+        if self.travelling > self.adjusted_delay(TRAVEL_TICKS) {
             mob.flower = None;
+            self.drop_requested = true;
             return;
         }
-        if mob.navigation.is_done() {
-            mob.move_to_position(center, 1.0, cx);
+        if !mob.navigation.is_done() {
+            return;
         }
+        if !block_pos(mob.base.position).closer_than(flower, TOO_FAR) {
+            mob.flower = None;
+            self.drop_requested = true;
+            return;
+        }
+        pathfind_randomly_towards(mob, cx, flower);
+    }
+}
+
+/// Wanders through the air, preferring to head toward a distant hive or the
+/// remembered flower.
+#[derive(Debug, Default)]
+struct BeeWander {
+    target: [f64; 3],
+}
+
+impl BeeWander {
+    fn find_pos(mob: &MobCore, cx: &mut TickContext) -> Option<[f64; 3]> {
+        let here = block_pos(mob.base.position);
+        let hive_valid = mob.hive.is_some_and(|hive| {
+            (cx.block)(hive).is_some_and(hive_block) && here.closer_than(hive, TOO_FAR)
+        });
+        let threshold = if mob.hive.is_some() || mob.flower.is_some() {
+            24.0
+        } else {
+            32.0
+        };
+        let view = if hive_valid
+            && let Some(hive) = mob.hive
+            && !here.closer_than(hive, threshold)
+        {
+            let center = hive.center();
+            let from = mob.base.position;
+            let delta = [
+                center[0] - from[0],
+                center[1] - from[1],
+                center[2] - from[2],
+            ];
+            let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+            if length > 1.0e-5 {
+                delta.map(|component| component / length)
+            } else {
+                super::ghast::view_vector(mob)
+            }
+        } else {
+            super::ghast::view_vector(mob)
+        };
+        super::random_pos::flying_pos(mob, view, cx)
+    }
+}
+
+impl Goal for BeeWander {
+    fn flags(&self) -> Flags {
+        Flags::MOVE
+    }
+
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        mob.navigation.is_done() && cx.rng.gen_range(0..10) == 0
+    }
+
+    fn can_continue(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
+        !mob.navigation.is_done()
+    }
+
+    fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
+        if let Some(target) = Self::find_pos(mob, cx) {
+            self.target = target;
+            mob.move_to_position(target, 1.0, cx);
+        }
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        mob.navigation.stop();
     }
 }
 
@@ -446,6 +872,20 @@ impl Goal for GoToKnownFlower {
 pub struct Bee {
     has_stung: bool,
     time_since_sting: i32,
+    anger_end: i64,
+    flags: i8,
+}
+
+impl Bee {
+    fn sync_anger(&mut self, core: &mut MobCore, now: u64) {
+        let end = core.anger.map_or(-1, |a| now as i64 + i64::from(a.ticks));
+        let stale =
+            (end < 0) != (self.anger_end < 0) || (end - self.anger_end).abs() > ANGER_SYNC_SLACK;
+        if stale {
+            self.anger_end = end;
+            core.changed(ANGER_TIME);
+        }
+    }
 }
 
 impl Species for Bee {
@@ -456,11 +896,24 @@ impl Species for Bee {
         _tick: u64,
     ) -> Option<tuff_core::protocol::play::DebugValue> {
         (feed == tuff_vanilla_data::registry::DebugSubscription::Bees).then(|| {
+            let travel_ticks = core
+                .goals
+                .find::<EnterHive>()
+                .map_or(0, |goal| goal.travelling)
+                .max(
+                    core.goals
+                        .find::<GoToKnownFlower>()
+                        .map_or(0, |goal| goal.travelling),
+                );
+            let blacklisted_hives = core
+                .goals
+                .find::<EnterHive>()
+                .map_or_else(Vec::new, |goal| goal.blacklist.clone());
             tuff_core::protocol::play::DebugValue::Bee {
                 hive: core.hive,
                 flower: core.flower,
-                travel_ticks: 0,
-                blacklisted_hives: Vec::new(),
+                travel_ticks,
+                blacklisted_hives,
             }
         })
     }
@@ -469,6 +922,8 @@ impl Species for Bee {
         Self {
             has_stung: false,
             time_since_sting: 0,
+            anger_end: -1,
+            flags: 0,
         }
     }
 
@@ -484,28 +939,34 @@ impl Species for Bee {
         core.set_path_malus(tuff_vanilla_data::entity::PathType::Fire, -1.0);
         core.attack_hook = Some(poison_hook);
         let mut goals = GoalSelector::default();
-        goals.add(0, HurtByTarget::new(&[]));
-        goals.add(
-            1,
-            super::target::NearestAttackablePlayer::with_interval(10, true, Some(bee_grudge)),
-        );
-        goals.add(2, super::target::ResetUniversalAnger::new(true));
-        goals.add(1, MeleeAttack::new(1.4, true).with_on_hit(sting_hook));
-        goals.add(1, EnterHive::default());
+        goals.add(0, MeleeAttack::new(1.4, true).with_on_hit(sting_hook));
+        goals.add(1, EnterHiveNear::default());
         goals.add(2, Breed::new(1.0));
         goals.add(3, Tempt::new(1.25, bee_food));
-        goals.add(4, Pollinate::default());
-        goals.add(5, GoToKnownFlower::default());
+        goals.add(3, ValidateHive::new());
+        goals.add(3, ValidateFlower::new());
+        goals.add(4, Pollinate::new());
+        goals.add(5, FollowParent::new(1.25));
+        goals.add(5, EnterHive::default());
+        goals.add(6, GoToKnownFlower::default());
         goals.add(7, GrowCrop);
-        goals.add(5, RandomStroll::flying(1.0, 30).heading(hive_heading));
-        goals.add(6, LookAtPlayer::new(6.0));
-        goals.add(7, RandomLookAround::default());
+        goals.add(8, BeeWander::default());
+        goals.add(9, Float::new(core));
+        goals.add(1, HurtByTarget::new(&[]).alerting(&[EntityType::Bee]));
+        goals.add(
+            2,
+            NearestAttackablePlayer::with_interval(10, true, Some(bee_grudge)),
+        );
+        goals.add(3, ResetUniversalAnger::new(true));
         core.goals = goals;
     }
 
     fn load(&mut self, core: &mut MobCore, nbt: &mut Compound) {
         self.has_stung = take_bool(nbt, "HasStung").unwrap_or(false);
         core.nectar = take_bool(nbt, "HasNectar").unwrap_or(false);
+        if core.nectar {
+            core.ticks_without_nectar = 0;
+        }
         core.flower = take(nbt, "flower_pos", |t| {
             let list = t.as_int_array()?;
             (list.len() == 3).then(|| BlockPos::new(list[0], list[1], list[2]))
@@ -518,6 +979,17 @@ impl Species for Bee {
         if let Some(time) = take_number(nbt, "TicksSincePollination") {
             core.ticks_without_nectar = time as i32;
         }
+        core.crops_grown = take_number(nbt, "CropsGrownSincePollination").map_or(0, |n| n as i32);
+        self.anger_end = core.anger_loaded.map_or(-1, |(end, _)| end);
+        let mut flags = 0i8;
+        if self.has_stung {
+            flags |= FLAG_STUNG;
+        }
+        if core.nectar {
+            flags |= FLAG_NECTAR;
+        }
+        self.flags = flags;
+        sync_hive_goals(core, self.has_stung, false);
     }
 
     fn save(&self, core: &MobCore, out: &mut Compound) {
@@ -525,6 +997,7 @@ impl Species for Bee {
         out.insert("HasNectar", core.nectar);
         out.insert("TicksSincePollination", core.ticks_without_nectar);
         out.insert("CannotEnterHiveTicks", core.cannot_enter_hive);
+        out.insert("CropsGrownSincePollination", core.crops_grown);
         if let Some(pos) = core.hive {
             out.insert("hive_pos", Tag::IntArray(vec![pos.x, pos.y, pos.z]));
         }
@@ -533,21 +1006,10 @@ impl Species for Bee {
         }
     }
 
-    fn metadata(&self, core: &MobCore) -> Vec<(u8, MetadataValue)> {
-        let mut flags = 0i8;
-        if core.anger.is_some() && !self.has_stung {
-            flags |= FLAG_ROLLING;
-        }
-        if self.has_stung {
-            flags |= FLAG_STUNG;
-        }
-        if core.nectar {
-            flags |= FLAG_NECTAR;
-        }
-        let anger_time = core.anger.map_or(-1, |a| i64::from(a.ticks));
+    fn metadata(&self, _core: &MobCore) -> Vec<(u8, MetadataValue)> {
         vec![
-            (data::SPECIES, MetadataValue::Byte(flags)),
-            (ANGER_TIME, MetadataValue::VarLong(anger_time)),
+            (data::SPECIES, MetadataValue::Byte(self.flags)),
+            (ANGER_TIME, MetadataValue::VarLong(self.anger_end)),
         ]
     }
 
@@ -573,7 +1035,6 @@ impl Species for Bee {
             if !self.has_stung {
                 self.has_stung = true;
                 self.time_since_sting = 0;
-                core.changed(data::SPECIES);
                 core.sound(SoundEvent::EntityBeeSting, 1.0, 1.0, cx);
             }
         }
@@ -595,12 +1056,77 @@ impl Species for Bee {
         if core.underwater_ticks > DROWN_TICKS {
             core.hurt_later(1.0, &damage_type::DROWN);
         }
+        let rolling = core.anger.is_some()
+            && !self.has_stung
+            && core
+                .target_view(cx)
+                .is_some_and(|target| core.distance_sq(target.position) < 4.0);
+        let mut flags = 0i8;
+        if rolling {
+            flags |= FLAG_ROLLING;
+        }
+        if self.has_stung {
+            flags |= FLAG_STUNG;
+        }
+        if core.nectar {
+            flags |= FLAG_NECTAR;
+        }
+        if flags != self.flags {
+            self.flags = flags;
+            core.changed(data::SPECIES);
+        }
+        if core.tick_count > 0 && core.tick_count.is_multiple_of(20) && !hive_valid(core, cx) {
+            core.hive = None;
+        }
+        self.sync_anger(core, cx.tick);
+        if let Some(goal) = core.goals.find_mut::<Pollinate>()
+            && goal.retry > 0
+        {
+            goal.retry -= 1;
+        }
+        if let Some(goal) = core.goals.find_mut::<EnterHive>()
+            && goal.retry > 0
+        {
+            goal.retry -= 1;
+        }
+        let pollinating = core
+            .goals
+            .find::<Pollinate>()
+            .is_some_and(|goal| goal.pollinating);
+        sync_hive_goals(core, self.has_stung, pollinating);
+        let hive_dropped = core
+            .goals
+            .find_mut::<ValidateHive>()
+            .is_some_and(|goal| std::mem::take(&mut goal.drop_requested));
+        if hive_dropped && let Some(goal) = core.goals.find_mut::<EnterHive>() {
+            goal.retry = 200;
+        }
+        let flower_dropped = core
+            .goals
+            .find_mut::<ValidateFlower>()
+            .is_some_and(|goal| std::mem::take(&mut goal.drop_requested));
+        let flower_dropped = flower_dropped
+            || core
+                .goals
+                .find_mut::<GoToKnownFlower>()
+                .is_some_and(|goal| std::mem::take(&mut goal.drop_requested));
+        if flower_dropped && let Some(goal) = core.goals.find_mut::<Pollinate>() {
+            goal.retry = cx.rng.gen_range(POLLINATE_RETRY_MIN..=POLLINATE_RETRY_MAX);
+        }
+    }
+
+    fn after_hurt(&mut self, core: &mut MobCore, _damage: &super::Damage, _cx: &mut TickContext) {
+        if let Some(goal) = core.goals.find_mut::<Pollinate>() {
+            goal.pollinating = false;
+        }
     }
 
     fn offspring(&self, _partner: &Self, _rng: &mut StdRng) -> Self {
         Self {
             has_stung: false,
             time_since_sting: 0,
+            anger_end: -1,
+            flags: 0,
         }
     }
 

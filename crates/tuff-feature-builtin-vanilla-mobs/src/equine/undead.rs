@@ -156,6 +156,9 @@ impl Species for ZombieHorse {
     }
 
     fn ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        if !core.base.riders.is_empty() {
+            core.persistence_required = true;
+        }
         self.equine
             .ai_step(core, &ZOMBIE_HORSE, self.sounds(core).ambient, cx);
     }

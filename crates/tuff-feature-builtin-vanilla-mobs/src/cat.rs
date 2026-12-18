@@ -5,6 +5,7 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
+use tuff_vanilla_data::entity::Pose;
 use tuff_vanilla_data::item::DyeColor;
 use tuff_vanilla_data::registry::EntityType;
 use tuff_vanilla_data::tag;
@@ -13,8 +14,7 @@ use super::animal::untamed;
 use super::attack::{LeapAtTarget, OcelotAttack};
 use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{
-    AvoidPlayer, Breed, FollowOwner, LookAtPlayer, MoveToBlock, Panic, RandomLookAround,
-    RandomStroll, Sit, Tempt,
+    AvoidPlayer, Breed, FollowOwner, LookAtPlayer, MoveToBlock, Panic, RandomStroll, Sit, Tempt,
 };
 use super::target::NearestAttackableEntity;
 use super::voiced_variant::Variants;
@@ -38,6 +38,31 @@ const SOUND_VARIANT: u8 = data::SPECIES + 6;
 
 fn cat_food(item: tuff_vanilla_data::Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::CAT_FOOD, item)
+}
+
+/// Whether the shared `Animal.mobInteract` fallback would consume the stack:
+/// a golden dandelion locks or unlocks a baby's age, a spawn egg produces a
+/// baby, and food starts love or speeds a baby's growth.
+fn animal_fallback_consumes(core: &MobCore, item: tuff_vanilla_data::Item) -> bool {
+    if item == tuff_vanilla_data::Item::GoldenDandelion
+        && core.is_baby()
+        && core.age.as_ref().is_some_and(|a| a.lock_cooldown == 0)
+        && !tuff_core::world::entity_in_tag(core.base.kind, "cannot_be_age_locked")
+    {
+        return true;
+    }
+    if core.age.is_some() && item.spawns_entity() == Some(core.base.kind) {
+        return true;
+    }
+    if core.love.is_none() || !cat_food(item) {
+        return false;
+    }
+    let age = core.age.as_ref().map_or(0, |a| a.age);
+    (age == 0 && core.love.as_ref().is_some_and(|love| love.ticks <= 0))
+        || core
+            .age
+            .as_ref()
+            .is_some_and(super::animal::Age::can_age_up)
 }
 
 #[derive(Debug)]
@@ -171,7 +196,7 @@ impl Goal for LieOnBlock {
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         self.0.start(mob, cx);
-        mob.set_sitting(false);
+        mob.set_sitting_pose(false);
     }
 
     fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
@@ -184,7 +209,7 @@ impl Goal for LieOnBlock {
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         self.0.tick(mob, cx);
-        mob.set_sitting(false);
+        mob.set_sitting_pose(false);
         set_lying(mob, self.0.reached());
     }
 }
@@ -218,7 +243,7 @@ impl RelaxOnOwner {
                 goal.y as f64 + 1.0,
                 goal.z as f64 + 1.0,
             ],
-            [1.0; 3],
+            [2.0; 3],
         );
         cx.entities.iter().any(|e| {
             e.id != mob.base.id
@@ -243,22 +268,41 @@ impl RelaxOnOwner {
     }
 
     fn give_morning_gift(mob: &mut MobCore, cx: &mut TickContext) {
-        let from = super::physics::block_pos(mob.base.position);
+        let from = mob
+            .leash
+            .as_ref()
+            .and_then(|leash| leash.holder)
+            .and_then(|id| {
+                cx.players
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| super::physics::block_pos(p.position))
+                    .or_else(|| {
+                        cx.entities
+                            .iter()
+                            .find(|e| e.id == id)
+                            .map(|e| super::physics::block_pos(e.position))
+                    })
+            })
+            .unwrap_or_else(|| super::physics::block_pos(mob.base.position));
         let target = [
-            f64::from(from.x + cx.rng.gen_range(0..11) - 5) + 0.5,
+            f64::from(from.x + cx.rng.gen_range(0..11) - 5),
             f64::from(from.y + cx.rng.gen_range(0..5) - 2),
-            f64::from(from.z + cx.rng.gen_range(0..11) - 5) + 0.5,
+            f64::from(from.z + cx.rng.gen_range(0..11) - 5),
         ];
         mob.teleport_to_standing(target, cx);
         let table = "minecraft:gameplay/cat_morning_gift";
         let yaw = f64::from(mob.body_yaw).to_radians();
-        let [x, y, z] = super::physics::block_pos(mob.base.position)
-            .center()
-            .map(|c| c.floor());
-        for stack in cx.shared.block_loot().roll(table, cx.rng) {
+        let at = super::physics::block_pos(mob.base.position);
+        let stacks = cx.shared.block_loot().roll(table, cx.rng);
+        for stack in stacks {
             cx.effects.push(Effect::DropItem {
                 stack,
-                position: [x + 0.5 - yaw.sin(), y, z + 0.5 + yaw.cos()],
+                position: [
+                    f64::from(at.x) - yaw.sin(),
+                    f64::from(at.y),
+                    f64::from(at.z) + yaw.cos(),
+                ],
                 velocity: [0.0; 3],
                 pickup_delay: 10,
             });
@@ -268,7 +312,7 @@ impl RelaxOnOwner {
 
 impl Goal for RelaxOnOwner {
     fn flags(&self) -> Flags {
-        Flags::MOVE | Flags::JUMP
+        Flags::NONE
     }
 
     fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
@@ -308,7 +352,7 @@ impl Goal for RelaxOnOwner {
     }
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        mob.set_sitting(false);
+        mob.set_sitting_pose(false);
         if let Some(goal) = self.goal {
             mob.move_to_position(goal.center(), 1.1, cx);
         }
@@ -316,7 +360,11 @@ impl Goal for RelaxOnOwner {
 
     fn stop(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         set_lying(mob, false);
-        if self.owner_slept >= SLEEP_DEEP_TICKS && cx.rng.r#gen::<f32>() < gift_chance(cx) {
+        let slept = self
+            .owner
+            .and_then(|owner| cx.players.iter().find(|p| p.uuid == owner))
+            .map_or(self.owner_slept, |owner| owner.sleeping.unwrap_or(0));
+        if slept >= SLEEP_DEEP_TICKS && cx.rng.r#gen::<f32>() < gift_chance(cx) {
             Self::give_morning_gift(mob, cx);
         }
         self.on_bed = 0;
@@ -334,10 +382,8 @@ impl Goal for RelaxOnOwner {
         };
         let (owner_pos, slept) = (owner.position, owner.sleeping.unwrap_or(0));
         self.owner_slept = slept;
-        mob.set_sitting(false);
-        if mob.navigation.is_done() {
-            mob.move_to_position(goal.center(), 1.1, cx);
-        }
+        mob.set_sitting_pose(false);
+        mob.move_to_position(goal.center(), 1.1, cx);
         if tuff_core::world::distance_sq(mob.base.position, owner_pos) < 2.5 {
             self.on_bed += 1;
             if self.on_bed > super::goal::reduced_delay(BED_SETTLE_TICKS) {
@@ -379,6 +425,9 @@ fn sit_spot(mob: &MobCore, pos: BlockPos, cx: &TickContext) -> bool {
     }
     if block == tuff_vanilla_data::Block::Furnace {
         return state.get("lit") == Some("true");
+    }
+    if block == tuff_vanilla_data::Block::Chest && (cx.container_info)(pos).openers > 0 {
+        return false;
     }
     if tuff_datapack::tags::is(tag::block::key::BEDS, block) {
         return state.get("part") != Some("head");
@@ -445,21 +494,26 @@ impl Species for Cat {
         core.make_animal();
         core.make_tameable(data::SPECIES);
         let mut goals = GoalSelector::default();
-        goals.add(0, super::goals::Float::new(core));
-        goals.add(1, Sit);
-        goals.add(2, Panic::new(1.5));
-        goals.add(3, Tempt::new(0.6, cat_food));
+        goals.add(1, super::goals::Float::new(core));
+        goals.add(1, Panic::new(1.5));
+        goals.add(2, Sit);
         goals.add(3, RelaxOnOwner::default());
-        goals.add(4, Breed::new(0.8));
+        goals.add(
+            4,
+            Tempt::for_mob(0.6, |mob, item| {
+                cat_food(item) && !mob.tame.as_ref().is_some_and(|t| t.is_tamed())
+            })
+            .can_scare(true),
+        );
         goals.add(4, AvoidPlayer::new(16.0, 0.8, 1.33).only_if(is_untamed));
         goals.add(5, LieOnBlock::new());
-        goals.add(5, FollowOwner::with_distances(1.0, 10.0, 5.0));
+        goals.add(6, FollowOwner::with_distances(1.0, 10.0, 5.0));
         goals.add(7, SitOnBlock::new());
-        goals.add(6, RandomStroll::water_avoiding(0.8));
-        goals.add(7, LookAtPlayer::new(10.0));
-        goals.add(8, RandomLookAround::default());
         goals.add(8, LeapAtTarget::new(0.3));
         goals.add(9, OcelotAttack::default());
+        goals.add(10, Breed::new(0.8));
+        goals.add(11, RandomStroll::water_avoiding(0.8));
+        goals.add(12, LookAtPlayer::new(10.0));
         goals.add(
             1,
             NearestAttackableEntity::new(&[EntityType::Rabbit], false).when(untamed),
@@ -543,6 +597,16 @@ impl Species for Cat {
         }
     }
 
+    fn custom_ai_step(&mut self, core: &mut MobCore, _cx: &mut TickContext) {
+        let crouching =
+            core.movement.has_wanted() && (core.movement.speed_modifier - 0.6).abs() < 1.0e-6;
+        core.set_pose(Some(if crouching {
+            Pose::Crouching
+        } else {
+            Pose::Standing
+        }));
+    }
+
     fn ambient_sound_interval(&self) -> i32 {
         120
     }
@@ -561,27 +625,70 @@ impl Species for Cat {
         let owned = core.is_owner(interaction.player_uuid);
         if core.tame.as_ref().is_some_and(|t| t.is_tamed()) {
             if !owned {
+                if let Some(stack) = stack
+                    && animal_fallback_consumes(core, stack.item())
+                {
+                    core.persistence_required = true;
+                }
                 return None;
             }
             if let Some(stack) = stack
+                && tuff_datapack::tags::is(tag::item::key::CAT_COLLAR_DYES, stack.item())
+                && let Some(color) = stack.item().dye()
+            {
+                if color != self.collar {
+                    core.sound(
+                        tuff_vanilla_data::registry::SoundEvent::ItemDyeUse,
+                        1.0,
+                        1.0,
+                        cx,
+                    );
+                    self.collar = color;
+                    core.changed(COLLAR);
+                    core.persistence_required = true;
+                    return Some(HandEffect::Consume(1));
+                }
+            } else if let Some(stack) = stack
                 && cat_food(stack.item())
                 && core.health < core.max_health()
             {
-                core.heal(HEAL_AMOUNT);
+                let heal = stack
+                    .item()
+                    .food()
+                    .map_or(HEAL_AMOUNT, |food| food.nutrition as f32 * HEAL_AMOUNT);
+                core.heal(heal);
+                if let Some(sound) = self.eating_sound(core) {
+                    let volume = self.sounds(core).volume;
+                    let pitch = core.voice_pitch(cx.rng);
+                    core.sound(sound, volume, pitch, cx);
+                }
                 return Some(HandEffect::Consume(1));
             }
-            if stack.is_none() {
-                let sitting = !core.tame.as_ref().is_some_and(|t| t.sitting);
-                core.set_sitting(sitting);
-                return Some(HandEffect::None);
+            if let Some(stack) = stack
+                && animal_fallback_consumes(core, stack.item())
+            {
+                return None;
             }
-            return None;
+            let sitting = !core.tame.as_ref().is_some_and(|t| t.sitting);
+            core.set_sitting(sitting);
+            return Some(HandEffect::None);
         }
         if let Some(stack) = stack
             && cat_food(stack.item())
         {
+            core.persistence_required = true;
             core.try_tame(interaction.player_uuid, TAME_CHANCE, cx);
+            if let Some(sound) = self.eating_sound(core) {
+                let volume = self.sounds(core).volume;
+                let pitch = core.voice_pitch(cx.rng);
+                core.sound(sound, volume, pitch, cx);
+            }
             return Some(HandEffect::Consume(1));
+        }
+        if let Some(stack) = stack
+            && animal_fallback_consumes(core, stack.item())
+        {
+            core.persistence_required = true;
         }
         None
     }
@@ -884,6 +991,7 @@ mod relax_tests {
             last_hurt_mob: None,
             perchable: false,
             sprinting: false,
+            knockback_resistance: 0.0,
         }
     }
 

@@ -24,6 +24,7 @@ fn holding_stone(position: [f64; 3]) -> NearbyPlayer<'static> {
         last_hurt_mob: None,
         perchable: false,
         sprinting: false,
+        knockback_resistance: 0.0,
     }
 }
 

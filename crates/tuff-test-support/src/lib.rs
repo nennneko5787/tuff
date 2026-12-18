@@ -599,7 +599,9 @@ impl TestWorld {
                         .lock()
                         .unwrap()
                         .push((uuid, grant, advancement, criterion)),
-                    CoordinatorMessage::Left { player } => departed.lock().unwrap().push(player),
+                    CoordinatorMessage::Left { player, .. } => {
+                        departed.lock().unwrap().push(player)
+                    }
                     CoordinatorMessage::Stop => {
                         stopped.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }

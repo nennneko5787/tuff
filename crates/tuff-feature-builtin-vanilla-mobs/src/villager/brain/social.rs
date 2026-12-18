@@ -16,8 +16,9 @@ use tuff_item::item::ItemStack;
 use tuff_world_model::BlockPos;
 
 const INTERACT_RANGE_SQ: f64 = 64.0;
+const INTERACT_VISIBLE_RANGE_SQ: f64 = 256.0;
 const INTERACT_DISTANCE_SQ: f64 = 5.0;
-const INTERACT_TIMEOUT: u64 = 200;
+const INTERACT_TIMEOUT: u64 = 60;
 const BELL_SOCIAL_CHANCE: u32 = 100;
 const BELL_SOCIAL_SPEED: f64 = 0.3;
 const BELL_SOCIAL_NEAR: f64 = 4.0;
@@ -36,7 +37,7 @@ const EXCESS_FOOD: i32 = 24;
 const HUNGRY: i32 = 12;
 const THROW_SPEED: f64 = 0.3;
 const THROW_HAND_BELOW_EYE: f64 = 0.3;
-const THROW_PICKUP_DELAY: u32 = 40;
+const THROW_PICKUP_DELAY: u32 = 10;
 const KEEP_WHEAT: u8 = 32;
 const KEEP_FOOD_STACK: u8 = 24;
 const PRUNE_INTERVAL: u64 = 200;
@@ -83,7 +84,7 @@ impl Facts {
 
     pub fn wants_golem(&self, id: i32, tick: u64) -> bool {
         self.fresh(id, tick).is_some_and(|f| {
-            f.golem_until <= tick
+            f.golem_until < tick
                 && f.slept
                     .is_some_and(|slept| (tick as i64) - slept < GOLEM_SLEEP_WINDOW)
         })
@@ -106,22 +107,38 @@ impl Facts {
     }
 
     fn off_cooldown(&self, id: i32, tick: u64) -> bool {
-        self.map
-            .get(&id)
-            .and_then(|f| f.last_gossip)
-            .is_none_or(|last| tick >= last + GOSSIP_COOLDOWN)
+        let last = self.map.get(&id).and_then(|f| f.last_gossip).unwrap_or(0);
+        tick >= last + GOSSIP_COOLDOWN
     }
 
     fn talked(&mut self, id: i32, tick: u64) {
-        if let Some(fact) = self.map.get_mut(&id) {
-            fact.last_gossip = Some(tick);
-        }
+        let fact = self.map.entry(id).or_insert(Fact {
+            seen: tick,
+            food: 0,
+            profession: VillagerProfession::None,
+            slept: None,
+            xp: 0,
+            job_site: None,
+            potential_job_site: false,
+            golem_until: 0,
+            last_gossip: None,
+        });
+        fact.last_gossip = Some(tick);
     }
 
     fn detected_golem(&mut self, id: i32, tick: u64) {
-        if let Some(fact) = self.map.get_mut(&id) {
-            fact.golem_until = tick + GOLEM_MEMORY;
-        }
+        let fact = self.map.entry(id).or_insert(Fact {
+            seen: tick,
+            food: 0,
+            profession: VillagerProfession::None,
+            slept: None,
+            xp: 0,
+            job_site: None,
+            potential_job_site: false,
+            golem_until: 0,
+            last_gossip: None,
+        });
+        fact.golem_until = tick + GOLEM_MEMORY;
     }
 }
 
@@ -158,7 +175,6 @@ impl Grudges {
 pub struct Interaction {
     pub(super) target: i32,
     until: u64,
-    at_bell: bool,
     cat: bool,
 }
 
@@ -248,7 +264,19 @@ impl Villager {
         cx.entities
             .iter()
             .filter(|e| e.kind == EntityType::Villager && e.id != core.base.id)
-            .filter(|e| e.living.as_ref().is_some_and(|l| l.alive))
+            .filter(|e| {
+                e.living.as_ref().is_some_and(|l| {
+                    l.alive
+                        && core.can_see_point(
+                            [
+                                e.position[0],
+                                e.position[1] + f64::from(l.eye_height),
+                                e.position[2],
+                            ],
+                            cx,
+                        )
+                })
+            })
             .map(|e| (distance_sq(e.position, core.base.position), e))
             .filter(|(d, _)| *d <= limit_sq)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -259,7 +287,19 @@ impl Villager {
         cx.entities
             .iter()
             .filter(|e| e.kind == EntityType::Cat)
-            .filter(|e| e.living.as_ref().is_some_and(|l| l.alive))
+            .filter(|e| {
+                e.living.as_ref().is_some_and(|l| {
+                    l.alive
+                        && core.can_see_point(
+                            [
+                                e.position[0],
+                                e.position[1] + f64::from(l.eye_height),
+                                e.position[2],
+                            ],
+                            cx,
+                        )
+                })
+            })
             .map(|e| (distance_sq(e.position, core.base.position), e))
             .filter(|(d, _)| *d <= INTERACT_RANGE_SQ)
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -288,7 +328,6 @@ impl Villager {
         self.brain.social.interaction = Some(Interaction {
             target: other.id,
             until: cx.tick + INTERACT_TIMEOUT,
-            at_bell: false,
             cat: false,
         });
         core.move_to_entity_reach(other.position, 2, SPEED, cx);
@@ -306,7 +345,6 @@ impl Villager {
         self.brain.social.interaction = Some(Interaction {
             target: cat.id,
             until: cx.tick + INTERACT_TIMEOUT,
-            at_bell: false,
             cat: true,
         });
         core.move_to_entity_reach(cat.position, 2, SPEED, cx);
@@ -323,6 +361,7 @@ impl Villager {
             return;
         };
         if cx.rng.gen_range(0..BELL_SOCIAL_CHANCE) != 0
+            || bell.dimension != super::dimension_key(cx)
             || distance_sq(center(bell.pos), core.base.position) >= BELL_SOCIAL_NEAR.powi(2)
         {
             return;
@@ -331,7 +370,6 @@ impl Villager {
             self.brain.social.interaction = Some(Interaction {
                 target: other.id,
                 until: cx.tick + INTERACT_TIMEOUT,
-                at_bell: true,
                 cat: false,
             });
             core.look_at_point([
@@ -366,15 +404,15 @@ impl Villager {
                     }
             })
             .filter(|e| e.living.as_ref().is_some_and(|l| l.alive))
+            .filter(|e| distance_sq(e.position, core.base.position) <= INTERACT_VISIBLE_RANGE_SQ)
+            .filter(|e| {
+                let eye = e.living.as_ref().map_or(0.0, |l| f64::from(l.eye_height));
+                core.can_see_point([e.position[0], e.position[1] + eye, e.position[2]], cx)
+            })
             .copied();
         let Some(target) = target.filter(|_| cx.tick < interaction.until) else {
             self.brain.social.interaction = None;
             return;
-        };
-        let speed = if interaction.at_bell {
-            BELL_SOCIAL_SPEED
-        } else {
-            SPEED
         };
         core.look_at_point([
             target.position[0],
@@ -383,7 +421,7 @@ impl Villager {
         ]);
         if distance_sq(target.position, core.base.position) > INTERACT_DISTANCE_SQ {
             if core.navigation.is_done() {
-                core.move_to_entity_reach(target.position, 2, speed, cx);
+                core.move_to_entity_reach(target.position, 2, SPEED, cx);
             }
             return;
         }
@@ -833,6 +871,16 @@ mod tests {
 
     #[tuff_core::watchdog]
     #[test]
+    fn gossip_waits_for_its_initial_cooldown() {
+        let facts = Facts::default();
+        assert!(!facts.off_cooldown(1, 0));
+        assert!(!facts.off_cooldown(1, GOSSIP_COOLDOWN - 1));
+        assert!(facts.off_cooldown(1, GOSSIP_COOLDOWN));
+        assert!(facts.off_cooldown(1, GOSSIP_COOLDOWN + 1));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
     fn work_at_poi_is_a_weighted_chore_that_needs_the_station_within_reach() {
         let world = |_: BlockPos| Some(Block::Air.default_state());
         crate::tests::with_world(&world, &[], |core, cx| {
@@ -843,9 +891,13 @@ mod tests {
             };
             cx.tick = 1000;
             core.base.position = [30.5, 64.0, 30.5];
-            assert!(!villager.work_at_poi(core, cx, &site));
+            let mut checked = false;
+            for _ in 0..64 {
+                assert!(!villager.work_at_poi(core, cx, &site));
+                checked |= villager.brain.last_work_check == 1000;
+            }
+            assert!(checked, "a passed roll records the check even out of range");
             assert_eq!(villager.brain.memories.last_worked_at_poi, None);
-            assert_eq!(villager.brain.last_work_check, 1000);
             core.base.position = [10.5, 64.0, 10.5];
             let worked = (0..64).any(|_| villager.work_at_poi(core, cx, &site));
             assert!(worked);

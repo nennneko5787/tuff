@@ -9,13 +9,14 @@ use tuff_vanilla_data::{Item, tag};
 
 use super::goal::{Flags, Goal, GoalSelector};
 use super::goals::{
-    Breed, FollowParent, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt,
+    Breed, FollowParent, LookAtMob, LookAtPlayer, Panic, RandomLookAround, RandomStroll, Tempt,
 };
 use super::physics::block_pos;
 use super::{MobCore, MobSounds, Species, data};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::entity::{EntityInteraction, InteractOutcome, RiderInput, TickContext};
 use tuff_item::item::{ItemStack, MintReason};
+use tuff_vanilla_data::Block;
 use tuff_world_model::BlockPos;
 
 const BOOST_TIME: u8 = data::SPECIES;
@@ -31,25 +32,42 @@ fn strider_tempt(item: Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::STRIDER_TEMPT_ITEMS, item)
 }
 
-fn on_warm_block(mob: &MobCore, cx: &TickContext) -> bool {
-    if mob.in_lava() {
-        return true;
-    }
-    let pos = block_pos(mob.base.position);
-    let inside = (cx.block)(pos)
-        .is_some_and(|s| tuff_datapack::tags::is(tag::block::key::STRIDER_WARM_BLOCKS, s.block()));
-    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
-    let on = (cx.block)(below)
-        .is_some_and(|s| tuff_datapack::tags::is(tag::block::key::STRIDER_WARM_BLOCKS, s.block()));
-    inside || on
-}
-
-fn strider_walk_target_value(_mob: &MobCore, pos: BlockPos, cx: &TickContext) -> f32 {
-    if (cx.block)(pos).is_some_and(|s| {
+fn is_lava(state: Option<tuff_vanilla_data::BlockState>) -> bool {
+    state.is_some_and(|s| {
         !s.fluid_state().is_empty()
             && tuff_datapack::tags::is(tag::fluid::key::LAVA, s.fluid_state().fluid())
-    }) {
+    })
+}
+
+fn warm_position(position: [f64; 3], cx: &TickContext) -> bool {
+    let pos = block_pos(position);
+    let warm = |pos: BlockPos| {
+        (cx.block)(pos).is_some_and(|s| {
+            tuff_datapack::tags::is(tag::block::key::STRIDER_WARM_BLOCKS, s.block())
+        })
+    };
+    let below = BlockPos::new(pos.x, pos.y - 1, pos.z);
+    is_lava((cx.block)(pos)) || warm(pos) || warm(below)
+}
+
+fn on_warm_block(mob: &MobCore, cx: &TickContext) -> bool {
+    if mob.in_lava() || warm_position(mob.base.position, cx) {
+        return true;
+    }
+    mob.base
+        .vehicle
+        .as_ref()
+        .and_then(|mount| cx.entities.iter().find(|e| e.id == mount.id))
+        .is_some_and(|vehicle| {
+            vehicle.kind == EntityType::Strider && warm_position(vehicle.position, cx)
+        })
+}
+
+fn strider_walk_target_value(mob: &MobCore, pos: BlockPos, cx: &TickContext) -> f32 {
+    if is_lava((cx.block)(pos)) {
         10.0
+    } else if mob.in_lava() {
+        f32::NEG_INFINITY
     } else {
         0.0
     }
@@ -64,6 +82,12 @@ struct GoToLava {
 }
 
 impl GoToLava {
+    fn valid(pos: BlockPos, cx: &TickContext) -> bool {
+        (cx.block)(pos).is_some_and(|s| s.block() == Block::Lava)
+            && (cx.block)(BlockPos::new(pos.x, pos.y + 1, pos.z))
+                .is_some_and(|s| s.is_land_pathfindable())
+    }
+
     fn nearest(mob: &MobCore, cx: &TickContext) -> Option<BlockPos> {
         let here = block_pos(mob.base.position);
         let mut found: Option<(i32, BlockPos)> = None;
@@ -71,14 +95,7 @@ impl GoToLava {
             for dz in -8i32..=8 {
                 for dy in -2i32..=2 {
                     let pos = BlockPos::new(here.x + dx, here.y + dy, here.z + dz);
-                    let is_lava = (cx.block)(pos).is_some_and(|s| {
-                        !s.fluid_state().is_empty()
-                            && tuff_datapack::tags::is(
-                                tag::fluid::key::LAVA,
-                                s.fluid_state().fluid(),
-                            )
-                    });
-                    if !is_lava {
+                    if !Self::valid(pos, cx) {
                         continue;
                     }
                     let distance = dx * dx + dy * dy + dz * dz;
@@ -106,13 +123,7 @@ impl Goal for GoToLava {
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        !mob.in_lava()
-            && self.target.is_some_and(|pos| {
-                (cx.block)(pos).is_some_and(|s| {
-                    !s.fluid_state().is_empty()
-                        && tuff_datapack::tags::is(tag::fluid::key::LAVA, s.fluid_state().fluid())
-                })
-            })
+        !mob.in_lava() && self.target.is_some_and(|pos| Self::valid(pos, cx))
     }
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
@@ -150,6 +161,7 @@ impl GoToLava {
 pub struct Strider {
     suffocating: bool,
     steering: super::steering::ItemSteering,
+    tempted: bool,
 }
 
 impl Species for Strider {
@@ -180,6 +192,7 @@ impl Species for Strider {
         goals.add(7, RandomStroll::with_interval(1.0, 60));
         goals.add(8, LookAtPlayer::new(8.0));
         goals.add(8, RandomLookAround::default());
+        goals.add(9, LookAtMob::new(8.0));
         core.goals = goals;
     }
 
@@ -187,12 +200,14 @@ impl Species for Strider {
     /// holds a warped fungus on a stick (and wears a saddle that always
     /// drops), or a baby strider.
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
-        let monsters = super::monster::LocalDifficulty::at(cx, core.base.position).base
-            != tuff_core::world::player::Difficulty::Peaceful;
+        let spawning_monsters = {
+            let rules = cx.shared.game_rules.borrow();
+            rules.bool("spawn_mobs") && rules.bool("spawn_monsters")
+        };
         if core.is_baby() {
             return;
         }
-        if cx.rng.gen_range(0..30) == 0 && monsters {
+        if cx.rng.gen_range(0..30) == 0 && spawning_monsters {
             #[expect(
                 clippy::disallowed_methods,
                 reason = "item a mob spawns, wears or throws (finalize_spawn)"
@@ -202,15 +217,17 @@ impl Species for Strider {
             // The copy in the passenger's saved data stands for the stack
             // now; the live one leaves memory with this function.
             tuff_item::item::conservation::release(fungus_stack);
-            core.base.passengers.push(
-                tuff_nbt::Compound::new()
-                    .with("id", EntityType::ZombifiedPiglin.name())
-                    .with(
-                        "equipment",
-                        tuff_nbt::Compound::new().with("mainhand", fungus),
-                    )
-                    .with(tuff_core::world::entity::FINALIZE_SPAWN, true),
-            );
+            let mut rider = tuff_nbt::Compound::new()
+                .with("id", EntityType::ZombifiedPiglin.name())
+                .with(
+                    "equipment",
+                    tuff_nbt::Compound::new().with("mainhand", fungus),
+                )
+                .with(tuff_core::world::entity::FINALIZE_SPAWN, true);
+            if cx.rng.r#gen::<f32>() < 0.05 {
+                rider.insert("Age", -24000);
+            }
+            core.base.passengers.push(rider);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "item a mob spawns, wears or throws (finalize_spawn)"
@@ -298,7 +315,9 @@ impl Species for Strider {
     }
 
     fn boost(&mut self, core: &mut MobCore, roll: u32) -> bool {
-        let boosted = self.steering.boost(roll);
+        // The game's boost lasts 140 to 700 ticks inclusive; the shared
+        // steering maps its roll modulo 841, so keep the roll in that span.
+        let boosted = self.steering.boost(roll % 561);
         if boosted {
             core.changed(BOOST_TIME);
         }
@@ -312,9 +331,9 @@ impl Species for Strider {
         ]
     }
 
-    fn sounds(&self, _core: &MobCore) -> MobSounds {
+    fn sounds(&self, core: &MobCore) -> MobSounds {
         MobSounds {
-            ambient: Some(SoundEvent::EntityStriderAmbient),
+            ambient: (!core.panicking && !self.tempted).then_some(SoundEvent::EntityStriderAmbient),
             hurt: Some(SoundEvent::EntityStriderHurt),
             death: Some(SoundEvent::EntityStriderDeath),
             step: None,
@@ -333,15 +352,34 @@ impl Species for Strider {
     /// Undamaged by lava, hurt one point a tick by water or rain (it is
     /// sensitive to water), and never on fire.
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        let tempted = core.is_alive() && being_tempted(core, cx);
+        self.tempted = tempted;
+        if core.is_alive() {
+            if tempted {
+                if cx.rng.gen_range(0..140) == 0 {
+                    core.sound(SoundEvent::EntityStriderHappy, 1.0, 1.0, cx);
+                }
+            } else if core.panicking && cx.rng.gen_range(0..60) == 0 {
+                core.sound(SoundEvent::EntityStriderRetreat, 1.0, 1.0, cx);
+            }
+        }
         let [x, _, z] = core.base.position;
         let eye = block_pos([x, core.eye_position()[1], z]);
         let rained_on = cx.raining && core.can_see_sky(eye, cx);
         if core.is_alive() && (core.body.in_water || rained_on) {
             core.hurt_later(1.0, &tuff_vanilla_data::damage_type::DROWN);
         }
-        if core.in_lava() && !core.base.on_ground {
-            let [vx, vy, vz] = core.base.velocity;
-            core.base.velocity = [vx * 0.5, vy * 0.5 + 0.05, vz * 0.5];
+        if core.in_lava() {
+            let pos = block_pos(core.base.position);
+            let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
+            let top = f64::from(pos.y) + 0.5;
+            let above_lava = is_lava((cx.block)(above));
+            if core.base.position[1] > top - 1.0e-5 && !above_lava {
+                core.base.on_ground = true;
+            } else {
+                let [vx, vy, vz] = core.base.velocity;
+                core.base.velocity = [vx * 0.5, vy * 0.5 + 0.05, vz * 0.5];
+            }
         }
         if !core.no_ai {
             let suffocating = !on_warm_block(core, cx);
@@ -375,6 +413,18 @@ impl Species for Strider {
             cx,
         )
     }
+}
+
+fn being_tempted(core: &MobCore, cx: &TickContext) -> bool {
+    let range = core.attribute(Attribute::TemptRange);
+    cx.players.iter().any(|player| {
+        player
+            .held
+            .iter()
+            .flatten()
+            .any(|item| strider_tempt(*item))
+            && core.distance_sq(player.position) <= range * range
+    })
 }
 
 pub fn register(registry: &mut tuff_core::world::entity::Registry) {

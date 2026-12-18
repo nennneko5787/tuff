@@ -246,6 +246,15 @@ impl LayEgg {
         let eggs = cx.rng.gen_range(0..4) + 1;
         if let Some(state) = Block::TurtleEgg.default_state().with_eggs(eggs) {
             cx.effects.push(Effect::SetBlock { pos, state });
+            cx.effects.push(Effect::GameEvent {
+                event: tuff_core::world::game_event::GameEvent::BlockPlace,
+                position: [
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ],
+                source: Some(mob.base.id),
+            });
         }
         set_signal(mob, SIGNAL_HAS_EGG, false);
         set_signal(mob, SIGNAL_LAYING, false);
@@ -289,7 +298,6 @@ impl Goal for LayEgg {
         }
         if self.counter < 1 {
             set_signal(mob, SIGNAL_LAYING, true);
-            self.counter = 1;
         } else if self.counter > LAY_TICKS {
             self.lay(mob, cx);
         }
@@ -351,6 +359,7 @@ impl Goal for GoToWater {
 
     fn start(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         self.0.start(mob, cx);
+        mob.navigation.speed_modifier = if mob.is_baby() { 2.0 } else { 1.0 };
     }
 
     fn every_tick(&self) -> bool {
@@ -359,6 +368,7 @@ impl Goal for GoToWater {
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
         self.0.tick(mob, cx);
+        mob.navigation.speed_modifier = if mob.is_baby() { 2.0 } else { 1.0 };
     }
 }
 

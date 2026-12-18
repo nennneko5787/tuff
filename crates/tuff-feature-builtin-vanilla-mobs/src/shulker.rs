@@ -15,7 +15,7 @@ use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlay
 use super::{Damage, Mob, MobCore, MobSounds, Species, data};
 use crate::shulker_bullet::{self, Aim, ShulkerBullet};
 use tuff_core::protocol::play::{self, MetadataValue};
-use tuff_core::world::entity::{Culprit, Effect, NearbyPlayer, TickContext, take_number};
+use tuff_core::world::entity::{Culprit, Effect, TickContext, take_number};
 use tuff_core::world::game_event::GameEvent;
 use tuff_core::world::physics;
 use tuff_core::world::player::Difficulty;
@@ -162,19 +162,6 @@ fn attach_axis(mob: &MobCore) -> Axis {
     mob.attached.unwrap_or(Facing::Down).axis()
 }
 
-/// Players it may pick: within its follow range, but only four blocks out
-/// along the axis it clings on.
-fn in_search_area(mob: &MobCore, player: &NearbyPlayer) -> bool {
-    let range = mob.follow_range();
-    let mut grow = [range; 3];
-    grow[match attach_axis(mob) {
-        Axis::X => 0,
-        Axis::Y => 1,
-        Axis::Z => 2,
-    }] = SEARCH_ACROSS;
-    physics::intersects(physics::inflate(mob.bounds(), grow), player.bounds())
-}
-
 fn search_grow(mob: &MobCore) -> [f64; 3] {
     let range = mob.follow_range();
     let mut grow = [range; 3];
@@ -312,6 +299,9 @@ pub struct Shulker {
     color: u8,
     block: Option<BlockPos>,
     box_pushed: bool,
+    /// Whether it was already riding something last AI step; mounting snaps
+    /// its face down once, then attachment checks are skipped while riding.
+    was_passenger: bool,
 }
 
 impl Shulker {
@@ -422,11 +412,10 @@ impl Shulker {
     /// Puts it in the middle of its block, as it always sits; a move to
     /// another block snaps it shut.
     fn snap(&mut self, core: &mut MobCore) {
-        if core.base.vehicle.is_some() {
-            return;
+        if core.base.vehicle.is_none() {
+            let [x, y, z] = core.base.position;
+            core.base.position = [x.floor() + 0.5, (y + 0.5).floor(), z.floor() + 0.5];
         }
-        let [x, y, z] = core.base.position;
-        core.base.position = [x.floor() + 0.5, (y + 0.5).floor(), z.floor() + 0.5];
         let pos = block_pos(core.base.position);
         if self.block.is_some_and(|old| old != pos) {
             self.reset_peek(core);
@@ -557,11 +546,17 @@ impl Shulker {
     /// holds is gone.
     fn check_attachment(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         if core.base.vehicle.is_some() {
-            if self.face != Facing::Down {
-                self.set_face(core, Facing::Down);
+            // Vanilla sets the attach face down in startRiding, then skips
+            // the attachment check every tick while riding.
+            if !self.was_passenger {
+                self.was_passenger = true;
+                if self.face != Facing::Down {
+                    self.set_face(core, Facing::Down);
+                }
             }
             return;
         }
+        self.was_passenger = false;
         let pos = block_pos(core.base.position);
         if can_stay_at(core, pos, self.face, cx) {
             return;
@@ -592,6 +587,7 @@ impl Species for Shulker {
             color: NO_COLOR,
             block: None,
             box_pushed: false,
+            was_passenger: false,
         }
     }
 
@@ -606,7 +602,7 @@ impl Species for Shulker {
         core.max_head_x_rot = 180.0;
         core.max_head_y_rot = 180.0;
         let mut goals = GoalSelector::default();
-        goals.add(1, LookAtPlayer::new(8.0));
+        goals.add(1, LookAtPlayer::new(8.0).only_horizontal());
         goals.add(4, Attack::default());
         goals.add(7, Peek::default());
         goals.add(8, RandomLookAround::default());
@@ -614,10 +610,7 @@ impl Species for Shulker {
             1,
             HurtByTarget::new(&[EntityType::Shulker]).alerting(&[EntityType::Shulker]),
         );
-        goals.add(
-            2,
-            NearestAttackablePlayer::with_interval(10, true, Some(in_search_area)),
-        );
+        goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
         goals.add(
             3,
             NearestAttackableEntity::any_living(true)
@@ -635,6 +628,7 @@ impl Species for Shulker {
         self.peek = take_number(nbt, "Peek").map_or(0, |p| i32::from(p as i8));
         self.color = take_number(nbt, "Color").map_or(NO_COLOR, |c| c as i8 as u8);
         self.face = face;
+        self.was_passenger = core.base.vehicle.is_some();
         self.set_face(core, face);
     }
 
@@ -774,6 +768,26 @@ mod tests {
             progress_box(Facing::West, 0.25),
             [-0.75, 0.0, -0.5, 0.5, 1.0, 0.5]
         );
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn a_riding_shulker_faces_down_once_then_skips_attachment_checks() {
+        super::super::tests::with_context(|core, cx| {
+            let mut shulker = Shulker::create(&mut rand::SeedableRng::seed_from_u64(1));
+            core.base.kind = EntityType::Shulker;
+            shulker.set_face(core, Facing::Up);
+            core.base.vehicle = Some(tuff_core::world::entity::Mount {
+                id: 99,
+                passengers: Vec::new(),
+            });
+            shulker.check_attachment(core, cx);
+            assert_eq!(shulker.face, Facing::Down);
+            // Vanilla's tick skips findNewAttachment while isPassenger().
+            shulker.set_face(core, Facing::Up);
+            shulker.check_attachment(core, cx);
+            assert_eq!(shulker.face, Facing::Up);
+        });
     }
 }
 

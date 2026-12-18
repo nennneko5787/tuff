@@ -14,7 +14,6 @@ use tuff_world_model::BlockPos;
 const HIDE_SPEED: f64 = 0.5 * 1.25;
 const CLOSE_ENOUGH: f64 = 2.0;
 const HIDDEN_RANGE: f64 = 3.0;
-const FIND_CLOSE: i32 = 3;
 const FIND_FAR: i32 = 32;
 const STAY_HIDDEN_TICKS: u32 = 15 * 20;
 const HIDE_TIMEOUT: i64 = 300;
@@ -55,21 +54,19 @@ impl Villager {
             || heard + HIDE_TIMEOUT <= cx.tick as i64
         {
             self.stop_hiding();
+            self.update_activity(core, cx);
             return;
         }
         let here = block_pos(core.base.position);
         if let Some(place) = self.brain.bell.hiding
-            && distance_sq(
-                [place.x as f64, place.y as f64, place.z as f64],
-                [here.x as f64, here.y as f64, here.z as f64],
-            ) < HIDDEN_RANGE * HIDDEN_RANGE
+            && place.closer_than(here, HIDDEN_RANGE)
         {
             self.brain.bell.hidden_ticks += 1;
         }
         if !core.navigation.is_done() {
             return;
         }
-        let Some(place) = self.hiding_place(core, cx, FIND_FAR) else {
+        let Some(place) = self.hiding_place(core, cx, FIND_FAR, CLOSE_ENOUGH as i32) else {
             return;
         };
         self.end_interaction();
@@ -80,13 +77,14 @@ impl Villager {
         }
     }
 
-    /// A bed within two blocks, else a random one within reach, else its
-    /// own.
+    /// A bed within `close_enough` blocks, else a random one within reach,
+    /// else its own.
     pub(super) fn hiding_place(
         &mut self,
         core: &MobCore,
         cx: &mut TickContext,
         far_radius: i32,
+        close_enough: i32,
     ) -> Option<BlockPos> {
         let origin = block_pos(core.base.position);
         let homes = |radius| {
@@ -95,11 +93,12 @@ impl Villager {
                     kind == PointOfInterestType::Home
                 })
         };
-        let close = homes(FIND_CLOSE + 1)
+        let close_enough_f = close_enough as f64;
+        let close = homes(close_enough + 1)
             .into_iter()
             .map(|(pos, _)| pos)
             .find(|pos| {
-                distance_sq(center(*pos), core.base.position) < CLOSE_ENOUGH * CLOSE_ENOUGH
+                distance_sq(center(*pos), core.base.position) < close_enough_f * close_enough_f
             });
         close
             .or_else(|| {

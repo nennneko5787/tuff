@@ -267,7 +267,7 @@ impl RegionActor {
         }
     }
 
-    pub(super) fn mob_takes_item(&mut self, collector: i32, id: i32, count: u8) {
+    pub(super) fn mob_takes_item(&mut self, collector: i32, chunk: ChunkPos, id: i32, count: u8) {
         let Some(item) = self.entity_mut::<ItemEntity>(id) else {
             return;
         };
@@ -289,9 +289,21 @@ impl RegionActor {
         if let Some(picker) = self.ents.entities.get(&collector).map(|t| t.entity.facts()) {
             self.thrown_item_picked_up(thrower, &stack, picker, None);
         }
+        let rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
+        let mut extra = Vec::new();
         match self.ents.entities.get_mut(&collector) {
-            Some(tracked) => tracked.entity.took_item(stack),
+            Some(tracked) => {
+                let mut context = TookItemContext {
+                    rng: &mut rng,
+                    effects: &mut extra,
+                };
+                tracked.entity.took_item(stack, &mut context);
+            }
             None => self.ents.taken_stacks.push((collector, stack)),
+        }
+        self.rng = rng;
+        if !extra.is_empty() {
+            self.apply_effects(collector, chunk, extra);
         }
         self.take_entity(id, collector, i32::from(taken));
         if emptied {

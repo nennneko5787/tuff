@@ -20,7 +20,7 @@ const WALK_SPEED: f64 = 0.5;
 const VISIBLE_RANGE: f64 = 16.0;
 const THROW_SPEED: f64 = 0.3;
 const THROW_HAND_BELOW_EYE: f64 = 0.3;
-const THROW_PICKUP_DELAY: u32 = 40;
+const THROW_PICKUP_DELAY: u32 = 10;
 
 const PROFESSIONS_WITH_GIFTS: &[VillagerProfession] = &[
     VillagerProfession::Armorer,
@@ -83,17 +83,17 @@ impl Villager {
         cx.players
             .iter()
             .filter(|p| distance_sq(p.position, core.base.position) <= VISIBLE_RANGE.powi(2))
-            .min_by(|a, b| {
-                distance_sq(a.position, core.base.position)
-                    .total_cmp(&distance_sq(b.position, core.base.position))
-            })
-            .filter(|p| is_hero(p))
             .filter(|p| {
                 core.can_see_point(
                     [p.position[0], p.position[1] + p.eye_height, p.position[2]],
                     cx,
                 )
             })
+            .min_by(|a, b| {
+                distance_sq(a.position, core.base.position)
+                    .total_cmp(&distance_sq(b.position, core.base.position))
+            })
+            .filter(|p| is_hero(p))
     }
 
     /// One step of gift giving; true while it is busy with a gift.

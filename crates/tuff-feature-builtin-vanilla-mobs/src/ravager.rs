@@ -5,15 +5,14 @@
 
 use rand::Rng;
 use rand::rngs::StdRng;
-use tuff_vanilla_data::Block;
 use tuff_vanilla_data::damage_type;
 use tuff_vanilla_data::entity::PathType;
 use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
 use tuff_vanilla_data::tag;
 
 use super::attack::MeleeAttack;
-use super::goal::GoalSelector;
-use super::goals::{Float, LookAtPlayer, RandomLookAround, RandomStroll};
+use super::goal::{Flags, GoalSelector};
+use super::goals::{Float, LookAtMob, LookAtPlayer, RandomStroll};
 use super::physics;
 use super::target::{HurtByTarget, NearestAttackableEntity, NearestAttackablePlayer, TargetView};
 use super::{MobCore, MobSounds, Species};
@@ -51,6 +50,12 @@ fn attack_hook(mob: &MobCore, _target: &TargetView, hit: &mut EntityHit, cx: &mu
     mob.sound(SoundEvent::EntityRavagerAttack, 1.0, 1.0, cx);
 }
 
+fn is_boat(kind: EntityType) -> bool {
+    tuff_vanilla_data::Item::ALL
+        .iter()
+        .any(|item| item.boat() == Some(kind))
+}
+
 fn bit(mob: &mut MobCore) {
     mob.signal = ATTACK_DURATION;
 }
@@ -64,18 +69,6 @@ pub struct Ravager {
     /// The defender whose shield stopped its last bite: it reacts on its
     /// next tick.
     blocked_by: Option<i32>,
-}
-
-fn is_trampled_crop(block: Block) -> bool {
-    matches!(
-        block,
-        Block::PitcherCrop
-            | Block::Wheat
-            | Block::Carrots
-            | Block::Potatoes
-            | Block::Beetroots
-            | Block::TorchflowerCrop
-    )
 }
 
 impl Ravager {
@@ -185,25 +178,6 @@ impl Ravager {
         core.entity_event(event::ROAR, cx);
     }
 
-    /// Any crop the ravager stands inside is destroyed while
-    /// griefing is on.
-    fn trample_crops(core: &mut MobCore, cx: &mut TickContext) {
-        if !cx.shared.rule_bool("mob_griefing") {
-            return;
-        }
-        let [x0, y0, z0, x1, y1, z1] = physics::inflate(core.bounds(), [-1.0e-5; 3]);
-        for x in x0.floor() as i32..=x1.floor() as i32 {
-            for y in y0.floor() as i32..=y1.floor() as i32 {
-                for z in z0.floor() as i32..=z1.floor() as i32 {
-                    let pos = BlockPos::new(x, y, z);
-                    if (cx.block)(pos).is_some_and(|s| is_trampled_crop(s.block())) {
-                        cx.effects.push(Effect::DestroyBlock { pos, drop: true });
-                    }
-                }
-            }
-        }
-    }
-
     /// Bumping into leaves while griefing is on breaks them; bumping into
     /// anything else makes it jump.
     fn trample(core: &mut MobCore, cx: &mut TickContext) {
@@ -229,6 +203,37 @@ impl Ravager {
             core.jump_from_ground(cx);
         }
     }
+
+    fn update_control_flags(core: &MobCore, cx: &TickContext) {
+        let controller = if core.no_ai {
+            None
+        } else {
+            tuff_core::world::entity::all_passengers(&core.base)
+                .first()
+                .copied()
+                .and_then(|first| {
+                    if core.base.riders.iter().any(|rider| rider.id == first)
+                        || !core.base.entity_riders.contains(&first)
+                    {
+                        return None;
+                    }
+                    let kind = cx.entities.iter().find(|e| e.id == first).map(|e| e.kind)?;
+                    (!tuff_datapack::tags::is(tag::entity_type::key::NON_CONTROLLING_RIDER, kind))
+                        .then_some(kind)
+                })
+        };
+        let can_control = controller.is_none_or(super::raider::is_raider);
+        let in_boat = core.base.vehicle.as_ref().is_some_and(|mount| {
+            cx.entities
+                .iter()
+                .find(|e| e.id == mount.id)
+                .is_some_and(|e| is_boat(e.kind))
+        });
+        let steering = Flags::MOVE | Flags::LOOK | Flags::TARGET;
+        core.goals.set_disabled(steering, !can_control);
+        core.goals
+            .set_disabled(Flags::JUMP, !can_control || in_boat);
+    }
 }
 
 impl Species for Ravager {
@@ -244,7 +249,10 @@ impl Species for Ravager {
         core.set_path_malus(PathType::Leaves, 0.0);
         let mut goals = GoalSelector::default();
         goals.add(0, Float::new(core));
-        goals.add(2, HurtByTarget::new(&[]).alerting(illager::RAIDERS));
+        goals.add(
+            2,
+            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Ravager]),
+        );
         goals.add(3, NearestAttackablePlayer::new(true));
         goals.add(
             4,
@@ -261,7 +269,7 @@ impl Species for Ravager {
         goals.add(4, MeleeAttack::new(1.0, true).with_on_hit(bit));
         goals.add(5, RandomStroll::water_avoiding(0.4));
         goals.add(6, LookAtPlayer::new(6.0));
-        goals.add(9, RandomLookAround::default());
+        goals.add(10, LookAtMob::new(8.0));
         raider::add_goals(&mut goals);
         core.goals = goals;
         raider::make_raider(core, false, SoundEvent::EntityRavagerCelebrate);
@@ -286,6 +294,7 @@ impl Species for Ravager {
     }
 
     fn tick(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        Self::update_control_flags(core, cx);
         if let Some(defender) = self.blocked_by.take()
             && core.is_alive()
         {
@@ -312,7 +321,6 @@ impl Species for Ravager {
         };
         core.set_attribute_base(Attribute::MovementSpeed, speed);
         Self::trample(core, cx);
-        Self::trample_crops(core, cx);
         if self.roar > 0 {
             self.roar -= 1;
             if self.roar == ROAR_AT {
@@ -388,6 +396,7 @@ mod tests {
                 tamed: false,
                 owner: None,
                 chasing: None,
+                knockback_resistance: 0.0,
             }),
             pickable: true,
             item: None,
@@ -507,6 +516,7 @@ mod tests {
     #[tuff_core::watchdog]
     #[test]
     fn it_tramples_leaves_it_bumps_into() {
+        use tuff_vanilla_data::Block;
         let block = |pos: BlockPos| {
             Some(if pos.y < 64 {
                 Block::GrassBlock.default_state()
@@ -531,53 +541,6 @@ mod tests {
                 .collect();
             assert!(!broken.is_empty(), "it broke the leaves it hit");
             assert!(broken.iter().all(|p| p.x == 2));
-        });
-    }
-
-    #[tuff_core::watchdog]
-    #[test]
-    fn it_destroys_a_pitcher_crop_it_stands_in() {
-        let block = |pos: BlockPos| {
-            Some(if pos.y < 64 {
-                Block::GrassBlock.default_state()
-            } else if pos.y == 64 {
-                Block::PitcherCrop.default_state()
-            } else {
-                Block::Air.default_state()
-            })
-        };
-        crate::tests::with_world(&block, &[], |_, cx| {
-            let mut mob = ravager(cx);
-            mob.tick(cx);
-            assert!(
-                cx.effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::DestroyBlock { drop: true, .. })),
-                "the crop is destroyed"
-            );
-        });
-    }
-
-    #[tuff_core::watchdog]
-    #[test]
-    fn it_destroys_a_wheat_crop_it_stands_in() {
-        let block = |pos: BlockPos| {
-            Some(if pos.y < 64 {
-                Block::GrassBlock.default_state()
-            } else if pos.y == 64 {
-                Block::Wheat.default_state()
-            } else {
-                Block::Air.default_state()
-            })
-        };
-        crate::tests::with_world(&block, &[], |_, cx| {
-            let mut mob = ravager(cx);
-            mob.tick(cx);
-            assert!(
-                cx.effects
-                    .iter()
-                    .any(|e| matches!(e, Effect::DestroyBlock { drop: true, .. }))
-            );
         });
     }
 

@@ -56,6 +56,7 @@ const SLOWNESS_RANGE: f64 = 8.0;
 struct ThrowPotion {
     see_time: i32,
     attack_time: i32,
+    target: Option<i32>,
 }
 
 impl Goal for ThrowPotion {
@@ -63,12 +64,21 @@ impl Goal for ThrowPotion {
         Flags::MOVE | Flags::LOOK
     }
 
-    fn can_use(&mut self, mob: &mut MobCore, _cx: &mut TickContext) -> bool {
-        mob.target.is_some()
+    fn can_use(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
+        let Some(target) = mob.target_view(cx).filter(|t| t.alive) else {
+            return false;
+        };
+        self.target = Some(target.id);
+        true
     }
 
     fn can_continue(&mut self, mob: &mut MobCore, cx: &mut TickContext) -> bool {
-        self.can_use(mob, cx) || !mob.navigation.is_done()
+        self.can_use(mob, cx)
+            || (self
+                .target
+                .and_then(|id| super::target::view(cx, id))
+                .is_some_and(|t| t.alive)
+                && !mob.navigation.is_done())
     }
 
     fn start(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
@@ -79,6 +89,7 @@ impl Goal for ThrowPotion {
     fn stop(&mut self, _mob: &mut MobCore, _cx: &mut TickContext) {
         self.see_time = 0;
         self.attack_time = -1;
+        self.target = None;
     }
 
     fn every_tick(&self) -> bool {
@@ -86,7 +97,12 @@ impl Goal for ThrowPotion {
     }
 
     fn tick(&mut self, mob: &mut MobCore, cx: &mut TickContext) {
-        let Some(target) = mob.target_view(cx) else {
+        let Some(target) = self
+            .target
+            .and_then(|id| super::target::view(cx, id))
+            .filter(|t| t.alive)
+            .or_else(|| mob.target_view(cx).filter(|t| t.alive))
+        else {
             return;
         };
         let distance = mob.distance_sq(target.position);
@@ -124,19 +140,62 @@ fn splash_stack(potion: Potion) -> ItemStack {
     stack
 }
 
-/// Vanilla's throw selection: slows a distant target, weakens a close one a
-/// quarter of the time, else harms. The dumped data has no way for a mob to
-/// see a player's health or active effects, so the branches that key off
-/// those (poison above 4 health, skipping an effect the target already has)
-/// are left out rather than guessed; they fall through to the harming
-/// default like vanilla does when its own checks fail.
-fn choose_thrown_potion(horizontal_distance: f64, rng: &mut StdRng) -> Potion {
-    if horizontal_distance >= SLOWNESS_RANGE {
-        Potion::Slowness
-    } else if horizontal_distance <= WEAKNESS_RANGE && rng.r#gen::<f32>() < WEAKNESS_CHANCE {
-        Potion::Weakness
+/// Vanilla's throw selection: slows a distant target, poisons a healthy one,
+/// weakens a close one a quarter of the time, else harms. A target's active
+/// effects are only visible for players here, and a player's health is not
+/// exposed, so the poison branch only applies to mobs.
+fn choose_thrown_potion(
+    horizontal_distance: f64,
+    slowness: bool,
+    poison: bool,
+    weakness: bool,
+    healthy: bool,
+    rng: &mut StdRng,
+) -> Potion {
+    if horizontal_distance >= SLOWNESS_RANGE && !slowness {
+        return Potion::Slowness;
+    }
+    if healthy && !poison {
+        return Potion::Poison;
+    }
+    if horizontal_distance <= WEAKNESS_RANGE && !weakness && rng.r#gen::<f32>() < WEAKNESS_CHANCE {
+        return Potion::Weakness;
+    }
+    Potion::Harming
+}
+
+fn target_has_effect(cx: &TickContext, target: &TargetView, effect: MobEffect) -> bool {
+    if !target.is_player() {
+        return false;
+    }
+    cx.players
+        .iter()
+        .find(|p| p.id == target.id)
+        .is_some_and(|p| p.effects & (1u64 << effect.id()) != 0)
+}
+
+fn target_health(cx: &TickContext, target: &TargetView) -> Option<f32> {
+    if target.is_player() {
+        return None;
+    }
+    cx.entities
+        .iter()
+        .find(|e| e.id == target.id)
+        .and_then(|e| e.living)
+        .map(|l| l.health)
+}
+
+fn target_velocity(cx: &TickContext, target: &TargetView) -> [f64; 3] {
+    if target.is_player() {
+        cx.players
+            .iter()
+            .find(|p| p.id == target.id)
+            .map_or([0.0; 3], |p| p.movement)
     } else {
-        Potion::Harming
+        cx.entities
+            .iter()
+            .find(|e| e.id == target.id)
+            .map_or([0.0; 3], |e| e.velocity)
     }
 }
 
@@ -145,16 +204,17 @@ fn throw_potion(mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
     if mob.signal != 0 {
         return;
     }
-    let dx = target.position[0] - mob.base.position[0];
+    let velocity = target_velocity(cx, target);
+    let dx = target.position[0] + velocity[0] - mob.base.position[0];
     let dy = target.eye[1] - 1.100_000_023_841_858 - mob.base.position[1];
-    let dz = target.position[2] - mob.base.position[2];
+    let dz = target.position[2] + velocity[2] - mob.base.position[2];
     let horizontal = (dx * dx + dz * dz).sqrt();
     let power = if horizontal <= CLOSE_RANGE {
         CLOSE_POWER
     } else {
         FAR_POWER
     };
-    let velocity = shot_velocity(
+    let throw_velocity = shot_velocity(
         [dx, dy + horizontal * 0.200_000_002_980_232_24, dz],
         power,
         THROW_UNCERTAINTY,
@@ -171,7 +231,13 @@ fn throw_potion(mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
     let potion = match raider_health {
         Some(health) if health <= 4.0 => Potion::Healing,
         Some(_) => Potion::Regeneration,
-        None => choose_thrown_potion(horizontal, cx.rng),
+        None => {
+            let slowness = target_has_effect(cx, target, MobEffect::Slowness);
+            let poison = target_has_effect(cx, target, MobEffect::Poison);
+            let weakness = target_has_effect(cx, target, MobEffect::Weakness);
+            let healthy = target_health(cx, target).is_some_and(|health| health >= 8.0);
+            choose_thrown_potion(horizontal, slowness, poison, weakness, healthy, cx.rng)
+        }
     };
     if raider_health.is_some() {
         mob.target = None;
@@ -181,7 +247,7 @@ fn throw_potion(mob: &mut MobCore, target: &TargetView, cx: &mut TickContext) {
     let shot = Shot::Thrown {
         kind: EntityType::SplashPotion,
         item: splash_stack(potion),
-        velocity,
+        velocity: throw_velocity,
     };
     projectile::launch(
         Launch {
@@ -204,10 +270,11 @@ fn heal_cooled_down(core: &MobCore, _cx: &TickContext) -> bool {
 
 /// In a raid, now and then picks the nearest raider in sight (but other
 /// witches) to throw a healing potion at.
-#[derive(Debug)]
-struct HealRaiders;
+#[derive(Debug, Default)]
+struct HealRaiders {
+    target: Option<i32>,
+}
 
-const HEAL_INTERVAL: i32 = 500;
 const HEAL_COOLDOWN: i32 = 200;
 
 impl Goal for HealRaiders {
@@ -219,10 +286,6 @@ impl Goal for HealRaiders {
         if mob.raider.as_ref().is_none_or(|r| r.heal_cooldown > 0)
             || !cx.rng.r#gen::<bool>()
             || !super::raider::has_active_raid(mob, cx)
-            || cx
-                .rng
-                .gen_range(0..super::goal::reduced_delay(HEAL_INTERVAL))
-                != 0
         {
             return false;
         }
@@ -245,7 +308,7 @@ impl Goal for HealRaiders {
             });
         match found {
             Some(target) => {
-                mob.target = Some(target.id);
+                self.target = Some(target.id);
                 true
             }
             None => false,
@@ -257,9 +320,15 @@ impl Goal for HealRaiders {
     }
 
     fn start(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        mob.target = self.target;
         if let Some(raider) = mob.raider.as_mut() {
             raider.heal_cooldown = super::goal::reduced_delay(HEAL_COOLDOWN);
         }
+    }
+
+    fn stop(&mut self, mob: &mut MobCore, _cx: &mut TickContext) {
+        mob.target = None;
+        self.target = None;
     }
 }
 
@@ -281,7 +350,11 @@ impl Witch {
             return Some(Potion::WaterBreathing);
         }
         if cx.rng.r#gen::<f32>() < FIRE_RESISTANCE_CHANCE
-            && core.base.on_fire()
+            && (core.base.on_fire()
+                || core
+                    .last_damage
+                    .as_ref()
+                    .is_some_and(|(damage, _)| damage.is("is_fire")))
             && !core.effects.has(MobEffect::FireResistance)
         {
             return Some(Potion::FireResistance);
@@ -365,11 +438,11 @@ impl Species for Witch {
     fn configure(core: &mut MobCore) {
         core.make_monster();
         let mut goals = GoalSelector::default();
-        goals.add(1, HurtByTarget::new(&[]));
+        goals.add(1, HurtByTarget::new(&[EntityType::Raider]));
         goals.add(1, Float::new(core));
         goals.add(2, ThrowPotion::default());
         goals.add(2, RandomStroll::water_avoiding(1.0));
-        goals.add(2, HealRaiders);
+        goals.add(2, HealRaiders::default());
         goals.add(
             3,
             NearestAttackablePlayer::with_interval(10, true, None).when(heal_cooled_down),

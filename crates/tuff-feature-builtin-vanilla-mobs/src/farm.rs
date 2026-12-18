@@ -991,6 +991,11 @@ impl Species for Chicken {
                 pitch,
                 cx,
             );
+            cx.effects.push(Effect::GameEvent {
+                event: tuff_core::world::game_event::GameEvent::EntityPlace,
+                position: core.base.position,
+                source: Some(core.base.id),
+            });
         }
         self.egg_time = cx.rng.gen_range(0..EGG_TIME_MIN) + EGG_TIME_MIN;
     }

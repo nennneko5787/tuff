@@ -21,7 +21,7 @@ use super::movement::{Sinking, WaterTravel};
 use super::navigation::NavKind;
 use super::physics;
 use super::target::{TargetView, view};
-use super::{MobCore, MobSounds, OwnAirRules, Species, data};
+use super::{Home, MobCore, MobSounds, OwnAirRules, Species, data};
 use tuff_core::protocol::play::MetadataValue;
 use tuff_core::world::effects::ActiveEffect;
 use tuff_core::world::entity::take;
@@ -88,6 +88,15 @@ fn nautilus_taming_item(item: Item) -> bool {
     tuff_datapack::tags::is(tag::item::key::NAUTILUS_TAMING_ITEMS, item)
 }
 
+/// A wild adult is tempted by taming items, a tamed one or a baby by food.
+fn nautilus_tempt_food(core: &MobCore, item: Item) -> bool {
+    if tamed(core) || core.is_baby() {
+        nautilus_food(item)
+    } else {
+        nautilus_taming_item(item)
+    }
+}
+
 const NAUTILUS_FEED_HEAL: f32 = 2.0;
 
 #[expect(
@@ -121,6 +130,59 @@ fn animal_experience(rng: &mut StdRng) -> i32 {
 
 fn tamed(core: &MobCore) -> bool {
     core.tame.as_ref().is_some_and(|t| t.is_tamed())
+}
+
+/// A tamed nautilus keeps to a home around where it was last left loose:
+/// 32 blocks while it is a baby or unsaddled, 16 saddled. It only moves the
+/// home after drifting more than the radius plus 8 blocks away, or when its
+/// radius changes.
+fn check_restriction(core: &mut MobCore, _cx: &TickContext) {
+    if core.leash.is_some()
+        || !core.base.riders.is_empty()
+        || !core.base.entity_riders.is_empty()
+        || !tamed(core)
+    {
+        return;
+    }
+    let radius = if core.is_baby() || !saddled(core) {
+        32
+    } else {
+        16
+    };
+    let here = physics::block_pos(core.base.position);
+    if let Some(home) = core.home
+        && home.radius == radius
+    {
+        let delta = [
+            here.x - home.pos.x,
+            here.y - home.pos.y,
+            here.z - home.pos.z,
+        ]
+        .map(f64::from);
+        let limit = f64::from(radius + 8);
+        if delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] < limit * limit {
+            return;
+        }
+    }
+    core.home = Some(Home { pos: here, radius });
+}
+
+fn block_speed_factor(core: &MobCore, cx: &TickContext) -> f64 {
+    let here = physics::block_pos(core.base.position);
+    let state = (cx.block)(here);
+    let factor = state.map_or(1.0_f32, |s| s.block().movement().speed_factor);
+    let water = state.is_some_and(|s| {
+        matches!(
+            s.block(),
+            tuff_vanilla_data::Block::Water | tuff_vanilla_data::Block::BubbleColumn
+        )
+    });
+    if water || factor != 1.0 {
+        f64::from(factor)
+    } else {
+        let below = core.on_pos(0.500_001, cx);
+        f64::from((cx.block)(below).map_or(1.0, |s| s.block().movement().speed_factor))
+    }
 }
 
 /// Dashes straight at its target and rams it, then rests four seconds.
@@ -321,7 +383,6 @@ impl Goal for FindTarget {
 struct Dash {
     cooldown: i32,
     dashing: bool,
-    jump_held: bool,
 }
 
 impl Dash {
@@ -338,7 +399,7 @@ impl Dash {
         if self.cooldown > 0 {
             self.cooldown -= 1;
             if self.cooldown == 0 {
-                let sound = if core.body.in_water {
+                let sound = if core.body.eyes_in_water {
                     ready_sound.0
                 } else {
                     ready_sound.1
@@ -348,22 +409,31 @@ impl Dash {
         }
     }
 
-    /// Bursts along the rider's look on a fresh press of the jump key.
+    /// Bursts along the rider's look when a charged jump is released.
     fn ride(
         &mut self,
         core: &mut MobCore,
-        jumping: bool,
+        charge: Option<u8>,
         look: [f64; 3],
         sound: (SoundEvent, SoundEvent),
         cx: &mut TickContext,
     ) {
-        let pressed = jumping && !self.jump_held;
-        self.jump_held = jumping;
-        if !pressed || !saddled(core) || self.cooldown > 0 {
+        let Some(charge) = charge.filter(|charge| *charge > 0) else {
+            return;
+        };
+        if !saddled(core) || self.cooldown > 0 {
             return;
         }
+        let scale = if charge >= 90 {
+            1.0
+        } else {
+            0.4 + 0.4 * f64::from(charge) / 90.0
+        };
         let momentum = if core.body.in_water { 1.2 } else { 0.5 };
-        let speed = momentum * core.attribute(Attribute::MovementSpeed);
+        let speed = momentum
+            * scale
+            * core.attribute(Attribute::MovementSpeed)
+            * block_speed_factor(core, cx);
         for (axis, c) in look.iter().enumerate() {
             core.base.velocity[axis] += c * speed;
         }
@@ -371,7 +441,11 @@ impl Dash {
         self.cooldown = DASH_COOLDOWN;
         self.dashing = true;
         core.changed(DASH);
-        let sound = if core.body.in_water { sound.0 } else { sound.1 };
+        let sound = if core.body.eyes_in_water {
+            sound.0
+        } else {
+            sound.1
+        };
         core.sound(sound, 1.0, 1.0, cx);
     }
 }
@@ -391,7 +465,6 @@ fn look_vector(yaw: f32, pitch: f32) -> [f64; 3] {
 pub struct Nautilus {
     inventory: MountInventory,
     dash: Dash,
-    breathing_rider: bool,
     zombie: bool,
 }
 
@@ -426,25 +499,33 @@ impl Nautilus {
 
     /// Keeps a riding player breathing under water.
     fn give_breath(&mut self, core: &MobCore, cx: &mut TickContext) {
-        let Some(rider) = core.base.riders.first().map(|r| r.id) else {
-            self.breathing_rider = false;
+        let first = core
+            .base
+            .mount_order
+            .first()
+            .copied()
+            .or_else(|| core.base.riders.first().map(|r| r.id));
+        let Some(first) = first else {
             return;
         };
-        if self.breathing_rider && !cx.tick.is_multiple_of(BREATH_REFRESH) {
+        let Some(player) = cx.players.iter().find(|p| p.id == first) else {
+            return;
+        };
+        let has_breath = player.effects & (1u64 << MobEffect::BreathOfTheNautilus.id()) != 0;
+        if has_breath && !cx.tick.is_multiple_of(BREATH_REFRESH) {
             return;
         }
-        self.breathing_rider = true;
         let mut breath = ActiveEffect::timed(MobEffect::BreathOfTheNautilus, BREATH_TICKS, 0);
         breath.ambient = true;
         tuff_core::world::effects::apply_potion(
-            rider,
+            player.id,
             true,
             EntityType::Player,
             &[breath],
             &[],
             1.0,
             false,
-            Some(Culprit::entity(&core.base)),
+            None,
             cx,
         );
     }
@@ -478,7 +559,7 @@ impl Species for Nautilus {
         goals.add(0, Panic::new(1.6));
         goals.add(0, ChargeAttack::new(0.6, SoundEvent::EntityNautilusDash));
         goals.add(1, Breed::new(0.4).brain());
-        goals.add(2, Tempt::new(1.3, nautilus_food));
+        goals.add(2, Tempt::for_mob(1.3, nautilus_tempt_food));
         goals.add(3, FindTarget::default());
         goals.add(4, SwimStroll::new(SWIM_SPEED));
         goals.add(5, RandomLookAround::default());
@@ -498,31 +579,43 @@ impl Species for Nautilus {
         self.dash.tick(core, ready, cx);
     }
 
+    fn custom_ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        check_restriction(core, cx);
+    }
+
     fn sounds(&self, core: &MobCore) -> MobSounds {
-        let on_land = !core.body.in_water;
+        let baby = core.is_baby();
+        let on_land = !core.body.eyes_in_water;
         MobSounds {
-            ambient: Some(if on_land {
-                SoundEvent::EntityNautilusAmbientLand
-            } else {
-                SoundEvent::EntityNautilusAmbient
+            ambient: Some(match (baby, on_land) {
+                (true, true) => SoundEvent::EntityBabyNautilusAmbientLand,
+                (true, false) => SoundEvent::EntityBabyNautilusAmbient,
+                (false, true) => SoundEvent::EntityNautilusAmbientLand,
+                (false, false) => SoundEvent::EntityNautilusAmbient,
             }),
-            hurt: Some(if on_land {
-                SoundEvent::EntityNautilusHurtLand
-            } else {
-                SoundEvent::EntityNautilusHurt
+            hurt: Some(match (baby, on_land) {
+                (true, true) => SoundEvent::EntityBabyNautilusHurtLand,
+                (true, false) => SoundEvent::EntityBabyNautilusHurt,
+                (false, true) => SoundEvent::EntityNautilusHurtLand,
+                (false, false) => SoundEvent::EntityNautilusHurt,
             }),
-            death: Some(if on_land {
-                SoundEvent::EntityNautilusDeathLand
-            } else {
-                SoundEvent::EntityNautilusDeath
+            death: Some(match (baby, on_land) {
+                (true, true) => SoundEvent::EntityBabyNautilusDeathLand,
+                (true, false) => SoundEvent::EntityBabyNautilusDeath,
+                (false, true) => SoundEvent::EntityNautilusDeathLand,
+                (false, false) => SoundEvent::EntityNautilusDeath,
             }),
             step: None,
             volume: 1.0,
         }
     }
 
-    fn eating_sound(&self, _core: &MobCore) -> Option<SoundEvent> {
-        Some(SoundEvent::EntityNautilusEat)
+    fn eating_sound(&self, core: &MobCore) -> Option<SoundEvent> {
+        Some(if core.is_baby() {
+            SoundEvent::EntityBabyNautilusEat
+        } else {
+            SoundEvent::EntityNautilusEat
+        })
     }
 
     fn air_rules(&self) -> Option<OwnAirRules> {
@@ -632,7 +725,7 @@ impl Species for Nautilus {
         let sounds = self.dash_sounds();
         self.dash.ride(
             core,
-            input.jumping,
+            input.jump_charge,
             look_vector(input.yaw, pitch),
             sounds,
             cx,
@@ -657,6 +750,13 @@ impl Species for Nautilus {
             if tuff_datapack::tags::is(tag::item::key::NAUTILUS_FOOD, stack.item())
                 && core.health < core.max_health()
             {
+                let sound = if self.zombie {
+                    SoundEvent::EntityZombieNautilusEat
+                } else {
+                    SoundEvent::EntityNautilusEat
+                };
+                let pitch = core.voice_pitch(cx.rng);
+                core.sound(sound, 1.0, pitch, cx);
                 core.heal(NAUTILUS_FEED_HEAL);
                 return Some(food_effect(stack));
             }
@@ -665,6 +765,9 @@ impl Species for Nautilus {
             return equipped;
         }
         if !nautilus_taming_item(stack.item()) {
+            if nautilus_food(stack.item()) {
+                return Some(HandEffect::None);
+            }
             return None;
         }
         core.try_tame(interaction.player_uuid, 1.0 / 3.0, cx);
@@ -757,6 +860,10 @@ impl Species for ZombieNautilus {
         self.inner.tick(core, cx);
     }
 
+    fn custom_ai_step(&mut self, core: &mut MobCore, cx: &mut TickContext) {
+        check_restriction(core, cx);
+    }
+
     fn finalize_spawn(&mut self, core: &mut MobCore, cx: &mut TickContext) {
         let biome = (cx.biome)(super::physics::block_pos(core.base.position));
         self.warm = biome.is_some_and(coral_biome);
@@ -791,7 +898,7 @@ impl Species for ZombieNautilus {
     }
 
     fn sounds(&self, core: &MobCore) -> MobSounds {
-        let on_land = !core.body.in_water;
+        let on_land = !core.body.eyes_in_water;
         MobSounds {
             ambient: Some(if on_land {
                 SoundEvent::EntityZombieNautilusAmbientLand
@@ -931,14 +1038,11 @@ mod tests {
                 SoundEvent::EntityNautilusDash,
                 SoundEvent::EntityNautilusDashLand,
             );
-            dash.ride(core, true, ahead, sounds, cx);
+            dash.ride(core, Some(100), ahead, sounds, cx);
             assert!(dash.dashing);
             assert!(core.base.velocity[2] > 0.2, "{:?}", core.base.velocity);
             core.base.velocity = [0.0; 3];
-            dash.ride(core, true, ahead, sounds, cx);
-            assert_eq!(core.base.velocity, [0.0; 3], "holding the key is one dash");
-            dash.ride(core, false, ahead, sounds, cx);
-            dash.ride(core, true, ahead, sounds, cx);
+            dash.ride(core, Some(100), ahead, sounds, cx);
             assert_eq!(core.base.velocity, [0.0; 3], "still cooling down");
             let ready = (
                 SoundEvent::EntityNautilusDashReady,
@@ -948,8 +1052,7 @@ mod tests {
                 dash.tick(core, ready, cx);
             }
             assert!(!dash.dashing);
-            dash.ride(core, false, ahead, sounds, cx);
-            dash.ride(core, true, ahead, sounds, cx);
+            dash.ride(core, Some(100), ahead, sounds, cx);
             assert!(core.base.velocity[2] > 0.2, "ready again");
         });
     }
