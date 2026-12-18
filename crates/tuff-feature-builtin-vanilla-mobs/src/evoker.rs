@@ -285,7 +285,7 @@ impl Species for Evoker {
         goals.add(3, AvoidPlayer::entities(illager::CREAKING, 8.0, 0.6, 1.0));
         goals.add(
             1,
-            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Evoker]),
+            HurtByTarget::new(illager::RAIDERS).alerting(&[EntityType::Evoker]),
         );
         goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
         illager::add_villager_targets(&mut goals, 3, false, false);

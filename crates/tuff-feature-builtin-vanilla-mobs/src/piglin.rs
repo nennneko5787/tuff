@@ -44,7 +44,7 @@ const THROW_SPEED: f64 = 0.300_000_011_920_929;
 /// them.
 pub const ANGER_RANGE: f64 = 16.0;
 
-fn nearest_visible_player<'a>(core: &MobCore, cx: &'a TickContext<'a>) -> Option<NearbyPlayer<'a>> {
+fn nearest_visible_player(core: &MobCore, cx: &TickContext<'_>) -> Option<[f64; 3]> {
     let range = core.follow_range();
     cx.players
         .iter()
@@ -59,6 +59,7 @@ fn nearest_visible_player<'a>(core: &MobCore, cx: &'a TickContext<'a>) -> Option
             core.distance_sq(a.position)
                 .total_cmp(&core.distance_sq(b.position))
         })
+        .map(|p| p.position)
 }
 
 fn wears_gold(player: &NearbyPlayer) -> bool {
@@ -2148,7 +2149,7 @@ impl Piglin {
             .shared
             .block_loot()
             .entity_drops(BARTER_TABLE, &facts, cx.rng);
-        let visible_player = nearest_visible_player(core, cx).map(|p| p.position);
+        let visible_player = nearest_visible_player(core, cx);
         if items.is_empty() {
             return;
         }
@@ -2345,7 +2346,7 @@ impl Species for Piglin {
                         .and_then(|goal| goal.from)
                 });
             let mut chosen = from;
-            let mut compare = |candidate: Option<i32>, chosen: &mut i32| {
+            let compare = |candidate: Option<i32>, chosen: &mut i32| {
                 let Some(candidate) = candidate else {
                     return;
                 };

@@ -231,7 +231,7 @@ fn common_goals(core: &mut MobCore) {
     core.water_travel = WaterTravel::Drift;
     let mut goals = GoalSelector::default();
     goals.add(0, RandomDrift);
-    goals.add(1, Flee);
+    goals.add(1, Flee::default());
     core.goals = goals;
 }
 

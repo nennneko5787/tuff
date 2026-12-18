@@ -296,7 +296,7 @@ impl Species for ZombifiedPiglin {
         cx.effects.push(Effect::Spawn(Box::new(child)));
     }
 
-    fn experience(&self, core: &MobCore, rng: &mut StdRng) -> i32 {
+    fn experience(&self, core: &MobCore, rng: &mut rand::rngs::StdRng) -> i32 {
         self.zombie.experience(core, rng)
     }
 

@@ -92,7 +92,7 @@ impl Species for Vindicator {
         goals.add(4, raider::HoldGroundAttack::new(10.0));
         goals.add(
             1,
-            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Vindicator]),
+            HurtByTarget::new(illager::RAIDERS).alerting(&[EntityType::Vindicator]),
         );
         goals.add(2, NearestAttackablePlayer::new(true));
         illager::add_villager_targets(&mut goals, 3, true, true);

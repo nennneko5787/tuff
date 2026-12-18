@@ -52,6 +52,34 @@ impl TargetView {
         self.kind == EntityType::Player
     }
 
+    /// Whether it and `other` are allies: the same owner chain, teammates,
+    /// or illagers and their friends while neither is on a team.
+    pub fn allied_to(&self, other: &TargetView, cx: &TickContext) -> bool {
+        let own_root = self.owner.map(|owner| root_owner(cx, owner));
+        let their_root = other.owner.map(|owner| root_owner(cx, owner));
+        if self.owner == Some(other.uuid)
+            || own_root == Some(other.uuid)
+            || other.owner == Some(self.uuid)
+            || their_root == Some(self.uuid)
+        {
+            return true;
+        }
+        let teams = cx.shared.scoreboard.teams();
+        let member = |uuid: u128| team_member(cx, uuid, None);
+        let mine = member(own_root.unwrap_or(self.uuid));
+        let theirs = member(their_root.unwrap_or(other.uuid));
+        if teams.allied(mine, theirs) {
+            return true;
+        }
+        let befriends = |illager: EntityType, friend: EntityType| {
+            tuff_core::world::entity_in_tag(illager, "illager")
+                && tuff_core::world::entity_in_tag(friend, "illager_friends")
+        };
+        (befriends(self.kind, other.kind) || befriends(other.kind, self.kind))
+            && teams.team_of(mine).is_none()
+            && teams.team_of(theirs).is_none()
+    }
+
     pub fn of_player(player: &NearbyPlayer) -> Self {
         Self {
             id: player.id,
@@ -682,6 +710,7 @@ impl Goal for HurtByTarget {
         self.timestamp = Some(at);
         self.keeping.unseen_memory = HURT_BY_UNSEEN_MEMORY;
         if let Some(kinds) = self.alert {
+            let target = view(cx, attacker);
             let range = mob.follow_range();
             let [x, y, z] = mob.base.position;
             let (bx, by, bz) = (x.floor(), y.floor(), z.floor());
@@ -703,7 +732,10 @@ impl Goal for HurtByTarget {
                     && kinds.contains(&other.kind)
                     && other.living.is_some_and(|l| l.alive && l.target.is_none())
                     && super::physics::intersects(other.bounds, area)
-                    && view(cx, other.id).is_some_and(|other| !other.allied_to(&target, cx));
+                    && target.as_ref().is_none_or(|target| {
+                        view(cx, other.id)
+                            .is_none_or(|other_view| !other_view.allied_to(target, cx))
+                    });
                 if helps {
                     cx.effects.push(Effect::Notify {
                         target: other.id,

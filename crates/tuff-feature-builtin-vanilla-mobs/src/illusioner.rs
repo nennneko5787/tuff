@@ -87,7 +87,7 @@ impl Species for Illusioner {
         goals.add(3, AvoidPlayer::entities(illager::CREAKING, 8.0, 1.0, 1.2));
         goals.add(
             1,
-            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Illusioner]),
+            HurtByTarget::new(illager::RAIDERS).alerting(&[EntityType::Illusioner]),
         );
         goals.add(2, NearestAttackablePlayer::with_interval(10, true, None));
         illager::add_villager_targets(&mut goals, 3, false, false);

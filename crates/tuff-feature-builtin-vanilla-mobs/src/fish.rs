@@ -842,7 +842,7 @@ impl Species for TropicalFish {
                 let school = cx.rng.r#gen::<f32>() < 0.9;
                 let full = if school {
                     self.variant = FishVariant::common(cx.rng);
-                    let group = cx.state.get::<SpawnGroup>();
+                    let mut group = cx.state.get::<SpawnGroup>();
                     *group = SpawnGroup {
                         index,
                         data: Some(GroupData::School {

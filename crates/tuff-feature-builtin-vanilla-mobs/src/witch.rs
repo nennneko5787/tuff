@@ -438,7 +438,7 @@ impl Species for Witch {
     fn configure(core: &mut MobCore) {
         core.make_monster();
         let mut goals = GoalSelector::default();
-        goals.add(1, HurtByTarget::new(&[EntityType::Raider]));
+        goals.add(1, HurtByTarget::new(illager::RAIDERS));
         goals.add(1, Float::new(core));
         goals.add(2, ThrowPotion::default());
         goals.add(2, RandomStroll::water_avoiding(1.0));

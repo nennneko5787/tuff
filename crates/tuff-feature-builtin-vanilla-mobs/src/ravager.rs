@@ -204,7 +204,7 @@ impl Ravager {
         }
     }
 
-    fn update_control_flags(core: &MobCore, cx: &TickContext) {
+    fn update_control_flags(core: &mut MobCore, cx: &TickContext) {
         let controller = if core.no_ai {
             None
         } else {
@@ -251,7 +251,7 @@ impl Species for Ravager {
         goals.add(0, Float::new(core));
         goals.add(
             2,
-            HurtByTarget::new(&[EntityType::Raider]).alerting(&[EntityType::Ravager]),
+            HurtByTarget::new(illager::RAIDERS).alerting(&[EntityType::Ravager]),
         );
         goals.add(3, NearestAttackablePlayer::new(true));
         goals.add(
