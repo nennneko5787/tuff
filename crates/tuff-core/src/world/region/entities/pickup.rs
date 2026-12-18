@@ -289,7 +289,7 @@ impl RegionActor {
         if let Some(picker) = self.ents.entities.get(&collector).map(|t| t.entity.facts()) {
             self.thrown_item_picked_up(thrower, &stack, picker, None);
         }
-        let rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
+        let mut rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
         let mut extra = Vec::new();
         match self.ents.entities.get_mut(&collector) {
             Some(tracked) => {

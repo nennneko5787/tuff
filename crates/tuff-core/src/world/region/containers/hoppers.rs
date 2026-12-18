@@ -390,7 +390,7 @@ impl RegionActor {
             self.spill_stack(at, stack);
             return;
         };
-        let rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
+        let mut rng = std::mem::replace(&mut self.rng, rand::SeedableRng::seed_from_u64(0));
         let mut extra = Vec::new();
         if let Some(tracked) = self.ents.entities.get_mut(&golem) {
             let mut context = TookItemContext {

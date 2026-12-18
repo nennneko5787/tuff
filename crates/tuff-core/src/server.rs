@@ -1178,16 +1178,12 @@ async fn synchronize(
     };
     conn.send(&KnownPacks(std::slice::from_ref(&core))).await?;
 
-    let mut known_packs = Vec::new();
-    loop {
+    let known_packs = loop {
         match next_configuration_packet(conn).await? {
-            configuration::Serverbound::KnownPacks(packs) => {
-                known_packs = packs;
-                break;
-            }
+            configuration::Serverbound::KnownPacks(packs) => break packs,
             other => client.absorb(other),
         }
-    }
+    };
     let has_core = client_has_core_pack(&known_packs, &core);
     if !has_core {
         log::warn!(
