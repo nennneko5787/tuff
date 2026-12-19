@@ -64,8 +64,46 @@ local function save_ids()
     end
 end
 
-local function label_text(index, entry)
-    return "Team Base " .. index .. "\nHP: " .. bases.hp_get(entry) .. "/" .. bases.max_hp()
+local BAR_LENGTH = 10
+local BAR_BLOCK = "█"
+
+local function bar_component(text, color)
+    if text == "" then
+        return nil
+    end
+    return '{text:' .. snbt_quote(text) .. ',color:"' .. color .. '"}'
+end
+
+-- An NBT text component list: the base name, a newline, then a green/gray
+-- health bar of ten full-block characters.
+local function label_component(index, entry)
+    local hp = bases.hp_get(entry)
+    local max = bases.max_hp()
+    local filled = math.floor(hp * BAR_LENGTH / max)
+    if hp > 0 and filled < 1 then
+        filled = 1
+    end
+    if filled > BAR_LENGTH then
+        filled = BAR_LENGTH
+    end
+    local full = ""
+    for _ = 1, filled do
+        full = full .. BAR_BLOCK
+    end
+    local empty = ""
+    for _ = 1, BAR_LENGTH - filled do
+        empty = empty .. BAR_BLOCK
+    end
+    local parts = { snbt_quote("Team Base " .. index), snbt_quote("\n") }
+    local full_part = bar_component(full, "green")
+    if full_part ~= nil then
+        parts[#parts + 1] = full_part
+    end
+    local empty_part = bar_component(empty, "gray")
+    if empty_part ~= nil then
+        parts[#parts + 1] = empty_part
+    end
+    return "[" .. util.join(parts, ",") .. "]"
 end
 
 local function spawn_base(team, entry, index, war_active)
@@ -94,7 +132,7 @@ local function spawn_base(team, entry, index, war_active)
     local holo_snbt = '{billboard:"center",alignment:"center",background:0,'
         .. 'shadow:1b,see_through:1b,line_width:200,'
         .. "TuffViewerTeams:" .. snbt_list({ team }) .. ","
-        .. "text:{text:" .. snbt_quote(label_text(index, entry)) .. ',color:"white"}}'
+        .. "text:" .. label_component(index, entry) .. "}"
     local holo = tuff.spawn_entity(dim, HOLO_KIND, x + 0.5, y + 1.35, z + 0.5, holo_snbt)
 
     if glow ~= nil or holo ~= nil then
@@ -124,7 +162,7 @@ function M.update_hp(team, entry)
     if pair == nil or pair.holo == nil then
         return
     end
-    local patch = "{text:{text:" .. snbt_quote(label_text(pair.index, entry)) .. ',color:"white"}}'
+    local patch = "{text:" .. label_component(pair.index, entry) .. "}"
     tuff.merge_entity(pair.holo, patch)
 end
 
