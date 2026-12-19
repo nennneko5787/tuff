@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.0 as
+SDK for production plugins. This page describes `lua-host` 0.10.1 as
 implemented in `tools/lua-host`.
 
 ## Build and install

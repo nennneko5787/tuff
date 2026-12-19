@@ -52,6 +52,14 @@ local function tell(player, text)
     end
 end
 
+local function reply_player_or_log(player, text)
+    if player ~= nil then
+        tell(player, text)
+    else
+        tuff.log("info", text)
+    end
+end
+
 local function broadcast(text)
     tuff.broadcast(mm(text))
 end
@@ -625,23 +633,22 @@ end)
 
 tuff.command("war", function(ctx)
     local player = ctx.player
-    if player == nil then
-        tuff.log("warn", "/war is for operators in game")
-        return
-    end
-    if not player:has_permission(WAR_NODE) then
+    if player ~= nil and not player:has_permission(WAR_NODE) then
         tell(player, "<red>このコマンドはOP専用です。")
         return
     end
+    local function reply(text)
+        reply_player_or_log(player, text)
+    end
     local words = util.words(ctx.args)
     if #words == 0 then
-        tell(player, "<gray>使い方: /war <team1> <team2> | /war status | /war stop")
+        reply("<gray>使い方: /war <team1> <team2> | /war status | /war stop")
         return
     end
     local first = words[1]
     if first == "stop" then
         if war.current() == nil then
-            tell(player, "<gray>戦争は行われていません。")
+            reply("<gray>戦争は行われていません。")
         else
             finish_war(nil)
         end
@@ -650,10 +657,10 @@ tuff.command("war", function(ctx)
     if first == "status" then
         local current = war.current()
         if current == nil then
-            tell(player, "<gray>戦争は行われていません。")
+            reply("<gray>戦争は行われていません。")
         else
-            tell(player, "<gold>戦争中: <white>" .. current.team1 .. "</white> vs <white>" .. current.team2 .. "</white>")
-            tell(player, "<gray>基地数: " .. current.team1 .. "=" .. bases.count(current.team1)
+            reply("<gold>戦争中: <white>" .. current.team1 .. "</white> vs <white>" .. current.team2 .. "</white>")
+            reply("<gray>基地数: " .. current.team1 .. "=" .. bases.count(current.team1)
                 .. ", " .. current.team2 .. "=" .. bases.count(current.team2))
         end
         return
@@ -668,23 +675,23 @@ tuff.command("war", function(ctx)
         team2 = words[2]
     end
     if team1 == nil or team2 == nil then
-        tell(player, "<gray>使い方: /war <team1> <team2> | /war status | /war stop")
+        reply("<gray>使い方: /war <team1> <team2> | /war status | /war stop")
         return
     end
     if team1 == team2 then
-        tell(player, "<red>同じチーム同士では戦争できません。")
+        reply("<red>同じチーム同士では戦争できません。")
         return
     end
     if tuff.teams.by_name(team1) == nil then
-        tell(player, "<red>チーム <white>" .. team1 .. "</white> は存在しません。")
+        reply("<red>チーム <white>" .. team1 .. "</white> は存在しません。")
         return
     end
     if tuff.teams.by_name(team2) == nil then
-        tell(player, "<red>チーム <white>" .. team2 .. "</white> は存在しません。")
+        reply("<red>チーム <white>" .. team2 .. "</white> は存在しません。")
         return
     end
     if war.current() ~= nil then
-        tell(player, "<red>すでに戦争中です。先に /war stop で終了してください。")
+        reply("<red>すでに戦争中です。先に /war stop で終了してください。")
         return
     end
     war.start(team1, team2)
@@ -694,7 +701,7 @@ tuff.command("war", function(ctx)
         "チーム " .. team1 .. " vs チーム " .. team2 .. " の戦争が開始されました。",
         WAR_START_COLOR
     )
-    tell(player, "<gray>相手の基地が赤く光ります。相手の基地をすべて破壊すると勝利です。")
+    reply("<gray>相手の基地が赤く光ります。相手の基地をすべて破壊すると勝利です。")
 end)
 
 tuff.log("info", "lua-host team base & war game mode loaded")

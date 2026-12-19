@@ -1328,8 +1328,8 @@ fn install_tuff(ctx: Context) {
     tuff.set(ctx, "store", Value::from(storage)).ok();
 
     let command_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-        let handler = stack.pop_front();
         let name = pop_string(&mut stack);
+        let handler = stack.pop_front();
         let tuff: Table = match ctx.globals().get(ctx, "tuff") {
             Value::Table(t) => t,
             _ => return Ok(CallbackReturn::Return),
@@ -2122,7 +2122,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.0",
+    version: "0.10.1",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
