@@ -112,6 +112,15 @@ pub trait CombatExt {
     /// shield, the invulnerability window, armor, effects and enchantment
     /// protection, then absorption; and works out the push the hit gives.
     async fn resolve_hurt(&mut self, source: DamageSource, amount: f32) -> HurtResult;
+    /// Lands a hit with no health damage, keeping the hurt animation and
+    /// knockback (and not consuming the damage invulnerability window).
+    async fn resolve_hurt_knockback_only(&mut self, source: DamageSource) -> HurtResult;
+    async fn resolve_hurt_inner(
+        &mut self,
+        source: DamageSource,
+        amount: f32,
+        knockback_only: bool,
+    ) -> HurtResult;
     /// Damage after armor, effects and enchantments, soaked by absorption
     /// and taken off the health.
     async fn actually_hurt(&mut self, source: &DamageSource, amount: f32);
@@ -1000,6 +1009,19 @@ impl CombatExt for PlayerSession {
     /// shield, the invulnerability window, armor, effects and enchantment
     /// protection, then absorption; and works out the push the hit gives.
     async fn resolve_hurt(&mut self, source: DamageSource, amount: f32) -> HurtResult {
+        self.resolve_hurt_inner(source, amount, false).await
+    }
+
+    async fn resolve_hurt_knockback_only(&mut self, source: DamageSource) -> HurtResult {
+        self.resolve_hurt_inner(source, 0.0, true).await
+    }
+
+    async fn resolve_hurt_inner(
+        &mut self,
+        source: DamageSource,
+        amount: f32,
+        knockback_only: bool,
+    ) -> HurtResult {
         let kind = source.kind;
         if self.is_dead() || self.mode.abilities.is_immune_to(kind) {
             return HurtResult::default();
@@ -1009,19 +1031,26 @@ impl CombatExt for PlayerSession {
             .iter()
             .map(|(slot, stack)| (*slot, stack.any()))
             .collect();
-        if combat::immune_to_damage(&worn, &damage_context(&source), &mut self.rng) {
+        if !knockback_only
+            && combat::immune_to_damage(&worn, &damage_context(&source), &mut self.rng)
+        {
             return HurtResult::default();
         }
         let by_living = source.attacker.is_some();
         let by_player = source.attacker.as_ref().is_some_and(Culprit::is_player);
-        let mut amount = amount.max(0.0);
-        if combat::scales_with_difficulty(kind, by_living, by_player) {
+        let mut amount = if knockback_only {
+            0.0
+        } else {
+            amount.max(0.0)
+        };
+        if !knockback_only && combat::scales_with_difficulty(kind, by_living, by_player) {
             amount = combat::scale_for_difficulty(amount, self.shared.difficulty());
         }
-        if amount == 0.0 {
+        if amount == 0.0 && !knockback_only {
             return HurtResult::default();
         }
-        if damage_type_in_tag(kind, "minecraft:is_fire")
+        if !knockback_only
+            && damage_type_in_tag(kind, "minecraft:is_fire")
             && self.body.effects.has(MobEffect::FireResistance)
         {
             return HurtResult::default();
@@ -1095,11 +1124,16 @@ impl CombatExt for PlayerSession {
             dealt *= 0.75;
         }
         let bypasses = damage_type_in_tag(kind, "minecraft:bypasses_cooldown");
-        let Some((through, full)) = self.body.health.window(dealt, bypasses) else {
-            return HurtResult {
-                shield_blocked,
-                ..HurtResult::default()
+        let (through, full) = if knockback_only {
+            (0.0, true)
+        } else {
+            let Some((through, full)) = self.body.health.window(dealt, bypasses) else {
+                return HurtResult {
+                    shield_blocked,
+                    ..HurtResult::default()
+                };
             };
+            (through, full)
         };
         if let Some(tenths) = combat::stat_tenths(blocked) {
             self.progress
@@ -1107,7 +1141,9 @@ impl CombatExt for PlayerSession {
                 .award_custom(CustomStat::DamageBlockedByShield, tenths);
         }
         let health_before = self.body.health.value;
-        self.actually_hurt(&source, through).await;
+        if !knockback_only {
+            self.actually_hurt(&source, through).await;
+        }
         let health_lost = health_before - self.body.health.value;
         let fully_blocked = blocked > 0.0 && dealt <= 0.0;
         let mut pushed = false;
@@ -1165,7 +1201,9 @@ impl CombatExt for PlayerSession {
                     .await;
             }
         }
-        self.hurt_by_source(&source, amount, dealt, blocked > 0.0);
+        if !knockback_only {
+            self.hurt_by_source(&source, amount, dealt, blocked > 0.0);
+        }
         if self.is_dead() && self.pop_totem(kind).await {
         } else if self.is_dead() {
             if let Some(attacker) = &source.attacker {
@@ -1178,7 +1216,7 @@ impl CombatExt for PlayerSession {
         }
         self.publish(false).await;
         HurtResult {
-            landed: blocked <= 0.0 || dealt > 0.0,
+            landed: knockback_only || blocked <= 0.0 || dealt > 0.0,
             motion: (pushed && knocked).then_some(motion),
             health_lost,
             shield_blocked,

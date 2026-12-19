@@ -47,6 +47,8 @@ struct Members {
     next_id: u64,
     /// Each member's last finished tick.
     finished: HashMap<u64, u64>,
+    /// What each member is, for stall diagnostics.
+    labels: HashMap<u64, String>,
 }
 
 pub struct TickBarrier {
@@ -71,10 +73,16 @@ impl TickBarrier {
     /// Joins as a member that counts as having finished `tick` already,
     /// since it was not around to run it.
     pub fn join(self: &Arc<Self>, tick: u64) -> TickMember {
+        self.join_labeled(tick, "")
+    }
+
+    /// [`Self::join`] with a label naming the actor in stall warnings.
+    pub fn join_labeled(self: &Arc<Self>, tick: u64, label: impl Into<String>) -> TickMember {
         let mut members = self.lock();
         let id = members.next_id;
         members.next_id += 1;
         members.finished.insert(id, tick);
+        members.labels.insert(id, label.into());
         TickMember {
             barrier: self.clone(),
             id,
@@ -119,8 +127,17 @@ impl TickBarrier {
         {
             let behind = self.laggards(tick);
             if !behind.is_empty() {
+                let members = self.lock();
+                let names: Vec<String> = behind
+                    .iter()
+                    .map(|(id, done)| {
+                        let label = members.labels.get(id).map(String::as_str).unwrap_or("?");
+                        format!("{id} ({label}) at tick {done}")
+                    })
+                    .collect();
                 log::warn!(
-                    "tick barrier stalled waiting for tick {tick}; members behind (id, last finished tick): {behind:?}"
+                    "tick barrier stalled waiting for tick {tick}; members behind: {}",
+                    names.join(", ")
                 );
             }
         }
@@ -150,7 +167,10 @@ impl TickMember {
 
 impl Drop for TickMember {
     fn drop(&mut self) {
-        self.barrier.lock().finished.remove(&self.id);
+        let mut members = self.barrier.lock();
+        members.finished.remove(&self.id);
+        members.labels.remove(&self.id);
+        drop(members);
         self.barrier.progress.notify_one();
     }
 }

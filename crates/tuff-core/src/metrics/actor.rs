@@ -93,7 +93,6 @@ impl Actor {
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                biased;
                 Some(register) = self.registrations.recv() => self.register(register),
                 report = self.reports.recv() => match report {
                     Some(report) => self.apply(report),

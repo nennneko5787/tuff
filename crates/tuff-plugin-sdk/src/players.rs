@@ -99,6 +99,12 @@ pub fn set_incoming_damage_scale(uuid: &str, scale: f32) -> Result<(), WorldErro
     host::set_incoming_damage_scale(uuid_of(uuid)?, scale).map_err(WorldError::from)
 }
 
+/// While enabled, damage between players on the same scoreboard team deals
+/// no health damage but still applies knockback and the hurt animation.
+pub fn set_same_team_zero_damage_knockback(enabled: bool) -> Result<(), WorldError> {
+    host::set_same_team_zero_damage_knockback(enabled).map_err(WorldError::from)
+}
+
 /// Gives `count` of `item` to online player `uuid`, with optional SNBT
 /// `custom_data` (a compound) and plain-text custom name components.
 pub fn give_tagged(

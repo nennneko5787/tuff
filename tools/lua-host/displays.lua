@@ -2,11 +2,10 @@
 -- block display of its bed and a text display showing "Team Base N" and
 -- the base's remaining health.
 --
--- Visibility: outside a war only the owning team sees the displays.
--- During a war the glow is visible to everyone, while the hologram stays
--- visible to the owning team. The owning team is carried on the display
--- entities as `TuffViewerTeams` in their SNBT, which the server filters
--- per viewer when tracking entities.
+-- Visibility: outside a war only the owning team sees both the glow and
+-- the hologram. During a war every player sees both. The owning team is
+-- carried on the display entities as `TuffViewerTeams` in their SNBT outside
+-- a war, which the server filters per viewer when tracking entities.
 
 local bases = require("bases")
 local util = require("util")
@@ -159,11 +158,14 @@ local function spawn_base(team, entry, index, war_active)
     if state == nil or not util.contains(state, "_bed[") then
         return
     end
-    -- Outside a war only the owning team sees the glow; during a war the
-    -- glow is visible to everyone.
+    -- Outside a war only the owning team sees the displays; during a war
+    -- both the glow and the hologram are visible to everyone.
     local glow_audience = ""
+    local holo_audience = ""
     if not war_active then
-        glow_audience = ",TuffViewerTeams:" .. snbt_list({ team })
+        local audience = snbt_list({ team })
+        glow_audience = ",TuffViewerTeams:" .. audience
+        holo_audience = "TuffViewerTeams:" .. audience .. ","
     end
     -- One block display at each bed half, at its block corner with the
     -- same block state as the real bed, so the glow outline matches.
@@ -188,7 +190,7 @@ local function spawn_base(team, entry, index, war_active)
 
     local holo_snbt = '{billboard:"center",alignment:"center",background:0,'
         .. 'shadow:1b,see_through:1b,line_width:200,'
-        .. "TuffViewerTeams:" .. snbt_list({ team }) .. ","
+        .. holo_audience
         .. "text:" .. label_component(index, entry) .. "}"
     local holo = tuff.spawn_entity(dim, HOLO_KIND, x + 0.5, y + 1.35, z + 0.5, holo_snbt)
 
@@ -208,6 +210,25 @@ function M.refresh(war_active)
         for i = 1, #entries do
             spawn_base(team, entries[i], i, war_active)
         end
+    end
+    save_ids()
+end
+
+-- Removes the displays of one base, e.g. once its bed is destroyed.
+function M.remove_base(team, entry)
+    local key = base_key(team, entry)
+    local pair = displays[key]
+    if pair == nil then
+        return
+    end
+    displays[key] = nil
+    if pair.glows ~= nil then
+        for i = 1, #pair.glows do
+            tuff.remove_entity(pair.glows[i])
+        end
+    end
+    if pair.holo ~= nil then
+        tuff.remove_entity(pair.holo)
     end
     save_ids()
 end

@@ -162,6 +162,7 @@ pub enum Op {
     Team(u128, Option<String>),
     OutgoingDamage(u128, f32),
     IncomingDamage(u128, f32),
+    SameTeamZeroDamageKnockback(bool),
 }
 
 /// What an event comes with for the `acting-*` imports.
@@ -262,6 +263,7 @@ pub struct Owned {
     teams: HashMap<u128, String>,
     outgoing_damage: HashMap<u128, f32>,
     incoming_damage: HashMap<u128, f32>,
+    same_team_zero_damage_knockback: bool,
 }
 
 impl Owned {
@@ -308,6 +310,9 @@ impl Owned {
                         self.incoming_damage.insert(player, scale);
                     }
                 }
+                Op::SameTeamZeroDamageKnockback(enabled) => {
+                    self.same_team_zero_damage_knockback = enabled;
+                }
             }
         }
         changed
@@ -327,6 +332,9 @@ pub struct Published {
     pub outgoing_damage: HashMap<u128, f32>,
     /// Per-player incoming damage scale, product of every plugin's value.
     pub incoming_damage: HashMap<u128, f32>,
+    /// Some loaded plugin wants same-scoreboard-team hits to deal no
+    /// health damage while still landing with knockback.
+    pub same_team_zero_damage_knockback: bool,
 }
 
 impl Published {
@@ -347,6 +355,8 @@ impl Published {
             for (&player, &scale) in &owned.incoming_damage {
                 *published.incoming_damage.entry(player).or_insert(1.0) *= scale;
             }
+            published.same_team_zero_damage_knockback |=
+                owned.same_team_zero_damage_knockback;
         }
         published
     }

@@ -267,44 +267,50 @@ impl Buffer {
             return Err(BufferError::InvalidVarInt);
         };
 
+        if data_length == 0 {
+            // Uncompressed — the rest is raw (Packet ID + Data). Slicing the
+            // frozen buffer keeps the payload zero-copy.
+            if dl_size > packet_len {
+                return Err(BufferError::InvalidVarInt);
+            }
+            return Ok(Some(inner.freeze().slice(dl_size..)));
+        }
+        if data_length < 0 {
+            return Err(BufferError::InvalidDataLength);
+        }
+        // Compressed — zlib decompress
+        let data_length = data_length as usize;
+        // Reject decompression bombs: bound the declared uncompressed size by
+        // the tighter per-state frame limit (the protocol maximum once none
+        // is set) before allocating anything.
+        let max_uncompressed = self.packet_limit.unwrap_or(MAX_UNCOMPRESSED_SIZE);
+        if data_length > max_uncompressed {
+            return Err(BufferError::DecompressedSizeTooLarge(data_length));
+        }
+        // Protocol requires data_length >= threshold when non-zero.
+        if data_length < self.compression_threshold.unwrap_or(0) {
+            return Err(BufferError::InvalidDataLength);
+        }
         let payload_bytes = &inner_slice[dl_size..];
 
-        if data_length == 0 {
-            // Uncompressed — the rest is raw (Packet ID + Data)
-            Ok(Some(Bytes::copy_from_slice(payload_bytes)))
-        } else {
-            // Compressed — zlib decompress
-            let data_length = data_length as usize;
+        let mut decompressed = vec![0u8; data_length];
+        let mut decoder = ZlibDecoder::new(payload_bytes);
+        decoder
+            .read_exact(&mut decompressed)
+            .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?;
 
-            // Reject decompression bombs -- cap at protocol maximum.
-            if data_length > MAX_UNCOMPRESSED_SIZE {
-                return Err(BufferError::DecompressedSizeTooLarge(data_length));
-            }
-
-            // Protocol requires data_length >= threshold when non-zero.
-            if data_length < self.compression_threshold.unwrap_or(0) {
-                return Err(BufferError::InvalidDataLength);
-            }
-
-            let mut decompressed = vec![0u8; data_length];
-            let mut decoder = ZlibDecoder::new(payload_bytes);
-            decoder
-                .read_exact(&mut decompressed)
-                .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?;
-
-            // Ensure the zlib stream is fully consumed -- a mismatch
-            // means the peer lied about the uncompressed size.
-            let mut trailing = [0u8; 1];
-            if decoder
-                .read(&mut trailing)
-                .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?
-                != 0
-            {
-                return Err(BufferError::DecompressedSizeMismatch);
-            }
-
-            Ok(Some(Bytes::from(decompressed)))
+        // Ensure the zlib stream is fully consumed -- a mismatch
+        // means the peer lied about the uncompressed size.
+        let mut trailing = [0u8; 1];
+        if decoder
+            .read(&mut trailing)
+            .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?
+            != 0
+        {
+            return Err(BufferError::DecompressedSizeMismatch);
         }
+
+        Ok(Some(Bytes::from(decompressed)))
     }
 }
 
@@ -1421,6 +1427,55 @@ mod tests {
             other => panic!("expected InvalidDataLength, got {other:?}"),
         }
     }
+
+/// A compressed packet cannot claim more decompressed bytes than the active
+/// per-state frame limit, even if the compressed frame itself fits.
+#[tuff_core::watchdog]
+#[test]
+fn v6_rejects_compressed_payload_over_the_frame_limit() {
+    let threshold = 16;
+    let limit = 128;
+    let data = vec![0xABu8; limit * 2];
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&data).unwrap();
+    let compressed = encoder.finish().unwrap();
+
+    let mut inner = BytesMut::new();
+    write_var_int_to(&mut inner, data.len() as i32);
+    inner.put_slice(&compressed);
+    let mut outer = BytesMut::new();
+    write_var_int_to(&mut outer, inner.len() as i32);
+    outer.put(inner);
+
+    let mut buf = Buffer::new();
+    buf.set_packet_limit(Some(limit));
+    buf.set_compression_threshold(threshold);
+    buf.extend(&outer).unwrap();
+    match buf.try_split_packet() {
+        Err(BufferError::DecompressedSizeTooLarge(size)) => assert_eq!(size, data.len()),
+        other => panic!("expected DecompressedSizeTooLarge, got {other:?}"),
+    }
+}
+
+/// A compressed packet whose `data_length` is negative is malformed.
+#[tuff_core::watchdog]
+#[test]
+fn v7_rejects_negative_data_length() {
+    let mut inner = BytesMut::new();
+    write_var_int_to(&mut inner, -1);
+    inner.put_slice(&[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    let mut outer = BytesMut::new();
+    write_var_int_to(&mut outer, inner.len() as i32);
+    outer.put(inner);
+
+    let mut buf = Buffer::new();
+    buf.set_compression_threshold(16);
+    buf.extend(&outer).unwrap();
+    assert!(matches!(
+        buf.try_split_packet(),
+        Err(BufferError::InvalidDataLength)
+    ));
+}
 
     /// data_length == threshold (the boundary) must be accepted.
     #[tuff_core::watchdog]

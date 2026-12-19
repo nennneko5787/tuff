@@ -10,6 +10,7 @@ use tuff_core::protocol::play::Serverbound;
 use tuff_core::world::entity::RegionEntity;
 use tuff_core::world::inventory::Inventory;
 use tuff_core::world::region_api::{RegionHooks, RegionWorld};
+use tuff_core::world::scoreboard::Member;
 use tuff_core::world::session::hooks::{PacketInterceptor, SessionHooks, Verdict};
 use tuff_core::world::session::{DamageSource, PlayerSession};
 use tuff_vanilla_data::damage_type::DamageType;
@@ -341,7 +342,19 @@ fn attacker_of(source: &DamageSource) -> Option<(u128, &'static str)> {
     source.attacker.as_ref().map(|a| (a.uuid, a.kind.name()))
 }
 
-fn player_scale(session: &PlayerSession, source: &DamageSource, report: bool) -> Option<f32> {
+/// How one hit on a player is modified, and whether it still lands when its
+/// health damage is zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HurtPolicy {
+    scale: f32,
+    knockback_only: bool,
+}
+
+fn player_scale(
+    session: &PlayerSession,
+    source: &DamageSource,
+    report: bool,
+) -> Option<HurtPolicy> {
     let host = session.shared.services.get::<WasmHost>()?;
     let snapshot = host.snapshot();
     let dimension = &session.shared.dimensions.get(session.dimension).key;
@@ -363,10 +376,25 @@ fn player_scale(session: &PlayerSession, source: &DamageSource, report: bool) ->
             snapshot.guard.outgoing_damage_scale(attacker.uuid)
         });
     let incoming = snapshot.guard.incoming_damage_scale(victim.uuid);
-    if filter_scale.is_none() && outgoing == 1.0 && incoming == 1.0 {
+    let same_team = snapshot.guard.same_team_zero_damage_knockback
+        && source.attacker.as_ref().is_some_and(|attacker| {
+            attacker.is_player()
+                && attacker.uuid != session.profile.id
+                && attacker.player_name().is_some_and(|name| {
+                    session
+                        .shared
+                        .scoreboard
+                        .teams()
+                        .allied(Member::Player(&session.profile.name), Member::Player(name))
+                })
+        });
+    if filter_scale.is_none() && outgoing == 1.0 && incoming == 1.0 && !same_team {
         return None;
     }
-    let scale = filter_scale.unwrap_or(1.0) * outgoing * incoming;
+    let base = filter_scale.unwrap_or(1.0) * outgoing * incoming;
+    let knockback_only =
+        same_team && outgoing > 0.0 && incoming > 0.0 && filter_scale.unwrap_or(1.0) > 0.0;
+    let scale = if knockback_only { 0.0 } else { base };
     if report
         && let Some(filter_scale) = filter_scale
         && host.listens(EventKinds::DAMAGE_FILTERED)
@@ -382,22 +410,29 @@ fn player_scale(session: &PlayerSession, source: &DamageSource, report: bool) ->
             Some(who),
         );
     }
-    Some(scale)
+    Some(HurtPolicy {
+        scale,
+        knockback_only,
+    })
 }
 
 impl SessionHooks for Damage {
     fn allows_player_hurt(&self, session: &PlayerSession, source: &DamageSource) -> bool {
         match player_scale(session, source, true) {
-            Some(scale) => scale > 0.0,
+            Some(policy) => policy.scale > 0.0 || policy.knockback_only,
             None => true,
         }
     }
 
     fn player_hurt_scale(&self, session: &PlayerSession, source: &DamageSource) -> f32 {
         match player_scale(session, source, false) {
-            Some(scale) if scale > 0.0 => scale,
-            _ => 1.0,
+            Some(policy) => policy.scale,
+            None => 1.0,
         }
+    }
+
+    fn player_hurt_keeps_knockback(&self, session: &PlayerSession, source: &DamageSource) -> bool {
+        player_scale(session, source, false).is_some_and(|policy| policy.knockback_only)
     }
 }
 

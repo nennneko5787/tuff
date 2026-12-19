@@ -1010,6 +1010,13 @@ impl Imports for State {
         State::host_set_incoming_damage_scale(self, player, scale)
     }
 
+    fn host_set_same_team_zero_damage_knockback(
+        &mut self,
+        enabled: bool,
+    ) -> value::Result<Result<(), WorldError>> {
+        State::host_set_same_team_zero_damage_knockback(self, enabled)
+    }
+
     fn host_declare_permission(
         &mut self,
         node: &str,

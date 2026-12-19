@@ -3353,6 +3353,10 @@ extern bool tuff_plugin_host_set_outgoing_damage_scale(tuff_plugin_host_uuid_t *
 // entirely (no knockback or hurt animation), 1 restores normal. Cleared
 // when the plugin unloads.
 extern bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err);
+// While enabled, damage between players on the same scoreboard team
+// deals no health damage but still lands with the hurt animation and
+// knockback. Cleared when the plugin unloads.
+extern bool tuff_plugin_host_set_same_team_zero_damage_knockback(bool enabled, tuff_plugin_host_world_error_t *err);
 // Makes dimension `key`, a key granted with `cap.dimension` (a grant
 // may end in `*`, such as `game:arena_*`), with the dimension type,
 // height, biomes and generator of the existing dimension `base`; the

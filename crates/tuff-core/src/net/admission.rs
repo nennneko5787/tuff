@@ -4,6 +4,10 @@ use std::sync::{Arc, Mutex};
 
 /// Largest frame an unauthenticated peer may send (handshake, status, login, configuration).
 pub const PRE_LOGIN_FRAME_LIMIT: usize = 8 * 1024;
+/// Largest frame an authenticated player may send. Well above every vanilla
+/// serverbound packet (the biggest are book edits and custom payloads) while
+/// keeping a single connection's decompression and buffering bounded.
+pub const PLAY_FRAME_LIMIT: usize = 512 * 1024;
 /// Status requests answered per connection before it is dropped.
 pub const MAX_STATUS_REQUESTS: u32 = 4;
 

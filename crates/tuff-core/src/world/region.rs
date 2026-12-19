@@ -453,7 +453,10 @@ impl RegionActor {
             block_entity_updates: Vec::new(),
             rng,
             metrics: crate::metrics::Window::new(false),
-            sched: Sched::new(&shared),
+            sched: Sched::new(
+                &shared,
+                format!("region {:?} ({}, {})", dimension, pos.x, pos.z),
+            ),
             menus: Menus::default(),
             chunk_io: ChunkIo::new(pos, xray::AntiXray::new(&shared, dimension)),
             light: LightState::new(lighting),
@@ -506,60 +509,47 @@ impl RegionActor {
 
     async fn run(&mut self) {
         loop {
-            tokio::select! {
-                biased;
-                tags = next_tags(&mut self.datapacks), if self.datapacks.is_some() => match tags {
-                    Some(tags) => tuff_datapack::tags::refresh(&tags),
-                    None => self.datapacks = None,
-                },
-                Some(result) = self.sched.jobs.recv() => {
-                    self.beat_begin(crate::world::stall::Phase::Job);
-                    self.on_job(result);
-                    self.beat_end();
-                }
-                message = self.internal.recv(), if self.sched.internal_open => match message {
-                    Some(message) => {
-                        self.beat_begin(crate::world::stall::Phase::Internal);
-                        self.on_internal(message);
+            // The clock must never be starved by queued jobs or messages:
+            // with a biased select that preferred them, a steady stream of
+            // chunk work could hold back every tick of this region, and the
+            // lockstep barrier would stall the whole server.
+            if self.sched.closing.is_none()
+                && self.sched.server_ticks.has_changed().unwrap_or(false)
+            {
+                self.tick_from_clock();
+            } else {
+                tokio::select! {
+                    tags = next_tags(&mut self.datapacks), if self.datapacks.is_some() => match tags {
+                        Some(tags) => tuff_datapack::tags::refresh(&tags),
+                        None => self.datapacks = None,
+                    },
+                    Some(result) = self.sched.jobs.recv() => {
+                        self.beat_begin(crate::world::stall::Phase::Job);
+                        self.on_job(result);
                         self.beat_end();
                     }
-                    None => self.sched.internal_open = false,
-                },
-                request = self.requests.recv(), if self.sched.requests_open => match request {
-                    Some(request) => {
-                        self.beat_begin(crate::world::stall::Phase::Request);
-                        self.on_request(request);
-                        self.beat_end();
-                    }
-                    None => self.sched.requests_open = false,
-                },
-                changed = self.sched.server_ticks.changed(), if self.sched.closing.is_none() => {
-                    if changed.is_err() {
-                        self.begin_close(watch::channel(false).0);
-                    } else {
-                        self.sched.server_tick = *self.sched.server_ticks.borrow_and_update();
-                        let game = self.sched.clock.has_changed().unwrap_or(false);
-                        let tick = *self.sched.clock.borrow_and_update();
-                        self.beat_begin(if game {
-                            crate::world::stall::Phase::Tick
+                    message = self.internal.recv(), if self.sched.internal_open => match message {
+                        Some(message) => {
+                            self.beat_begin(crate::world::stall::Phase::Internal);
+                            self.on_internal(message);
+                            self.beat_end();
+                        }
+                        None => self.sched.internal_open = false,
+                    },
+                    request = self.requests.recv(), if self.sched.requests_open => match request {
+                        Some(request) => {
+                            self.beat_begin(crate::world::stall::Phase::Request);
+                            self.on_request(request);
+                            self.beat_end();
+                        }
+                        None => self.sched.requests_open = false,
+                    },
+                    changed = self.sched.server_ticks.changed(), if self.sched.closing.is_none() => {
+                        if changed.is_err() {
+                            self.begin_close(watch::channel(false).0);
                         } else {
-                            crate::world::stall::Phase::FrozenTick
-                        });
-                        self.drain_before_tick();
-                        let started = std::time::Instant::now();
-                        if self.sched.closing.is_none() {
-                            if game {
-                                self.on_tick(tick);
-                            } else {
-                                self.on_frozen_tick();
-                            }
+                            self.tick_from_clock();
                         }
-                        let busy = started.elapsed();
-                        self.beat_end();
-                        if game && let Some(member) = &self.sched.tick_member {
-                            member.finished(tick);
-                        }
-                        self.report_metrics(tick, busy);
                     }
                 }
             }
@@ -583,6 +573,32 @@ impl RegionActor {
         if let Some(done) = self.sched.closing.take() {
             let _ = done.send(true);
         }
+    }
+
+    fn tick_from_clock(&mut self) {
+        self.sched.server_tick = *self.sched.server_ticks.borrow_and_update();
+        let game = self.sched.clock.has_changed().unwrap_or(false);
+        let tick = *self.sched.clock.borrow_and_update();
+        self.beat_begin(if game {
+            crate::world::stall::Phase::Tick
+        } else {
+            crate::world::stall::Phase::FrozenTick
+        });
+        self.drain_before_tick();
+        let started = std::time::Instant::now();
+        if self.sched.closing.is_none() {
+            if game {
+                self.on_tick(tick);
+            } else {
+                self.on_frozen_tick();
+            }
+        }
+        let busy = started.elapsed();
+        self.beat_end();
+        if game && let Some(member) = &self.sched.tick_member {
+            member.finished(tick);
+        }
+        self.report_metrics(tick, busy);
     }
 
     /// Handles the messages already queued when the clock moved. The biased

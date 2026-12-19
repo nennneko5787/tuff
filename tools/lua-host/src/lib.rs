@@ -22,6 +22,9 @@
 //!   tuff.intercept_state(kind)      -- registration-time refusal of a player
 //!                                   --   state change: "game_mode", "hunger_loss",
 //!                                   --   "teleport" or "bed_spawn"
+//!   tuff.set_same_team_zero_damage_knockback(enabled)
+//!                                   -- hits between same-team players deal 0
+//!                                   --   health damage but still knock back
 //!   tuff.players.online()           -- every online player object
 //!   tuff.players.by_name(name)      -- an online player object, or nil
 //!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
@@ -1135,6 +1138,20 @@ fn install_tuff(ctx: Context) {
     tuff.set(ctx, "intercept_state", Value::from(intercept_state_cb))
         .ok();
 
+    let same_team_zero_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+        let enabled = pop_bool_default(&mut stack, true);
+        let applied = tuff_plugin_sdk::players::set_same_team_zero_damage_knockback(enabled)
+            .is_ok();
+        stack.push_back(Value::Boolean(applied));
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(
+        ctx,
+        "set_same_team_zero_damage_knockback",
+        Value::from(same_team_zero_cb),
+    )
+    .ok();
+
     let discord = Table::new(&ctx);
     let discord_notify_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
         let title = pop_string(&mut stack);
@@ -1848,11 +1865,42 @@ fn player_fields(player: &tuff_plugin_sdk::types::Player) -> (String, String) {
     (player.name.clone(), player.uuid.to_string())
 }
 
+fn has_handler(event: &str) -> bool {
+    with_lua(|lua| {
+        lua.enter(|ctx| {
+            let Value::Table(tuff) = ctx.globals().get(ctx, "tuff") else {
+                return false;
+            };
+            let Value::Table(handlers) = tuff.get(ctx, "_handlers") else {
+                return false;
+            };
+            !handlers.get(ctx, event.to_owned()).is_nil()
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Subscribes to `E` on the host only when the script registered a handler
+/// for it; an unused event never wakes the guest or waits for a decision.
+fn maybe_on<E: tuff_plugin_sdk::events::Case>(
+    enabled: bool,
+    handler: impl Fn(&E::Payload) + 'static,
+) -> Result<(), tuff_plugin_sdk::types::RegisterError> {
+    if enabled { on::<E>(handler) } else { Ok(()) }
+}
+
 struct LuaHost;
 
 impl Plugin for LuaHost {
     fn register() -> Result<(), String> {
-        on::<ev::Chat>(|chat| {
+        // Load scripts first, in the register phase, so `tuff.command` can
+        // claim commands and only events with a real Lua handler are
+        // subscribed on the host.
+        declare_permission("lua-host.war", 2);
+        let sources = read_sources_sync();
+        SOURCES.with(|cell| *cell.borrow_mut() = sources.clone());
+        load_script(sources);
+        maybe_on::<ev::Chat>(has_handler("chat"), |chat| {
             let name = chat.player.name.clone();
             let uuid = chat.player.uuid.to_string();
             with_lua(|lua| {
@@ -1868,7 +1916,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::Command>(|command| {
+        maybe_on::<ev::Command>(has_handler("command"), |command| {
             let name = command.player.name.clone();
             let uuid = command.player.uuid.to_string();
             with_lua(|lua| {
@@ -1885,7 +1933,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::Join>(|player| {
+        maybe_on::<ev::Join>(has_handler("join"), |player| {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
             with_lua(|lua| {
@@ -1898,7 +1946,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::Leave>(|player| {
+        maybe_on::<ev::Leave>(has_handler("leave"), |player| {
             let name = player.name.clone();
             let uuid = player.uuid.to_string();
             with_lua(|lua| {
@@ -1911,7 +1959,9 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::PlayerState>(|change| match change {
+        maybe_on::<ev::PlayerState>(
+            has_handler("respawn") || has_handler("sneak"),
+            |change| match change {
             tuff_plugin_sdk::types::StateChange::Respawn(respawn) => {
                 let name = respawn.player.name.clone();
                 let uuid = respawn.player.uuid.to_string();
@@ -1936,7 +1986,7 @@ impl Plugin for LuaHost {
             }
             _ => {}
         })?;
-        on::<ev::PlayerHurt>(|damage| {
+        maybe_on::<ev::PlayerHurt>(has_handler("damage"), |damage| {
             let name = damage.player.name.clone();
             let uuid = damage.player.uuid.to_string();
             let fields = [
@@ -1953,7 +2003,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "damage", &fields, Some((&name, &uuid)), location);
             });
         })?;
-        on::<ev::PlayerDeath>(|death| {
+        maybe_on::<ev::PlayerDeath>(has_handler("death"), |death| {
             let name = death.player.name.clone();
             let uuid = death.player.uuid.to_string();
             let fields = [("damage_type", Field::Str(death.damage_type.clone()))];
@@ -1967,7 +2017,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "death", &fields, Some((&name, &uuid)), location);
             });
         })?;
-        on::<ev::Explosion>(|explosion| {
+        maybe_on::<ev::Explosion>(has_handler("explosion"), |explosion| {
             let fields = [
                 ("blocks", Field::Int(i64::from(explosion.blocks))),
                 (
@@ -1988,7 +2038,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "explosion", &fields, None, location);
             });
         })?;
-        on::<ev::PlayerAttack>(|attack| {
+        maybe_on::<ev::PlayerAttack>(has_handler("player_attack"), |attack| {
             let name = attack.player.name.clone();
             let uuid = attack.player.uuid.to_string();
             let fields = [
@@ -2007,7 +2057,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "player_attack", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::InventoryOpen>(|window| {
+        maybe_on::<ev::InventoryOpen>(has_handler("inventory_open"), |window| {
             let name = window.player.name.clone();
             let uuid = window.player.uuid.to_string();
             let fields = [("container", Field::Str(window.container.clone()))];
@@ -2015,7 +2065,12 @@ impl Plugin for LuaHost {
                 call_handler(lua, "inventory_open", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::InventoryClick>(|click| {
+        maybe_on::<ev::InventoryClick>(
+            has_handler("inventory_click")
+                || has_handler("inventory_pickup")
+                || has_handler("inventory_item_move")
+                || has_handler("inventory_drag"),
+            |click| {
             use tuff_plugin_sdk::types::InventoryClickKind as Kind;
             let kind = match click.click {
                 Kind::Pickup => "pickup",
@@ -2053,7 +2108,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, event, &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::InventoryClose>(|close| {
+        maybe_on::<ev::InventoryClose>(has_handler("inventory_close"), |close| {
             let name = close.player.name.clone();
             let uuid = close.player.uuid.to_string();
             let fields = [("container", Field::Str(close.container.clone()))];
@@ -2061,7 +2116,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "inventory_close", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::ItemDrop>(|action| {
+        maybe_on::<ev::ItemDrop>(has_handler("item_drop"), |action| {
             let name = action.player.name.clone();
             let uuid = action.player.uuid.to_string();
             let fields = [
@@ -2072,7 +2127,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "item_drop", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::ItemPickup>(|action| {
+        maybe_on::<ev::ItemPickup>(has_handler("item_pickup"), |action| {
             let name = action.player.name.clone();
             let uuid = action.player.uuid.to_string();
             let fields = [
@@ -2083,7 +2138,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "item_pickup", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::UseItem>(|use_item| {
+        maybe_on::<ev::UseItem>(has_handler("use_item"), |use_item| {
             let name = use_item.player.name.clone();
             let uuid = use_item.player.uuid.to_string();
             let fields = [("item", Field::Str(use_item.item.clone()))];
@@ -2091,7 +2146,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "use_item", &fields, Some((&name, &uuid)), None);
             });
         })?;
-        on::<ev::EntityDeath>(|entity| {
+        maybe_on::<ev::EntityDeath>(has_handler("entity_death"), |entity| {
             let fields = [
                 ("entity", Field::Str(entity.uuid.to_string())),
                 ("kind", Field::Str(entity.kind.clone())),
@@ -2106,7 +2161,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "entity_death", &fields, None, location);
             });
         })?;
-        on::<ev::BlockBreak>(|change| {
+        maybe_on::<ev::BlockBreak>(has_handler("block_break"), |change| {
             let fields = block_state_field(&change.state);
             let who = change.player.as_ref().map(player_fields);
             let location = Some((
@@ -2126,7 +2181,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::BlockPlace>(|change| {
+        maybe_on::<ev::BlockPlace>(has_handler("block_place"), |change| {
             let fields = block_state_field(&change.state);
             let who = change.player.as_ref().map(player_fields);
             let location = Some((
@@ -2146,7 +2201,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::LeftClick>(|click| {
+        maybe_on::<ev::LeftClick>(has_handler("block_break_pre"), |click| {
             let fields = [
                 ("state", Field::Str(click.state.clone())),
                 ("face", Field::Str(format!("{:?}", click.face))),
@@ -2168,7 +2223,9 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::BlockBreakFinish>(|click| {
+        maybe_on::<ev::BlockBreakFinish>(
+            has_handler("block_break_finish"),
+            |click| {
             let fields = [
                 ("state", Field::Str(click.state.clone())),
                 ("face", Field::Str(format!("{:?}", click.face))),
@@ -2190,7 +2247,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::RightClick>(|click| {
+        maybe_on::<ev::RightClick>(has_handler("block_place_pre"), |click| {
             let fields = [
                 ("state", Field::Str(click.state.clone())),
                 ("face", Field::Str(format!("{:?}", click.face))),
@@ -2212,7 +2269,7 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
-        on::<ev::BedSleep>(|sleep| {
+        maybe_on::<ev::BedSleep>(has_handler("bed_sleep"), |sleep| {
             let who = player_fields(&sleep.player);
             let location = Some((
                 sleep.dimension.as_str(),
@@ -2224,7 +2281,7 @@ impl Plugin for LuaHost {
                 call_handler(lua, "bed_sleep", &[], Some((&who.0, &who.1)), location);
             });
         })?;
-        on::<ev::MenuClick>(|click| {
+        maybe_on::<ev::MenuClick>(has_handler("menu_click"), |click| {
             let kind = match click.click {
                 tuff_plugin_sdk::menu::MenuClickKind::Left => "left",
                 tuff_plugin_sdk::menu::MenuClickKind::Right => "right",
@@ -2247,19 +2304,13 @@ impl Plugin for LuaHost {
                 call_handler(lua, "menu_click", &fields, Some((&who.0, &who.1)), None);
             });
         })?;
-        on::<ev::MenuClose>(|close| {
+        maybe_on::<ev::MenuClose>(has_handler("menu_close"), |close| {
             let fields = [("menu", Field::Str(close.menu.clone()))];
             let who = player_fields(&close.player);
             with_lua(|lua| {
                 call_handler(lua, "menu_close", &fields, Some((&who.0, &who.1)), None);
             });
         })?;
-        // Load scripts now, in the register phase, so `tuff.command` can
-        // claim commands (the host builds its command index after this).
-        declare_permission("lua-host.war", 2);
-        let sources = read_sources_sync();
-        SOURCES.with(|cell| *cell.borrow_mut() = sources.clone());
-        load_script(sources);
         Ok(())
     }
 
@@ -2299,7 +2350,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.5",
+    version: "0.10.6",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),

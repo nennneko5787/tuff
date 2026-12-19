@@ -1212,7 +1212,10 @@ impl PlayerSession {
     }
 
     pub async fn play(&mut self) {
-        let tick_member = self.shared.tick_barrier.join(*self.conn.clock.borrow());
+        let tick_member = self.shared.tick_barrier.join_labeled(
+            *self.conn.clock.borrow(),
+            format!("session {}", self.profile.name),
+        );
         let mut client_roots = self.shared.commands.client_roots().subscribe();
         client_roots.mark_unchanged();
         while !self.disconnected {
@@ -1228,10 +1231,33 @@ impl PlayerSession {
                 }
                 continue;
             }
+            // Server ticks and connection timers take priority over queued
+            // traffic: a steady stream of packets or events must never starve
+            // the tick barrier or keep-alives, which would stall every other
+            // player or time this client out.
+            match self.conn.server_ticks.has_changed() {
+                Ok(true) => {
+                    self.tick = *self.conn.server_ticks.borrow_and_update();
+                    let game_tick = *self.conn.clock.borrow_and_update();
+                    self.on_tick().await;
+                    tick_member.finished(game_tick);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(_) => break,
+            }
+            let now = Instant::now();
+            if now >= self.net.keep_alive_due() {
+                self.check_keep_alive();
+                continue;
+            }
+            if self.net.idle_timeout.is_some() && now >= self.net.idle_due() {
+                self.check_idle();
+                continue;
+            }
             let keep_alive_due = self.net.keep_alive_due();
             let idle_due = self.net.idle_due();
             tokio::select! {
-                biased;
                 event = self.conn.events.recv() => match event {
                     Some(event) => self.on_event(event).await,
                     None => break,
@@ -1245,16 +1271,16 @@ impl PlayerSession {
                         self.send_permission_level();
                     }
                 }
-                _ = tokio::time::sleep_until(keep_alive_due) => self.check_keep_alive(),
-                _ = tokio::time::sleep_until(idle_due), if self.net.idle_timeout.is_some() => self.check_idle(),
+                _ = tokio::time::sleep_until(keep_alive_due) => {}
+                _ = tokio::time::sleep_until(idle_due), if self.net.idle_timeout.is_some() => {}
                 changed = self.conn.server_ticks.changed() => {
                     if changed.is_err() {
                         break;
                     }
-                    self.tick = *self.conn.server_ticks.borrow_and_update();
-                    let game_tick = *self.conn.clock.borrow_and_update();
-                    self.on_tick().await;
-                    tick_member.finished(game_tick);
+                    // `changed` marked the tick as seen; hand the wakeup back
+                    // to the priority check at the top of the loop, which
+                    // runs the tick (and `finished` for the barrier).
+                    self.conn.server_ticks.mark_changed();
                 }
             }
         }

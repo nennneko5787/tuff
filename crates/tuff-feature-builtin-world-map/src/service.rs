@@ -568,7 +568,6 @@ impl Actor {
         let mut generating = true;
         loop {
             tokio::select! {
-                biased;
                 Some(message) = internal.recv() => self.on_internal(message),
                 command = rx.recv() => match command {
                     Some(command) => self.on_command(command),

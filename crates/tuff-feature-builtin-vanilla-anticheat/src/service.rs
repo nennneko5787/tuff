@@ -447,7 +447,6 @@ impl Actor {
     async fn run(&mut self) {
         loop {
             tokio::select! {
-                biased;
                 event = self.events.recv() => match event {
                     Ok(violation) => self.record(violation),
                     Err(broadcast::error::RecvError::Lagged(_)) => {}

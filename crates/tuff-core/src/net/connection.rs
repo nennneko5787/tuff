@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{ErrorKind, IoSlice};
 
 use anyhow::{Result, bail};
@@ -14,6 +15,12 @@ use tuff_trace::{ConnState, ConnTrace, Tracer};
 use tuff_wire::{Buffer, PacketReader};
 
 const READ_CHUNK: usize = 4096;
+/// Most payload bytes one socket write batch carries, so a burst of large
+/// chunk frames cannot block a worker on a huge synchronous encrypt+write.
+const WRITE_BATCH_BYTES: usize = 512 * 1024;
+/// Cipher work at or above this many bytes runs on the blocking pool instead
+/// of occupying an async worker shared with the game's actors.
+const ENCRYPT_OFFLOAD_BYTES: usize = 32 * 1024;
 
 /// Frames an encoded packet for the wire, compressing it when compression is on.
 pub fn frame<P: Encode>(packet: &P, compression: Option<usize>) -> Bytes {
@@ -322,13 +329,26 @@ impl ConnectionWriter {
             trace.clientbound_frame(framed, self.compression);
         }
         self.meter(std::slice::from_ref(framed));
-        match &mut self.encryptor {
-            None => self.socket.write_all(framed).await?,
-            Some(encryptor) => {
-                let mut encrypted = BytesMut::from(&framed[..]);
-                encryptor.encrypt_in_place(&mut encrypted);
-                self.socket.write_all(&encrypted).await?;
-            }
+        let Some(mut encryptor) = self.encryptor.take() else {
+            self.socket.write_all(framed).await?;
+            return Ok(());
+        };
+        if framed.len() >= ENCRYPT_OFFLOAD_BYTES {
+            let bytes = framed.to_vec();
+            let (encryptor, encrypted) = tokio::task::spawn_blocking(move || {
+                let mut bytes = bytes;
+                encryptor.encrypt_in_place(&mut bytes);
+                (encryptor, bytes)
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("encryption task failed"))?;
+            self.encryptor = Some(encryptor);
+            self.socket.write_all(&encrypted).await?;
+        } else {
+            let mut encrypted = BytesMut::from(&framed[..]);
+            encryptor.encrypt_in_place(&mut encrypted);
+            self.encryptor = Some(encryptor);
+            self.socket.write_all(&encrypted).await?;
         }
         Ok(())
     }
@@ -348,6 +368,10 @@ impl ConnectionWriter {
 
     /// [`ConnectionWriter::pump_outbound`] that also returns once `stop` has
     /// resolved and everything queued before it has been written.
+    ///
+    /// Batches are bounded by both frame count and payload bytes, and the
+    /// waiting-bytes cap is tracked in O(1) as frames arrive, so a client
+    /// that stops reading is dropped without quadratic bookkeeping.
     pub async fn pump_outbound_until(
         &mut self,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<Bytes>,
@@ -356,24 +380,89 @@ impl ConnectionWriter {
         stop: impl std::future::Future<Output = ()>,
     ) -> Pumped {
         let mut stop = std::pin::pin!(stop);
-        let mut batch = Vec::with_capacity(batch_size);
-        let mut pending = Vec::new();
+        let mut batch = Vec::with_capacity(batch_size.min(64));
+        let mut pending: VecDeque<Bytes> = VecDeque::new();
+        let mut pending_bytes = 0usize;
         let mut closed = false;
         loop {
-            if pending.is_empty() {
+            batch.clear();
+            let mut batch_bytes = 0usize;
+            // First take frames that arrived while the last batch was being
+            // written, preserving their order.
+            while batch.len() < batch_size {
+                let Some(frame) = pending.front() else {
+                    break;
+                };
+                if !batch.is_empty() && batch_bytes + frame.len() > WRITE_BATCH_BYTES {
+                    break;
+                }
+                let frame = pending.pop_front().expect("front exists");
+                if frame.is_empty() {
+                    pending_bytes -= frame.len();
+                    continue;
+                }
+                pending_bytes -= frame.len();
+                batch_bytes += frame.len();
+                batch.push(frame);
+            }
+            if batch.is_empty() {
                 if closed {
                     return Pumped::Drained;
                 }
-                let received = tokio::select! {
+                let first = tokio::select! {
                     biased;
-                    received = rx.recv_many(&mut batch, batch_size) => received,
+                    received = rx.recv() => match received {
+                        Some(frame) => frame,
+                        None => return Pumped::Drained,
+                    },
                     () = &mut stop => return Pumped::Stopped,
                 };
-                if received == 0 {
-                    return Pumped::Drained;
+                if first.is_empty() {
+                    continue;
                 }
-            } else {
-                std::mem::swap(&mut batch, &mut pending);
+                batch_bytes = first.len();
+                batch.push(first);
+            }
+            // Coalesce frames already queued, up to the batch caps, only when
+            // no older frame is waiting in `pending` (order must be kept).
+            if pending.is_empty() {
+                loop {
+                    if batch.len() >= batch_size || batch_bytes >= WRITE_BATCH_BYTES {
+                        break;
+                    }
+                    match rx.try_recv() {
+                        Ok(frame) => {
+                            if frame.is_empty() {
+                                continue;
+                            }
+                            if batch_bytes + frame.len() > WRITE_BATCH_BYTES {
+                                pending_bytes += frame.len();
+                                pending.push_back(frame);
+                                if pending_bytes + batch_bytes > limit {
+                                    return Pumped::Overflow(pending_bytes + batch_bytes);
+                                }
+                                break;
+                            }
+                            batch_bytes += frame.len();
+                            batch.push(frame);
+                        }
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                            closed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if batch.is_empty() {
+                return if closed {
+                    Pumped::Drained
+                } else {
+                    Pumped::Stopped
+                };
+            }
+            if pending_bytes + batch_bytes > limit {
+                return Pumped::Overflow(pending_bytes + batch_bytes);
             }
             {
                 let mut write = std::pin::pin!(self.send_batch(&batch));
@@ -385,49 +474,70 @@ impl ConnectionWriter {
                             }
                             break;
                         }
-                        received = rx.recv_many(&mut pending, batch_size), if !closed => {
-                            if received == 0 {
-                                closed = true;
-                                continue;
+                        received = rx.recv(), if !closed => match received {
+                            Some(frame) => {
+                                if frame.is_empty() {
+                                    continue;
+                                }
+                                pending_bytes += frame.len();
+                                let queued = pending_bytes + batch_bytes;
+                                if queued > limit {
+                                    return Pumped::Overflow(queued);
+                                }
+                                pending.push_back(frame);
                             }
-                            let queued: usize = batch.iter().chain(&pending).map(Bytes::len).sum();
-                            if queued > limit {
-                                return Pumped::Overflow(queued);
-                            }
+                            None => closed = true,
                         }
                     }
                 }
             }
-            batch.clear();
         }
     }
 
     pub async fn send_batch(&mut self, frames: &[Bytes]) -> Result<()> {
-        if let [frame] = frames {
-            return self.send_raw(frame).await;
+        if frames.is_empty() {
+            return Ok(());
         }
         self.trace_frames(frames);
         self.meter(frames);
-        match &mut self.encryptor {
-            None => {
-                let mut slices: Vec<IoSlice> = frames.iter().map(|f| IoSlice::new(f)).collect();
-                let mut remaining = &mut slices[..];
-                while !remaining.is_empty() {
-                    let written = self.socket.write_vectored(remaining).await?;
-                    if written == 0 {
-                        bail!("socket closed while writing");
-                    }
-                    IoSlice::advance_slices(&mut remaining, written);
-                }
+        let Some(mut encryptor) = self.encryptor.take() else {
+            if let [frame] = frames {
+                self.socket.write_all(frame).await?;
+                return Ok(());
             }
-            Some(encryptor) => {
-                let mut buffer = BytesMut::with_capacity(frames.iter().map(Bytes::len).sum());
-                for frame in frames {
-                    buffer.extend_from_slice(frame);
+            let mut slices: Vec<IoSlice> = frames.iter().map(|f| IoSlice::new(f)).collect();
+            let mut remaining = &mut slices[..];
+            while !remaining.is_empty() {
+                let written = self.socket.write_vectored(remaining).await?;
+                if written == 0 {
+                    bail!("socket closed while writing");
                 }
+                IoSlice::advance_slices(&mut remaining, written);
+            }
+            return Ok(());
+        };
+        let total: usize = frames.iter().map(Bytes::len).sum();
+        if total >= ENCRYPT_OFFLOAD_BYTES {
+            let mut buffer = Vec::with_capacity(total);
+            for frame in frames {
+                buffer.extend_from_slice(frame);
+            }
+            let (encryptor, buffer) = tokio::task::spawn_blocking(move || {
                 encryptor.encrypt_in_place(&mut buffer);
-                self.socket.write_all(&buffer).await?;
+                (encryptor, buffer)
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("encryption task failed"))?;
+            self.encryptor = Some(encryptor);
+            self.socket.write_all(&buffer).await?;
+        } else {
+            let mut buffer = BytesMut::with_capacity(total);
+            for frame in frames {
+                buffer.extend_from_slice(frame);
             }
+            encryptor.encrypt_in_place(&mut buffer);
+            self.encryptor = Some(encryptor);
+            self.socket.write_all(&buffer).await?;
         }
         Ok(())
     }

@@ -15,7 +15,7 @@ use crate::auth::{
     GameProfile, MOJANG_PROFILE_API, MOJANG_SESSION_SERVER, SessionService, offline_uuid,
 };
 use crate::net::admission::{
-    Admission, MAX_STATUS_REQUESTS, PRE_LOGIN_FRAME_LIMIT, PreLoginPermit,
+    Admission, MAX_STATUS_REQUESTS, PLAY_FRAME_LIMIT, PRE_LOGIN_FRAME_LIMIT, PreLoginPermit,
 };
 use crate::net::connection::{Connection, ConnectionReader, Pumped};
 use crate::net::crypto::{ServerKeys, verify_signature};
@@ -58,6 +58,14 @@ fn default_binds(network: &crate::world::NetworkSettings) -> Vec<String> {
 /// Deadline for the first packet; a peer that has not spoken by then is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+/// A player socket that sends nothing at all for this long is dropped even
+/// if its session actor is stuck; ordinary clients answer keep-alives every
+/// ten seconds.
+const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// TCP keepalive lets the kernel reclaim half-open connections a NAT or
+/// crashed client left behind without a FIN.
+const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const STATUS_COMMAND_QUEUE: usize = 16;
 const CONTROL_COMMAND_QUEUE: usize = 8;
 /// Most queued frames the writer sends per socket write.
@@ -871,6 +879,12 @@ async fn handle_connection(
     permit: PreLoginPermit,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(TCP_KEEPALIVE_IDLE)
+        .with_interval(TCP_KEEPALIVE_INTERVAL);
+    if let Err(err) = socket2::SockRef::from(&socket).set_tcp_keepalive(&keepalive) {
+        log::debug!("could not enable TCP keepalive: {err}");
+    }
     let address = socket.peer_addr()?.ip();
     let list = context.list.borrow().clone();
     let Some(socket) = crate::net::legacy_ping::try_answer(socket, &list).await? else {
@@ -925,7 +939,7 @@ async fn handle_connection(
     drop(permit);
     match joined {
         Some((mut conn, profile, client, address)) => {
-            conn.set_frame_limit(None);
+            conn.set_frame_limit(Some(PLAY_FRAME_LIMIT));
             play(context, conn, profile, client, address).await
         }
         None => Ok(()),
@@ -1502,6 +1516,7 @@ async fn play(
             return Ok(());
         };
         conn = Connection::rejoin(reader, writer);
+        conn.set_frame_limit(Some(PRE_LOGIN_FRAME_LIMIT));
         conn.send(&play::StartConfiguration).await?;
         let _ = reply.send(true);
         loop {
@@ -1519,6 +1534,7 @@ async fn play(
         }
         synchronize(context, &mut conn, &mut client).await?;
         finish_configuration(&mut conn, &mut client).await?;
+        conn.set_frame_limit(Some(PLAY_FRAME_LIMIT));
     }
 }
 
@@ -1548,9 +1564,11 @@ async fn read_play_packets(
                     continue;
                 }
             },
-            payload = reader.read_packet() => match payload? {
-                Some(payload) => payload,
-                None => return Ok(None),
+            packet = tokio::time::timeout(PLAY_READ_TIMEOUT, reader.read_packet()) => match packet {
+                Ok(Ok(Some(payload))) => payload,
+                Ok(Ok(None)) => return Ok(None),
+                Ok(Err(err)) => return Err(err),
+                Err(_) => bail!("player {player} sent nothing for {PLAY_READ_TIMEOUT:?}"),
             },
         };
         let packet = play::Serverbound::decode(payload)?;
@@ -1578,6 +1596,7 @@ async fn hold_configuration(
     let mut keep_alive = tokio::time::interval(CONFIGURATION_KEEP_ALIVE);
     keep_alive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let started = tokio::time::Instant::now();
+    let mut idle_deadline = started + PLAY_READ_TIMEOUT;
     loop {
         tokio::select! {
             biased;
@@ -1590,8 +1609,14 @@ async fn hold_configuration(
                     let _ = reply.send(false);
                 }
             },
-            packet = next_configuration_packet(conn) => client.absorb(packet?),
+            packet = next_configuration_packet(conn) => {
+                client.absorb(packet?);
+                idle_deadline = tokio::time::Instant::now() + PLAY_READ_TIMEOUT;
+            }
             now = keep_alive.tick() => {
+                if now >= idle_deadline {
+                    bail!("client stopped answering while in configuration");
+                }
                 let id = now.duration_since(started).as_millis() as i64;
                 conn.send(&configuration::KeepAlive(id)).await?;
             }

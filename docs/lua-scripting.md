@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.5 as
+SDK for production plugins. This page describes `lua-host` 0.10.6 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -175,6 +175,7 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.log(level, message)` | Write to the server log. Levels: `"info"`, `"warn"`, `"error"`, `"debug"`; anything else is `info`. |
 | `tuff.broadcast(text)` | Send a message to every player. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
 | `tuff.intercept_state(kind)` | Registration-time: refuse a player state change without running Lua handlers each time. `kind` is `"game_mode"`, `"hunger_loss"`, `"teleport"` or `"bed_spawn"` (beds never set respawn points). Returns `true` when accepted. |
+| `tuff.set_same_team_zero_damage_knockback(enabled)` | While enabled, hits between players on the same scoreboard team deal 0 health damage but still land with the hurt animation and knockback. Returns `true` when accepted. |
 | `tuff.players.online()` | Every online player as a `Player[]`. |
 | `tuff.players.by_name(name)` | An online player object, or `nil`. The name must match exactly. |
 | `tuff.players.by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
@@ -468,14 +469,17 @@ scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
   its health as a green/gray block bar (`100` hits). The owning team can
   right-click the base with an item to restore HP (consuming one):
   a diamond restores 5, an emerald restores 10, and a gold ingot restores 1.
-  Outside a war only the owning team sees the hologram, and
-  during a war every player sees base glow while the hologram stays team-only.
+  Outside a war only the owning team sees the hologram and glow, and
+  during a war every player sees both the base glow and the hologram.
   Outside a war only the owning team can break its own base, which breaks
   immediately and returns the colored Team Base item; other teams are refused.
   During a war the owning team cannot break its own base, every other player
   can damage bases by one HP per completed break, and a base at zero HP breaks
   and returns its Team Base item. Base breaks are completed through
-  `block_break_finish` and always cancelled so the bed itself never drops.
+  `block_break_finish` and always cancelled so neither bed half drops.
+- Damage between players on the same scoreboard team is 0 HP, but the hit
+  still lands with its hurt animation and knockback (and does not consume the
+  damage invulnerability window).
 - On respawn a menu lets the player choose one of the team's bases (paginated
   when there are many), teleports there, and grants one minute of invisibility
   and incoming invulnerability (damage scale 0) with outgoing damage scaled to

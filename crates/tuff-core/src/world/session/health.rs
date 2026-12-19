@@ -749,15 +749,19 @@ impl PlayerSession {
         {
             return HurtResult::default();
         }
+        let hooks = self.shared.session_hooks.clone();
+        let keeps_knockback = hooks
+            .iter()
+            .any(|hook| hook.player_hurt_keeps_knockback(self, &source));
         if let Some(attacker) = source
             .attacker
             .as_ref()
             .and_then(|a| a.player_name().or(a.owner_name.as_deref()))
             && !self.can_be_harmed_by(attacker)
+            && !(self.shared.rule_bool("pvp") && keeps_knockback)
         {
             return HurtResult::default();
         }
-        let hooks = self.shared.session_hooks.clone();
         if !hooks
             .iter()
             .all(|hook| hook.allows_player_hurt(self, &source))
@@ -767,6 +771,7 @@ impl PlayerSession {
         let amount = hooks.iter().fold(amount, |amount, hook| {
             amount * hook.player_hurt_scale(self, &source)
         });
+        let knockback_only = amount <= 0.0 && keeps_knockback;
         let was_dead = self.is_dead();
         let by = HurtBy {
             kind: source.kind,
@@ -775,6 +780,7 @@ impl PlayerSession {
             direct: source.direct,
         };
         let result = match self.shared.player_damage.clone() {
+            Some(rules) if knockback_only => rules.hurt_knockback_only(self, source).await,
             Some(rules) => rules.hurt(self, source, amount).await,
             None => self.plain_hurt(source, amount).await,
         };

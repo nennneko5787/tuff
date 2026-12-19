@@ -23,9 +23,10 @@
 -- attacking.
 --
 -- War: `/war <team1> <team2>` (or `/war start <team1> <team2>`, OP only)
--- starts a war. Base glow is visible to everyone during war, new bases
--- cannot be placed, a team cannot break its own base while everyone else
--- can damage bases, and destroying all of the opponent's bases wins.
+-- starts a war. Base glow and holograms are visible to everyone during war,
+-- new bases cannot be placed, a team cannot break its own base while everyone
+-- else can damage bases, and destroying all of the opponent's bases wins.
+-- Hits between teammates deal 0 damage but still knock back.
 -- `/war stop` ends a war early; `/war status` shows it.
 
 local util = require("util")
@@ -64,6 +65,10 @@ local menu_states = {}
 -- uuid -> pending delayed base teleport.
 local pending_teleports = {}
 local teleport_token = 0
+-- One-shot poll chain for `pending_teleports`; it only runs while a
+-- teleport is actually waiting, so idle servers do no Lua timer work.
+local poll_scheduled = false
+local schedule_pending_poll
 -- "team|entry" -> true while a destroyed base is waiting for its blocks to
 -- be cleared next tick.
 local destroying = {}
@@ -448,6 +453,7 @@ local function start_base_teleport(player, entry)
         start_y = loc.y,
         start_z = loc.z,
     }
+    schedule_pending_poll()
     tell(player, "<yellow>3秒後に基地へ移動します。移動または攻撃するとキャンセルされます。")
     tuff.after(BASE_TP_TICKS, function()
         local pending = pending_teleports[uuid]
@@ -492,6 +498,20 @@ local function check_pending_teleports()
     for i = 1, #cancelled do
         pending_teleports[cancelled[i]] = nil
     end
+end
+
+schedule_pending_poll = function()
+    if poll_scheduled then
+        return
+    end
+    poll_scheduled = true
+    tuff.after(2, function()
+        poll_scheduled = false
+        check_pending_teleports()
+        if next(pending_teleports) ~= nil then
+            schedule_pending_poll()
+        end
+    end)
 end
 
 local function broadcast_base_destroyed(owner, breaker_team)
@@ -660,10 +680,6 @@ tuff.on("player_attack", function(ctx)
     tell(player, "<gray>攻撃したため透明化と無敵が解除されました。")
 end)
 
-tuff.every(2, function()
-    check_pending_teleports()
-end)
-
 -- Base placement: the right-click pre-event checks the held item before the
 -- bed is placed; the following block_place records its foot.
 tuff.on("block_place_pre", function(ctx)
@@ -756,6 +772,7 @@ local function destroy_base(breaker, owner, entry, dim, x, y, z, state)
         return
     end
     destroying[key] = true
+    displays.remove_base(owner, entry)
     local ox, oy, oz = other_bed_half(state, x, y, z)
     local bed_item = bases.bed_get(entry)
     local breaker_uuid = nil
@@ -772,9 +789,11 @@ local function destroy_base(breaker, owner, entry, dim, x, y, z, state)
         if base_owner == nil then
             return
         end
-        tuff.block_set({ dimension = dim, x = x, y = y, z = z }, "minecraft:air")
+        -- `updates = false` avoids shape updates breaking the other bed half
+        -- with drops; both halves are cleared explicitly below.
+        tuff.block_set({ dimension = dim, x = x, y = y, z = z }, "minecraft:air", false)
         if ox ~= nil then
-            tuff.block_set({ dimension = dim, x = ox, y = oy, z = oz }, "minecraft:air")
+            tuff.block_set({ dimension = dim, x = ox, y = oy, z = oz }, "minecraft:air", false)
         end
         sync_team_spawn(base_owner)
         if breaker_uuid ~= nil then
@@ -906,6 +925,7 @@ end)
 
 -- Lifecycle: remove stale glow displays on unload and restore them on enable.
 tuff.on("enable", function(ctx)
+    tuff.set_same_team_zero_damage_knockback(true)
     refresh_displays()
 end)
 

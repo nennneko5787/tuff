@@ -370,6 +370,9 @@ extern void __wasm_import_tuff_plugin_host_set_outgoing_damage_scale(int64_t, in
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-incoming-damage-scale")))
 extern void __wasm_import_tuff_plugin_host_set_incoming_damage_scale(int64_t, int64_t, float, uint8_t *);
 
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-same-team-zero-damage-knockback")))
+extern void __wasm_import_tuff_plugin_host_set_same_team_zero_damage_knockback(int32_t, uint8_t *);
+
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("create-dimension")))
 extern void __wasm_import_tuff_plugin_host_create_dimension(uint8_t *, size_t, uint8_t *, size_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint8_t *);
 
@@ -10071,6 +10074,54 @@ bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player,
   uint8_t ret_area[2];
   uint8_t *ptr = (uint8_t *) &ret_area;
   __wasm_import_tuff_plugin_host_set_incoming_damage_scale((int64_t) ((*player).high), (int64_t) ((*player).low), scale, ptr);
+  tuff_plugin_host_result_void_world_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_world_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + 1));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_same_team_zero_damage_knockback(bool enabled, tuff_plugin_host_world_error_t *err) {
+  __attribute__((__aligned__(1)))
+  uint8_t ret_area[2];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_same_team_zero_damage_knockback(enabled, ptr);
   tuff_plugin_host_result_void_world_error_t result;
   switch ((int32_t) *((uint8_t*) (ptr + 0))) {
     case 0: {

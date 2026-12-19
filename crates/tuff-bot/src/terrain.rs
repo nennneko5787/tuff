@@ -12,7 +12,8 @@ use tuff_world_model::BlockPos;
 use tuff_world_model::pos::ChunkPos;
 
 const SECTION_BLOCKS: usize = 4096;
-const SECTION_BIOMES: usize = 64;
+/// 26.4 stores one biome per block like the block grid.
+const SECTION_BIOMES: usize = 4096;
 const MAX_INDIRECT_BLOCK_BITS: u8 = 8;
 const MAX_INDIRECT_BIOME_BITS: u8 = 3;
 const MAX_PALETTE: i32 = 4096;
@@ -286,6 +287,41 @@ mod tests {
         terrain.read_chunk(pos, &mut r).unwrap();
         assert!(r.remaining() > 0, "block entities and light follow");
         terrain
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn mixed_biomes_decode_after_their_per_block_palette() {
+        let air = Block::Air.default_state().id();
+        let plains = tuff_world_model::chunk::plains();
+        let desert =
+            tuff_world_model::chunk::biome_id("minecraft:desert").expect("desert biome");
+        let mut section = tuff_wire::PacketWriter::new();
+        section.write_short(0);
+        section.write_short(0);
+        // One uniform air block state.
+        section.write_unsigned_byte(0);
+        section.write_var_int(air as i32);
+        // 26.4's per-block biome grid: two biomes, 1 bit each, 4096 entries.
+        section.write_unsigned_byte(1);
+        section.write_var_int(2);
+        section.write_var_int(i32::from(plains));
+        section.write_var_int(i32::from(desert));
+        for _ in 0..64 {
+            section.write_long(0);
+        }
+        let section = section.into_bytes();
+        let mut body = tuff_wire::PacketWriter::new();
+        body.write_int(0);
+        body.write_int(0);
+        body.write_var_int(0);
+        body.write_var_int(section.len() as i32);
+        body.write_bytes(&section);
+        let mut r = tuff_wire::PacketReader::new(body.into_bytes());
+        let pos = ChunkPos::new(r.read_int().unwrap(), r.read_int().unwrap());
+        let mut terrain = Terrain::new(-64);
+        terrain.read_chunk(pos, &mut r).unwrap();
+        assert_eq!(terrain.column(0, 0).unwrap().floor, f32::MIN);
     }
 
     #[tuff_core::watchdog]

@@ -818,4 +818,22 @@ impl State {
             Ok(())
         })())
     }
+
+    pub(in crate::sandbox) fn host_set_same_team_zero_damage_knockback(
+        &mut self,
+        enabled: bool,
+    ) -> value::Result<Result<(), WorldError>> {
+        if !self.group_granted(Kind::PlayerWrite) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        Ok((|| {
+            if self.effects.guard.len() >= abi::MAX_GUARD_OPS {
+                return Err(WorldError::OverBudget);
+            }
+            self.effects
+                .guard
+                .push(crate::guard::Op::SameTeamZeroDamageKnockback(enabled));
+            Ok(())
+        })())
+    }
 }

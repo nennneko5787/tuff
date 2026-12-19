@@ -31,7 +31,7 @@ pub(super) struct Sched {
 }
 
 impl Sched {
-    pub(super) fn new(shared: &Shared) -> Self {
+    pub(super) fn new(shared: &Shared, label: String) -> Self {
         let (jobs_tx, jobs) = mpsc::unbounded_channel();
         let mut clock = shared.clock.clone();
         if shared.tick_state.borrow().frozen {
@@ -47,7 +47,7 @@ impl Sched {
             frozen: false,
             tick,
             ticked: 0,
-            tick_member: Some(shared.tick_barrier.join(tick)),
+            tick_member: Some(shared.tick_barrier.join_labeled(tick, label)),
             beat: None,
             closing: None,
             final_save: false,

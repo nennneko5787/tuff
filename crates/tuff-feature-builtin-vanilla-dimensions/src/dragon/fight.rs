@@ -898,7 +898,10 @@ impl FightActor {
 
     async fn run(mut self) {
         let mut clock = self.shared.clock.clone();
-        let tick_member = self.shared.tick_barrier.join(*clock.borrow());
+        let tick_member = self
+            .shared
+            .tick_barrier
+            .join_labeled(*clock.borrow(), "dragon fight");
         loop {
             tokio::select! {
                 changed = clock.changed() => {

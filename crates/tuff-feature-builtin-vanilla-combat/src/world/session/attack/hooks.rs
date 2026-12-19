@@ -34,6 +34,14 @@ impl PlayerDamage for CombatHooks {
         Box::pin(session.resolve_hurt(source, amount))
     }
 
+    fn hurt_knockback_only<'a>(
+        &'a self,
+        session: &'a mut PlayerSession,
+        source: DamageSource,
+    ) -> Pin<Box<dyn Future<Output = HurtResult> + Send + 'a>> {
+        Box::pin(session.resolve_hurt_knockback_only(source))
+    }
+
     fn entity_hit_landed<'a>(
         &'a self,
         session: &'a mut PlayerSession,

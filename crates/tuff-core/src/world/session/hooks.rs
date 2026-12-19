@@ -225,6 +225,12 @@ pub trait SessionHooks: Send + Sync {
         1.0
     }
 
+    /// Whether a hit from `source` scaled to zero health damage should still
+    /// land with the hurt animation and knockback.
+    fn player_hurt_keeps_knockback(&self, _session: &PlayerSession, _source: &DamageSource) -> bool {
+        false
+    }
+
     /// Whether the player may take the dropped item `stack` offered to
     /// them; any hook saying no leaves it on the ground.
     fn allows_item_pickup(
@@ -384,6 +390,16 @@ pub trait PlayerDamage: Send + Sync {
         source: DamageSource,
         amount: f32,
     ) -> Pin<Box<dyn Future<Output = HurtResult> + Send + 'a>>;
+
+    /// A hit whose health damage is zero but which still lands with the hurt
+    /// animation and knockback.
+    fn hurt_knockback_only<'a>(
+        &'a self,
+        _session: &'a mut PlayerSession,
+        _source: DamageSource,
+    ) -> Pin<Box<dyn Future<Output = HurtResult> + Send + 'a>> {
+        Box::pin(async { HurtResult::default() })
+    }
 
     /// A hit by another entity (a mob, or a projectile someone shot)
     /// landed: what acts once a hit lands (Thorns on the armor) runs.
