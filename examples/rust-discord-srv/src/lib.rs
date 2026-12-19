@@ -21,6 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
+use tuff_discord_api::webhook;
 use tuff_plugin_sdk::combat;
 use tuff_plugin_sdk::net::{self, Request, json_string};
 use tuff_plugin_sdk::prelude::*;
@@ -33,11 +34,8 @@ static BOT_TOKEN: Setting<String> = Setting::new(
     "Discord bot token (enables the bridge and the Discord -> Minecraft relay)",
 )
 .secret();
-static CHANNEL_ID: Setting<String> = Setting::new(
-    "channel-id",
-    "",
-    "Discord channel id to bridge to and from",
-);
+static CHANNEL_ID: Setting<String> =
+    Setting::new("channel-id", "", "Discord channel id to bridge to and from");
 
 const QUEUE_LIMIT: usize = 64;
 const MAX_ATTEMPTS: u32 = 3;
@@ -47,7 +45,6 @@ const GEYSER_SKIN_API: &str = "https://api.geysermc.org/v2/skin";
 
 // Gateway intents: GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT.
 const INTENTS: u64 = (1 << 0) | (1 << 9) | (1 << 15);
-
 
 /// A player as the bridge tracks them, like a Bukkit `Player`: the SDK
 /// player value plus what the bridge learned (online state, last attacker).
@@ -225,12 +222,37 @@ fn webhook_message(username: &str, avatar: &str, content: &str) -> String {
     )
 }
 
+const COLOR_NOTIFICATION: u32 = 0x5865F2;
+
+/// A webhook embed posted by another plugin through the notification
+/// interface: a title, description and optional RGB color. Posted as the
+/// webhook itself rather than a player.
+fn notification_embed(title: &str, message: &str, color: Option<u32>) -> String {
+    let color = color.unwrap_or(COLOR_NOTIFICATION) & 0x00ff_ffff;
+    format!(
+        "{{\"embeds\":[{{\"title\":{},\"description\":{},\"color\":{},\"author\":{{\"name\":\"tuff\"}}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
+        json_string(&sanitize(title)),
+        json_string(&sanitize(message)),
+        color
+    )
+}
+
+struct Webhooks;
+
+impl webhook::Serve for Webhooks {
+    fn embed(&mut self, _from: &str, title: String, message: String, color: Option<u32>) {
+        enqueue(notification_embed(&title, &message, color));
+    }
+}
+
 /// English cause for a vanilla damage type (`minecraft:...`), matching the
 /// vanilla death message wording DiscordSRV uses.
 fn cause(damage_type: &str) -> &'static str {
     match damage_type {
         "minecraft:fall" => "hit the ground too hard",
-        "minecraft:falling_block" | "minecraft:falling_stalactite" => "was crushed by a falling block",
+        "minecraft:falling_block" | "minecraft:falling_stalactite" => {
+            "was crushed by a falling block"
+        }
         "minecraft:explosion" | "minecraft:explosion.player" => "blew up",
         "minecraft:fire" | "minecraft:in_fire" | "minecraft:hot_floor" => "went up in flames",
         "minecraft:lava" => "tried to swim in lava",
@@ -298,7 +320,10 @@ async fn drain() {
         });
         let Some((body, url)) = next else { return };
         if let Err(reason) = deliver(&url, &body).await {
-            log(Level::Warn, &format!("discord-srv delivery failed: {reason}"));
+            log(
+                Level::Warn,
+                &format!("discord-srv delivery failed: {reason}"),
+            );
         }
     }
 }
@@ -317,7 +342,12 @@ fn enqueue(body: String) {
 }
 
 /// One authenticated REST call to the Discord API; the JSON body is returned.
-async fn rest(token: &str, method: &str, path: &str, body: Option<String>) -> Result<Value, String> {
+async fn rest(
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<String>,
+) -> Result<Value, String> {
     let mut request = Request::new(method, &format!("https://discord.com/api/{path}"))
         .header("authorization", format!("Bot {token}"))
         .header(
@@ -333,7 +363,10 @@ async fn rest(token: &str, method: &str, path: &str, body: Option<String>) -> Re
         .await
         .map_err(|e| e.to_string())?;
     if !response.ok() {
-        return Err(format!("discord {method} {path} answered {}", response.status));
+        return Err(format!(
+            "discord {method} {path} answered {}",
+            response.status
+        ));
     }
     serde_json::from_str(&response.text()).map_err(|e| format!("bad json from {path}: {e}"))
 }
@@ -439,7 +472,9 @@ async fn gateway_session(
         match message["op"].as_u64() {
             // Hello: start heartbeating and identify.
             Some(10) => {
-                let interval = message["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
+                let interval = message["d"]["heartbeat_interval"]
+                    .as_u64()
+                    .unwrap_or(41_250);
                 // Discord sends the interval in milliseconds; `sleep` takes ticks (20/s).
                 let interval_ticks = (interval / 50).max(1);
                 let identify = json!({
@@ -500,6 +535,9 @@ impl Plugin for DiscordSrv {
     fn register() -> Result<(), String> {
         BOT_TOKEN.declare()?;
         CHANNEL_ID.declare()?;
+        // Serve `tuff-discord:api/webhook` so other plugins (for example the
+        // Lua team-base game mode) can post war notifications to Discord.
+        webhook::serve(Webhooks).map_err(|e| format!("{e:?}"))?;
         // Match every hit on players (scale 1.0 leaves damage unchanged) so
         // the `damage-filtered` event reports the attacker, which the death
         // event itself does not carry.
@@ -627,12 +665,7 @@ impl Plugin for DiscordSrv {
             };
             spawn(async move {
                 let icon = avatar(&uuid).await;
-                enqueue(author_embed(
-                    COLOR_ADVANCEMENT,
-                    &name,
-                    &icon,
-                    &description,
-                ));
+                enqueue(author_embed(COLOR_ADVANCEMENT, &name, &icon, &description));
             });
         })?;
 
@@ -681,12 +714,21 @@ impl Plugin for DiscordSrv {
 
 plugin!(DiscordSrv {
     id: "discord-srv",
-    version: "2.0.0",
-    description: "Bridges joins, leaves, deaths, advancements and chat to Discord, and relays Discord messages to chat",
+    version: "2.1.0",
+    description: "Bridges joins, leaves, deaths, advancements, chat and plugin notifications to Discord, and relays Discord messages to chat",
     caps: [
-        http("discord.com/api/", "Resolves or creates the channel webhook and reads the gateway URL"),
-        http("api.geysermc.org/v2/skin/", "Resolves Bedrock/Floodgate player skins for avatars"),
-        websocket("gateway.discord.gg", "Receives Discord messages to relay to Minecraft"),
+        http(
+            "discord.com/api/",
+            "Resolves or creates the channel webhook and reads the gateway URL"
+        ),
+        http(
+            "api.geysermc.org/v2/skin/",
+            "Resolves Bedrock/Floodgate player skins for avatars"
+        ),
+        websocket(
+            "gateway.discord.gg",
+            "Receives Discord messages to relay to Minecraft"
+        ),
     ],
     requests: [
         "cap.player-write = all -- reads the last attacker (damage filter) for death messages",

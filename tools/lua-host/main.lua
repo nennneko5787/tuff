@@ -28,6 +28,10 @@ local BASE_MARKER = "lua_host_team_base"
 local WAR_NODE = "lua-host.war"
 local RESPAWN_TICKS = 1200
 local RESPAWN_OUTGOING = 0.1
+local WAR_START_COLOR = 0xE67E22
+local WAR_VICTORY_COLOR = 0x57F287
+local WAR_END_COLOR = 0x747F8D
+local WAR_BASE_COLOR = 0xED4245
 
 -- uuid -> timer token while the respawn protection is active.
 local buffs = {}
@@ -50,6 +54,12 @@ end
 
 local function broadcast(text)
     tuff.broadcast(mm(text))
+end
+
+local function notify_discord(title, message, color)
+    if tuff.discord ~= nil then
+        tuff.discord.notify(title, message, color)
+    end
 end
 
 local function is_base_item(snbt)
@@ -209,11 +219,32 @@ local function open_base_menu(player, entries)
 end
 
 local function finish_war(winner)
+    local current = war.current()
+    local loser = nil
+    if winner ~= nil and current ~= nil then
+        loser = other_team(current, winner)
+    end
     war.stop()
     if winner ~= nil then
-        broadcast("<gold>戦争終了！ チーム <bold>" .. winner .. "</bold> の勝利です！")
+        if loser ~= nil then
+            broadcast("<gold>戦争終了！ チーム <bold>" .. winner .. "</bold> の勝利！ チーム <white>"
+                .. loser .. "</white> は敗北しました。")
+            notify_discord(
+                "戦争終了",
+                "勝利: チーム " .. winner .. " / 敗北: チーム " .. loser,
+                WAR_VICTORY_COLOR
+            )
+        else
+            broadcast("<gold>戦争終了！ チーム <bold>" .. winner .. "</bold> の勝利です！")
+            notify_discord(
+                "戦争終了",
+                "チーム " .. winner .. " が勝利しました！",
+                WAR_VICTORY_COLOR
+            )
+        end
     else
         broadcast("<gray>戦争が終了しました。")
+        notify_discord("戦争終了", "戦争が終了しました。", WAR_END_COLOR)
     end
 end
 
@@ -454,10 +485,21 @@ tuff.on("block_break", function(ctx)
     end
     war.remove_display(owner, entry)
     sync_team_spawn(owner)
-    broadcast("<red>チーム <white>" .. owner .. "</white> の基地が破壊されました。")
+    local breaker_team = nil
+    if ctx.player ~= nil and ctx.player.team ~= nil then
+        breaker_team = ctx.player.team.name
+    end
+    local message = "チーム " .. owner .. " の基地が破壊されました。"
+    if breaker_team ~= nil and breaker_team ~= owner then
+        message = "チーム " .. breaker_team .. " がチーム " .. owner .. " の基地を破壊しました。"
+    end
+    broadcast("<red>" .. message)
     local current = war.current()
-    if current ~= nil and other_team(current, owner) ~= nil and bases.count(owner) == 0 then
-        finish_war(other_team(current, owner))
+    if current ~= nil then
+        notify_discord("基地破壊", message, WAR_BASE_COLOR)
+        if other_team(current, owner) ~= nil and bases.count(owner) == 0 then
+            finish_war(other_team(current, owner))
+        end
     end
 end)
 
@@ -527,7 +569,9 @@ tuff.every(20, function()
                     if removed ~= nil then
                         war.remove_display(owner, removed)
                         sync_team_spawn(owner)
-                        broadcast("<red>チーム <white>" .. owner .. "</white> の基地が破壊されました。")
+                        local message = "チーム " .. owner .. " の基地が破壊されました。"
+                        broadcast("<red>" .. message)
+                        notify_discord("基地破壊", message, WAR_BASE_COLOR)
                         removed_any = true
                     end
                 end
@@ -645,6 +689,11 @@ tuff.command("war", function(ctx)
     end
     war.start(team1, team2)
     broadcast("<gold>戦争開始！ <white>" .. team1 .. "</white> vs <white>" .. team2 .. "</white>")
+    notify_discord(
+        "戦争開始",
+        "チーム " .. team1 .. " vs チーム " .. team2 .. " の戦争が開始されました。",
+        WAR_START_COLOR
+    )
     tell(player, "<gray>相手の基地が赤く光ります。相手の基地をすべて破壊すると勝利です。")
 end)
 

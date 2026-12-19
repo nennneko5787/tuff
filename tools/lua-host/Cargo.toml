@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
+tuff-discord-api = { path = "../../examples/rust-discord-srv/api" }
 piccolo = "0.3"
 # piccolo -> rand -> getrandom 0.2 needs a source on wasm32-unknown-unknown;
 # the plugin has no browser JS, so provide a custom (deterministic) one.

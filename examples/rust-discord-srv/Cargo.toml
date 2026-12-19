@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 tuff-plugin-sdk = { path = "../../crates/tuff-plugin-sdk" }
+tuff-discord-api = { path = "api" }
 serde_json = "1"
 
 [profile.release]

@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.9.0 as
+SDK for production plugins. This page describes `lua-host` 0.10.0 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -53,8 +53,9 @@ the id in the manifest is `lua-host`.
 Nothing a plugin requests is allowed until it is granted. This plugin needs
 `files` to read its scripts, `player-write` to message players, change their
 inventory, open menus and edit gameplay state, `player-read` to read teams,
-players and held items, `world-write` to spawn and remove effect entities, and
-`content` for the bundled Team Base recipe:
+players and held items, `world-write` to spawn and remove effect entities,
+`content` for the bundled Team Base recipe, and `cross-plugin` to notify the
+Discord plugin:
 
 ```text
 /tuff plugin grant lua-host files all-requested
@@ -63,6 +64,7 @@ players and held items, `world-write` to spawn and remove effect entities, and
 /tuff plugin grant lua-host world-write all-requested
 /tuff plugin grant lua-host content lua-host
 /tuff plugin grant lua-host content minecraft
+/tuff plugin grant lua-host cross-plugin all-requested
 ```
 
 `/tuff plugin grants lua-host` shows what was requested and granted. If you
@@ -181,6 +183,7 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.block_set(location, state[, updates])` | Set a block; `updates` defaults to `true`. |
 | `tuff.spawn_entity(dimension, kind, x, y, z[, snbt])` | Spawn an entity such as `minecraft:block_display` with optional SNBT data; returns its uuid string, or `nil` when refused. |
 | `tuff.remove_entity(uuid)` | Remove a non-player entity; returns `true` when accepted. |
+| `tuff.discord.notify(title, message[, color])` | Post an embed to the Discord plugin (`discord-srv`) through `tuff-discord:api/webhook`; `color` is an RGB number. Returns `true` when queued, or `false` when no Discord plugin/provider or `cross-plugin` grant is missing. |
 | `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
 | `tuff.on(event, handler)` | Register the handler for an event. |
 | `tuff.after(ticks, fn)` | Run `fn` once after a delay. |
@@ -467,6 +470,11 @@ the team base and war game mode using vanilla scoreboard teams
   it. During war opposing bases glow with `minecraft:block_display` entities,
   new bases cannot be placed and friendly bases cannot be broken; destroying
   all of an opponent's bases wins. `/bases` lists the player's team bases.
+- When a Discord plugin (`discord-srv`) is loaded and configured, war start,
+  base destruction and war end (winner and loser / victory and defeat)
+  notifications are also posted as Discord embeds through
+  `tuff.discord.notify(...)` and the `tuff-discord:api/webhook` interface.
+  Missing Discord providers are ignored safely.
 
 ## The Lua environment
 
@@ -532,6 +540,7 @@ the server log; use `tuff.log`.
 | The Team Base recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
 | Player teams are all `nil` | Grant `player-read` (also needed for `tuff.teams.*` and `tuff.players.online()`). |
 | Glow displays do not appear | Grant `world-write`; display entities are spawned in the base's dimension. |
+| War notifications do not reach Discord | Grant `lua-host` `cross-plugin`, load/configure `discord-srv` in the same server, and check `tuff.discord.notify(...)` returns `true`. |
 | Default join/leave lines still show | In the `join`/`leave` handler call `ctx:set_message(value)` to replace the vanilla yellow line (or `ctx:set_message(nil)` to hide it). |
 
 ## See also

@@ -14,6 +14,10 @@ its webhook embeds match Paper's DiscordSRV defaults:
   (or the vanilla cause).
 - **Advancement** → embed, `author.name` = `<name> has made the advancement
   [<title>]` (challenge/goal wording when applicable).
+- **Plugin notifications** → embeds from other plugins through the
+  `tuff-discord:api/webhook` interface (`title`, `message`, optional RGB
+  `color`), such as Lua game-mode war start, base destruction and
+  victory/defeat notices.
 - **Chat** → plain webhook message: `username` = player, `avatar_url` = face,
   `content` = message (no embed).
 - Every webhook message also sets the webhook `username` and `avatar_url` to
@@ -80,5 +84,9 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
   come from the Geyser global API via MCHeads. A Bedrock player's first-ever
   join may briefly use the default face if their first upload has not been
   stored yet.
+- Other plugins post notifications through `tuff-discord:api/webhook`; for
+  example the Lua team-base plugin notifies war start, base destruction and
+  victory/defeat when `discord-srv` is loaded and this plugin has its webhook
+  configured.
 - This is a starting point, not full DiscordSRV parity (no role sync, no
   console relay, no per-channel routing). Those can be added on the same base.

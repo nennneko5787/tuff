@@ -24,8 +24,8 @@ you open the scripts folder: argument names/types as you type, `Location` /
 
 The module goes in `plugins/`; scripts go in the plugin's file store,
 `plugins/lua-host/files/`. Grant the plugin `files`, `player-write`,
-`player-read`, `world-write` and `content` (the bundled Team Base recipe),
-then load `lua-host` or restart:
+`player-read`, `world-write`, `content` (the bundled Team Base recipe) and
+`cross-plugin` (Discord war notifications), then load `lua-host` or restart:
 
 ```text
 /tuff plugin grant lua-host files all-requested
@@ -34,6 +34,7 @@ then load `lua-host` or restart:
 /tuff plugin grant lua-host world-write all-requested
 /tuff plugin grant lua-host content lua-host
 /tuff plugin grant lua-host content minecraft
+/tuff plugin grant lua-host cross-plugin all-requested
 /tuff plugin load lua-host
 ```
 
@@ -48,7 +49,9 @@ to recover the Team Base item and placed again), respawning offers a base
 menu with one minute of invisibility/invulnerability and 1/10 damage until
 attacking, and an operator starts a war with `/war <team1> <team2>` (enemy
 bases glow, new bases and friendly-base breaks are blocked, and destroying
-all enemy bases wins).
+all enemy bases wins). With `discord-srv` loaded and configured, war start,
+base destruction and victory/defeat results are also posted to Discord via
+the plugin notification interface.
 
 > Prototype: the API is not stable and does not expose the rest of the plugin
 > ABI. Slash commands (`tuff.command`), permissions checks, held-item reads,

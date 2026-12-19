@@ -116,9 +116,14 @@
 ---@field args string
 ---@field player Player|nil
 
+---@class Discord
+--- Notifications through a loaded discord-srv plugin.
+---@field notify fun(title: string, message: string, color?: integer): boolean
+
 ---@class Tuff
 ---@field log fun(level: "info"|"warn"|"error"|"debug", message: string): nil
 ---@field broadcast fun(text: string|MessageTable): nil
+---@field discord Discord
 ---@field on fun(event: string, handler: fun(ctx: EventContext)): nil
 ---@field players Players
 ---@field teams Teams

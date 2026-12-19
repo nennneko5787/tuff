@@ -160,6 +160,7 @@ dependencies = [
  "ahash",
  "getrandom",
  "piccolo",
+ "tuff-discord-api",
  "tuff-plugin-sdk",
 ]
 
@@ -362,6 +363,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tuff-discord-api"
+version = "0.1.0"
+dependencies = [
+ "tuff-plugin-sdk",
 ]
 
 [[package]]

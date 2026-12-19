@@ -1,0 +1,9 @@
+package tuff-discord:api;
+
+// SPDX-License-Identifier: MIT
+
+interface webhook {
+    /// Posts an embed to the plugin's configured Discord webhook.
+    /// `color` is an RGB value (`0xRRGGBB`); none uses the plugin default.
+    embed: func(title: string, message: string, color: option<u32>);
+}

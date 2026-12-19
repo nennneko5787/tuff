@@ -27,6 +27,10 @@
 //!                                   -- spawn an entity; returns its uuid string
 //!                                   --   or nil (needs world-write)
 //!   tuff.remove_entity(uuid)        -- remove a non-player entity
+//!   tuff.discord.notify(title, message[, color])
+//!                                   -- post an embed through the loaded
+//!                                   --   discord-srv plugin (needs cross-plugin);
+//!                                   --   returns true when queued
 //!   tuff.command(name, handler)     -- register a slash command `/name`; the
 //!                                   --   handler gets `{ name, args, player }`
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
@@ -1086,6 +1090,22 @@ fn install_tuff(ctx: Context) {
     });
     tuff.set(ctx, "broadcast", Value::from(broadcast_cb)).ok();
 
+    let discord = Table::new(&ctx);
+    let discord_notify_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+        let title = pop_string(&mut stack);
+        let message = pop_string(&mut stack);
+        let color = pop_opt_u32(&mut stack);
+        let posted = tuff_discord_api::webhook::Webhook::any()
+            .notify_embed(title, message, color)
+            .is_ok_and(|providers| providers > 0);
+        stack.push_back(Value::Boolean(posted));
+        Ok(CallbackReturn::Return)
+    });
+    discord
+        .set(ctx, "notify", Value::from(discord_notify_cb))
+        .ok();
+    tuff.set(ctx, "discord", Value::from(discord)).ok();
+
     let block_get_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let Some((dimension, x, y, z)) = pop_block_pos(ctx, &mut stack) else {
             stack.push_back(Value::Nil);
@@ -2102,7 +2122,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.9.0",
+    version: "0.10.0",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
@@ -2114,6 +2134,7 @@ plugin!(LuaHost {
         world_write("all", "Spawns and removes glow displays for scripts"),
         content("lua-host, minecraft", "Team Base recipe"),
     ],
+    requests: ["cap.cross-plugin = all -- notifies the Discord plugin about war events",],
 });
 
 #[cfg(test)]

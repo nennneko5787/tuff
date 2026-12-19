@@ -116,6 +116,7 @@ name = "rust-discord-srv"
 version = "1.0.0"
 dependencies = [
  "serde_json",
+ "tuff-discord-api",
  "tuff-plugin-sdk",
 ]
 
@@ -176,6 +177,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tuff-discord-api"
+version = "0.1.0"
+dependencies = [
+ "tuff-plugin-sdk",
 ]
 
 [[package]]
