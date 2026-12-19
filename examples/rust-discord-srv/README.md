@@ -12,11 +12,20 @@ its webhook embeds match Paper's DiscordSRV defaults:
 - **Leave** → embed, `author.name` = `<name> left the server.`
 - **Death** → embed, `author.name` = `<name> was slain by <killer>`
   (or the vanilla cause).
+- **Advancement** → embed, `author.name` = `<name> has made the advancement
+  [<title>]` (challenge/goal wording when applicable).
 - **Chat** → plain webhook message: `username` = player, `avatar_url` = face,
   `content` = message (no embed).
+- Every webhook message also sets the webhook `username` and `avatar_url` to
+  the target player, so the join/leave/death/advancement embeds appear as that
+  player rather than the webhook's default name and avatar.
 
-Avatars use Mineatar, which resolves both Java (version 4) and Bedrock/Floodgate
-(version 3) UUIDs, so 統合版 players show their skin too.
+Avatars use MCHeads. Java UUIDs resolve directly; for Bedrock/Floodgate
+players the plugin looks up the converted skin texture id from the Geyser
+global API (`https://api.geysermc.org/v2/skin/<xuid>`) and renders that skin
+on MCHeads, so 統合版 players show their own face rather than the default one.
+Player names and advancement titles are posted verbatim (no Discord markdown
+backslash escaping).
 
 ## Build
 
@@ -48,6 +57,9 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
    /tuff plugin grant discord-srv websocket all-requested
    /tuff plugin grant discord-srv player-write all-requested
    ```
+   (`http` covers both `discord.com/api/` and `api.geysermc.org/v2/skin/`;
+   if you granted only specific entries before, also grant
+   `api.geysermc.org/v2/skin/`.)
 4. Load or reload the plugin:
    ```
    /tuff plugin reload discord-srv
@@ -62,6 +74,11 @@ cp examples/rust-discord-srv/target/wasm32-unknown-unknown/release/discord_srv.w
   `damage-filtered` event, which carries the attacker uuid). A **mob** killer
   is not in the death event, so those fall back to the cause (e.g.
   `... hit the ground too hard`).
-- Avatars render for both Java and Bedrock (Floodgate) players via Mineatar.
+- Advancement events fire for advancements with a display (not recipe
+  unlocks), including those granted by `/advancement`.
+- Avatars render for both Java and Bedrock (Floodgate) players: Bedrock skins
+  come from the Geyser global API via MCHeads. A Bedrock player's first-ever
+  join may briefly use the default face if their first upload has not been
+  stored yet.
 - This is a starting point, not full DiscordSRV parity (no role sync, no
   console relay, no per-channel routing). Those can be added on the same base.

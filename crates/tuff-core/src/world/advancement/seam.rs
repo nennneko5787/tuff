@@ -35,6 +35,14 @@ pub struct Reward {
     pub announcement: Option<TextComponent>,
 }
 
+/// A displayed advancement a player just completed, for plugin events.
+pub struct Completion<'a> {
+    pub id: &'a str,
+    pub title: &'a TextComponent,
+    pub description: &'a TextComponent,
+    pub frame: &'a str,
+}
+
 /// One advancement as JSON, from a data pack or a feature.
 pub struct OverlayFile {
     pub id: String,

@@ -991,33 +991,38 @@ impl<M: Mode> ItemStack<M> {
     }
 
     /// The attribute modifiers the stack applies when worn or held.
-    pub fn attribute_modifiers(&self) -> Vec<ModifierRef<'_>> {
+    /// Calls `f` for each attribute modifier without allocating a list.
+    pub fn for_each_attribute_modifier<'a>(&'a self, mut f: impl FnMut(ModifierRef<'a>)) {
         if let Some(modifiers) = &self.components.attribute_modifiers {
-            return modifiers
-                .iter()
-                .map(|m| ModifierRef {
+            for m in modifiers {
+                f(ModifierRef {
                     attribute: m.attribute,
                     id: &m.id,
                     amount: m.amount,
                     operation: m.operation,
                     slot: m.slot,
-                })
-                .collect();
+                });
+            }
+            return;
         }
         if self.components.is_removed(ATTRIBUTE_MODIFIERS) {
-            return Vec::new();
+            return;
         }
-        self.item
-            .attribute_modifiers()
-            .iter()
-            .map(|m| ModifierRef {
+        for m in self.item.attribute_modifiers() {
+            f(ModifierRef {
                 attribute: m.attribute,
                 id: m.id,
                 amount: m.amount,
                 operation: m.operation,
                 slot: m.slot,
-            })
-            .collect()
+            });
+        }
+    }
+
+    pub fn attribute_modifiers(&self) -> Vec<ModifierRef<'_>> {
+        let mut out = Vec::new();
+        self.for_each_attribute_modifier(|modifier| out.push(modifier));
+        out
     }
 
     /// The stack's `minecraft:use_effects`: the item's default with any

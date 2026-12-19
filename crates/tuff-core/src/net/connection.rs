@@ -1,4 +1,4 @@
-use std::io::IoSlice;
+use std::io::{ErrorKind, IoSlice};
 
 use anyhow::{Result, bail};
 use bytes::{Bytes, BytesMut};
@@ -192,8 +192,32 @@ impl Connection {
 
     /// Flushes and closes the write half of the socket.
     pub async fn close(self) -> Result<()> {
-        self.writer.close().await
+        let Self { reader, writer, .. } = self;
+        let ConnectionReader { socket: read, .. } = reader;
+        let ConnectionWriter { socket: write, .. } = writer;
+        let mut socket = read
+            .reunite(write)
+            .map_err(|_| anyhow::anyhow!("connection halves did not reunite"))?;
+        if let Err(err) = socket.shutdown().await
+            && !is_disconnect(&err)
+        {
+            return Err(err.into());
+        }
+        Ok(())
     }
+}
+
+/// Whether `err` is a normal peer disconnect (a proxy or client closing
+/// its side abruptly) rather than a server/protocol failure.
+fn is_disconnect(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::NotConnected
+    )
 }
 
 pub struct ConnectionReader {
@@ -231,7 +255,11 @@ impl ConnectionReader {
                 }
                 return Ok(Some(payload));
             }
-            let n = self.socket.read(&mut chunk).await?;
+            let n = match self.socket.read(&mut chunk).await {
+                Ok(n) => n,
+                Err(err) if is_disconnect(&err) => return Ok(None),
+                Err(err) => return Err(err.into()),
+            };
             if n == 0 {
                 return Ok(None);
             }
@@ -418,7 +446,11 @@ impl ConnectionWriter {
 
     /// Flushes and closes the write half of the socket.
     pub async fn close(mut self) -> Result<()> {
-        self.socket.shutdown().await?;
+        if let Err(err) = self.socket.shutdown().await
+            && !is_disconnect(&err)
+        {
+            return Err(err.into());
+        }
         Ok(())
     }
 }

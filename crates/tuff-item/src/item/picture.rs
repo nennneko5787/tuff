@@ -114,7 +114,16 @@ impl<'a> AnyItem<'a> {
     }
 
     pub fn attribute_modifiers(self) -> Vec<super::ModifierRef<'a>> {
-        with_item!(self, |stack| stack.attribute_modifiers())
+        let mut out = Vec::new();
+        self.for_each_attribute_modifier(|modifier| out.push(modifier));
+        out
+    }
+
+    pub fn for_each_attribute_modifier(self, f: impl FnMut(super::ModifierRef<'a>)) {
+        match self {
+            AnyItem::Counted(stack) => stack.for_each_attribute_modifier(f),
+            AnyItem::Picture(stack) => stack.for_each_attribute_modifier(f),
+        }
     }
 
     pub fn max_stack_size(self) -> u8 {

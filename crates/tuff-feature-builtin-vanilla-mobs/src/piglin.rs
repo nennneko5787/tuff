@@ -197,9 +197,13 @@ pub(crate) fn publish_piglin_status(core: &MobCore, cx: &TickContext) {
     } else {
         status.cannot_hunt.remove(&core.base.id);
     }
-    status
-        .hunt_until
-        .insert(core.base.id, core.piglin.next_hunt);
+    if core.piglin.next_hunt > cx.tick {
+        status
+            .hunt_until
+            .insert(core.base.id, core.piglin.next_hunt);
+    } else {
+        status.hunt_until.remove(&core.base.id);
+    }
 }
 
 pub(crate) fn piglin_can_hunt(cx: &TickContext, id: i32, kind: EntityType) -> bool {
@@ -290,29 +294,31 @@ fn approximate_attribute(
     } else {
         0.0
     };
-    let mut by_id: HashMap<String, (f64, tuff_vanilla_data::item::ModifierOperation)> =
-        HashMap::new();
-    for modifier in stack.attribute_modifiers() {
+    let mut by_id: Vec<(String, f64, tuff_vanilla_data::item::ModifierOperation)> = Vec::new();
+    stack.for_each_attribute_modifier(|modifier| {
         if modifier.attribute == attribute && modifier.slot.contains(slot) {
-            by_id.insert(
-                modifier.id.to_string(),
-                (modifier.amount, modifier.operation),
-            );
+            let id = modifier.id.to_owned();
+            if let Some(existing) = by_id.iter_mut().find(|(known, ..)| *known == id) {
+                existing.1 = modifier.amount;
+                existing.2 = modifier.operation;
+            } else {
+                by_id.push((id, modifier.amount, modifier.operation));
+            }
         }
-    }
+    });
     let mut base_value = base;
-    for (amount, op) in by_id.values() {
+    for (_, amount, op) in &by_id {
         if *op == tuff_vanilla_data::item::ModifierOperation::AddValue {
             base_value += amount;
         }
     }
     let mut result = base_value;
-    for (amount, op) in by_id.values() {
+    for (_, amount, op) in &by_id {
         if *op == tuff_vanilla_data::item::ModifierOperation::AddMultipliedBase {
             result += base_value * amount;
         }
     }
-    for (amount, op) in by_id.values() {
+    for (_, amount, op) in &by_id {
         if *op == tuff_vanilla_data::item::ModifierOperation::AddMultipliedTotal {
             result *= 1.0 + amount;
         }
@@ -528,19 +534,20 @@ struct SeekItem {
 
 impl SeekItem {
     fn nearest(mob: &MobCore, cx: &TickContext) -> Option<i32> {
+        let disabled = cx.tick < mob.piglin.walk_to_loved_disabled_until;
         cx.entities
             .iter()
-            .filter(|e| is_takeable(mob, e, cx))
-            .filter(|e| e.item.is_some_and(|(item, _, _)| is_loved(item)))
             .filter(|e| {
-                cx.tick >= mob.piglin.walk_to_loved_disabled_until
-                    || !e.item.is_some_and(|(item, _, _)| is_loved(item))
+                e.item
+                    .is_some_and(|(item, count, takeable)| takeable && count > 0 && is_loved(item))
             })
+            .filter(|_| !disabled)
             .filter(|e| mob.distance_sq(e.position) <= WANTED_ITEM_RANGE * WANTED_ITEM_RANGE)
             .filter(|e| {
                 let [x, y, z] = e.position;
                 mob.can_see_point([x, y + (e.bounds[4] - e.bounds[1]) * 0.85, z], cx)
             })
+            .filter(|e| e.item.is_some_and(|(item, _, _)| wants_item(mob, item, cx)))
             .min_by(|a, b| {
                 mob.distance_sq(a.position)
                     .total_cmp(&mob.distance_sq(b.position))

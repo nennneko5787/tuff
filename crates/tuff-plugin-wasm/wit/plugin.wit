@@ -466,6 +466,10 @@ interface types {
         /// A command before it runs. A listener may cancel it with
         /// `cancel-event`.
         command,
+        /// A player completed an advancement (an achievement or goal with a
+        /// display), after its criteria were met and before its rewards and
+        /// chat announcement are handed out.
+        advancement-completed,
     }
 
     enum direction {
@@ -496,6 +500,19 @@ interface types {
         player: player,
         pos: block-pos,
         dimension: string,
+    }
+
+    /// A player completed an advancement with a display.
+    record advancement {
+        player: player,
+        /// The advancement id, like `minecraft:story/mine_wood`.
+        id: string,
+        /// The displayed title as plain text.
+        title: string,
+        /// The displayed description as plain text.
+        description: string,
+        /// The frame: `task`, `goal` or `challenge`.
+        frame: string,
     }
 
     /// A click a player is making: starting to break a block, or using the
@@ -622,6 +639,8 @@ interface types {
         /// runs. `message` is the whole line, arguments included. A
         /// listener may cancel it with `cancel-event`.
         command(chat-message),
+        /// A player completed an advancement with a display.
+        advancement-completed(advancement),
     }
 
     variant register-error {

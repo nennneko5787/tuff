@@ -597,12 +597,6 @@ impl PlayerSession {
     /// changed (equipment, enchantments or effects), or unconditionally
     /// when `force` (login, respawn).
     pub async fn sync_attributes(&mut self, force: bool) {
-        let worn = self.worn();
-        let effects = self.effect_levels();
-        let modifiers = attributes::Modifiers {
-            equipment: &worn,
-            effects: &effects,
-        };
         let frost = if self.body.ticks_frozen > 0 && self.pose.on_ground {
             crate::world::freezing::SLOWDOWN
                 * crate::world::freezing::percent(self.body.ticks_frozen)
@@ -610,15 +604,19 @@ impl PlayerSession {
             0.0
         };
         let custom = |attribute: Attribute| {
-            let mut extras = self.body.attributes.extras(attribute);
-            extras.extend(
-                self.surroundings
-                    .enchantment_modifiers
-                    .iter()
-                    .filter(|(a, ..)| *a == attribute)
-                    .map(|(_, id, amount, operation)| (id.as_str(), *amount, *operation)),
-            );
-            modifiers.value_from(attribute, self.body.attributes.base(attribute), &extras)
+            attributes::value_from_parts(
+                attribute,
+                self.body.attributes.base(attribute),
+                self.body.attributes.extras_iter(attribute).chain(
+                    self.surroundings
+                        .enchantment_modifiers
+                        .iter()
+                        .filter(|(a, ..)| *a == attribute)
+                        .map(|(_, id, amount, operation)| (id.as_str(), *amount, *operation)),
+                ),
+                self.worn_iter(),
+                self.effect_levels_iter(),
+            )
         };
         let mut values: Vec<f64> = attributes::synced_attributes()
             .map(|attribute| match attribute {

@@ -95,6 +95,14 @@ pub enum CoordinatorMessage {
         entry: PlayerInfoEntry,
         listed: bool,
     },
+    /// Replaces an online player's profile properties (their skin) and makes
+    /// every client reload that player's player-list entry and visible entity.
+    PlayerSkin {
+        player: PlayerId,
+        properties: Vec<crate::auth::ProfileProperty>,
+        /// Packets recreating the player's entity for viewers who can see it.
+        respawn: Option<Packets>,
+    },
     Chat {
         player: PlayerId,
         message: String,

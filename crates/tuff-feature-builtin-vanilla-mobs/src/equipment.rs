@@ -188,11 +188,15 @@ impl Equipment {
 
     /// Every piece with its slot, for attribute modifiers and armor.
     pub fn worn(&self) -> Vec<Equipped<'_>> {
+        self.worn_iter().collect()
+    }
+
+    /// Every worn piece without building a list.
+    pub fn worn_iter(&self) -> impl Iterator<Item = Equipped<'_>> {
         SLOTS
             .iter()
             .zip(&self.items)
             .filter_map(|((slot, ..), stack)| Some((*slot, stack.as_ref()?.any())))
-            .collect()
     }
 
     /// Every slot by protocol id, empty ones included.

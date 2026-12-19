@@ -2,7 +2,7 @@
 //! A DiscordSRV-style bridge for tuff, driven by a Discord bot token.
 //!
 //! On enable it resolves (or creates) a webhook in the configured channel and
-//! posts joins, leaves, deaths (Japanese embeds) and chat there. It also opens
+//! posts joins, leaves, deaths, advancements and chat there. It also opens
 //! the Discord gateway and relays incoming messages back to Minecraft chat.
 //!
 //! This is not the Bukkit DiscordSRV plugin; it is a tuff-native plugin that
@@ -11,8 +11,8 @@
 //! Setup:
 //!   plugins.discord-srv.bot-token  = a bot token with the MESSAGE CONTENT intent
 //!   plugins.discord-srv.channel-id = the channel to bridge
-//! and grant `cap.http` for `discord.com/api/` and `cap.websocket` for
-//! `gateway.discord.gg`.
+//! and grant `cap.http` for `discord.com/api/` and `api.geysermc.org/v2/skin/`
+//! and `cap.websocket` for `gateway.discord.gg`.
 
 #![deny(deprecated)]
 
@@ -43,6 +43,7 @@ const QUEUE_LIMIT: usize = 64;
 const MAX_ATTEMPTS: u32 = 3;
 const DEFAULT_RETRY_TICKS: u64 = 100;
 const MAX_RETRY_TICKS: u64 = 20 * 60;
+const GEYSER_SKIN_API: &str = "https://api.geysermc.org/v2/skin";
 
 // Gateway intents: GUILDS | GUILD_MESSAGES | MESSAGE_CONTENT.
 const INTENTS: u64 = (1 << 0) | (1 << 9) | (1 << 15);
@@ -97,6 +98,10 @@ struct Bridge {
     bot_id: String,
     /// Known players by uuid.
     players: HashMap<(u64, u64), TrackedPlayer>,
+    /// Resolved avatar URLs by uuid.
+    avatars: HashMap<(u64, u64), String>,
+    /// Cache-busting counter for the Geyser skin API.
+    avatar_serial: u64,
 }
 
 fn key(uuid: &Uuid) -> (u64, u64) {
@@ -114,7 +119,7 @@ fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')' => {
+            '\\' | '*' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -129,19 +134,80 @@ fn sanitize(text: &str) -> String {
 const COLOR_JOIN: u32 = 0x57F287;
 const COLOR_LEAVE: u32 = 0x747F8D;
 const COLOR_DEATH: u32 = 0xED4245;
+const COLOR_ADVANCEMENT: u32 = 0xF1C40F;
 
-/// A player's face avatar, used as the embed author's icon. Mineatar resolves
-/// both Java (version 4) and Bedrock/Floodgate (version 3) UUIDs.
-fn avatar(uuid: &Uuid) -> String {
-    format!("https://api.mineatar.io/face/{uuid}")
+/// The Bedrock xuid of an unlinked Floodgate player, whose UUID has its top
+/// 64 bits zero and the xuid in the low half (`Utils.getJavaUuid`).
+fn floodgate_xuid(uuid: &Uuid) -> Option<u64> {
+    (uuid.high == 0 && uuid.low != 0).then_some(uuid.low)
+}
+
+/// Resolves the converted skin texture id for a Bedrock player from the
+/// Geyser global API, so MCHeads can render their actual skin face (MCHeads
+/// cannot look up a synthetic Floodgate UUID).
+async fn fetch_floodgate_texture(xuid: u64) -> Option<String> {
+    let nonce = bridge(|b| {
+        b.avatar_serial = b.avatar_serial.wrapping_add(1);
+        b.avatar_serial
+    });
+    let response = Request::new(
+        "GET",
+        &format!("{GEYSER_SKIN_API}/{xuid}?cachebust={nonce}"),
+    )
+    .header(
+        "user-agent",
+        "tuff-discord-srv (https://github.com/nennneko5787/tuff)",
+    )
+    .timeout_ms(2_500)
+    .send()
+    .await
+    .ok()?;
+    if !response.ok() {
+        return None;
+    }
+    let json: Value = serde_json::from_str(&response.text()).ok()?;
+    let texture = json.get("texture_id")?.as_str()?;
+    (!texture.is_empty() && texture.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| texture.to_owned())
+}
+
+/// A player's face avatar, used as the embed author's icon and webhook
+/// avatar. Java players use their UUID directly; Bedrock/Floodgate players
+/// resolve their skin texture through the Geyser global API and render that
+/// on MCHeads (a Floodgate UUID alone only gets the default face).
+async fn avatar(uuid: &Uuid) -> String {
+    let key = key(uuid);
+    if let Some(icon) = bridge(|b| b.avatars.get(&key).cloned()) {
+        return icon;
+    }
+    if let Some(xuid) = floodgate_xuid(uuid) {
+        if let Some(texture) = fetch_floodgate_texture(xuid).await {
+            let icon = format!("https://mc-heads.net/avatar/{texture}/128");
+            bridge(|b| {
+                b.avatars.insert(key, icon.clone());
+            });
+            return icon;
+        }
+        // No stored skin yet (first join while Geyser uploads it) or the API
+        // was unreachable: use the UUID fallback now and try again next time.
+        return format!("https://mc-heads.net/avatar/{uuid}/128");
+    }
+    let icon = format!("https://mc-heads.net/avatar/{uuid}/128");
+    bridge(|b| {
+        b.avatars.insert(key, icon.clone());
+    });
+    icon
 }
 
 /// A webhook body carrying a single embed whose author is the message: the
-/// join/leave/death text in `author.name` and the player's face in
-/// `author.icon_url`.
-fn author_embed(color: u32, message: &str, icon: &str) -> String {
+/// join/leave/death/advancement text in `author.name` and the player's face in
+/// `author.icon_url`. The webhook's own `username` and `avatar_url` are also
+/// the target player's, so every log is posted as that player.
+fn author_embed(color: u32, username: &str, icon: &str, message: &str) -> String {
     format!(
-        "{{\"embeds\":[{{\"color\":{},\"author\":{{\"name\":{},\"icon_url\":{}}}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
+        "{{\"username\":{},\"avatar_url\":{},\"embeds\":[{{\"color\":{},\"author\":{{\"name\":{},\"icon_url\":{}}}}}],\"allowed_mentions\":{{\"parse\":[]}}}}",
+        json_string(username),
+        json_string(icon),
         color,
         json_string(message),
         json_string(icon)
@@ -315,7 +381,7 @@ fn relay(data: &Value, bot_id: &str) {
     if author["id"].as_str() == Some(bot_id) {
         return;
     }
-    if author["bot"].as_bool().unwrap_or(false) {
+    if author["bot"].as_bool().unwrap_or(false) || data["webhook_id"].is_string() {
         return;
     }
     let content = data["content"].as_str().unwrap_or_default();
@@ -451,12 +517,16 @@ impl Plugin for DiscordSrv {
                 );
             });
             let name = player.name.clone();
-            let icon = avatar(&player.uuid);
-            enqueue(author_embed(
-                COLOR_JOIN,
-                &format!("{name} joined the server."),
-                &icon,
-            ));
+            let uuid = player.uuid;
+            spawn(async move {
+                let icon = avatar(&uuid).await;
+                enqueue(author_embed(
+                    COLOR_JOIN,
+                    &name,
+                    &icon,
+                    &format!("{name} joined the server."),
+                ));
+            });
         })?;
 
         on::<ev::Leave>(|player| {
@@ -466,12 +536,16 @@ impl Plugin for DiscordSrv {
                 }
             });
             let name = player.name.clone();
-            let icon = avatar(&player.uuid);
-            enqueue(author_embed(
-                COLOR_LEAVE,
-                &format!("{name} left the server."),
-                &icon,
-            ));
+            let uuid = player.uuid;
+            spawn(async move {
+                let icon = avatar(&uuid).await;
+                enqueue(author_embed(
+                    COLOR_LEAVE,
+                    &name,
+                    &icon,
+                    &format!("{name} left the server."),
+                ));
+            });
         })?;
 
         on::<ev::Chat>(|chat| {
@@ -489,8 +563,12 @@ impl Plugin for DiscordSrv {
                     });
             });
             let name = chat.player.name.clone();
-            let icon = avatar(&chat.player.uuid);
-            enqueue(webhook_message(&name, &icon, &sanitize(&chat.message)));
+            let uuid = chat.player.uuid;
+            let message = sanitize(&chat.message);
+            spawn(async move {
+                let icon = avatar(&uuid).await;
+                enqueue(webhook_message(&name, &icon, &message));
+            });
         })?;
 
         on::<ev::DamageFiltered>(|hit| {
@@ -524,11 +602,38 @@ impl Plugin for DiscordSrv {
                     .and_then(|attacker| b.players.get(&attacker).map(|p| p.player.name.clone()))
             });
             let description = match killer {
-                Some(killer) => format!("{name} was slain by {}", sanitize(&killer)),
+                Some(killer) => format!("{name} was slain by {killer}"),
                 None => format!("{name} {}", cause(&death.damage_type)),
             };
-            let icon = avatar(&death.player.uuid);
-            enqueue(author_embed(COLOR_DEATH, &description, &icon));
+            let uuid = death.player.uuid;
+            spawn(async move {
+                let icon = avatar(&uuid).await;
+                enqueue(author_embed(COLOR_DEATH, &name, &icon, &description));
+            });
+        })?;
+
+        on::<ev::AdvancementCompleted>(|advancement| {
+            let name = advancement.player.name.clone();
+            let uuid = advancement.player.uuid;
+            let title = if advancement.title.is_empty() {
+                advancement.id.as_str()
+            } else {
+                advancement.title.as_str()
+            };
+            let description = match advancement.frame.as_str() {
+                "challenge" => format!("{name} has completed the challenge [{title}]"),
+                "goal" => format!("{name} has reached the goal [{title}]"),
+                _ => format!("{name} has made the advancement [{title}]"),
+            };
+            spawn(async move {
+                let icon = avatar(&uuid).await;
+                enqueue(author_embed(
+                    COLOR_ADVANCEMENT,
+                    &name,
+                    &icon,
+                    &description,
+                ));
+            });
         })?;
 
         Ok(())
@@ -577,9 +682,10 @@ impl Plugin for DiscordSrv {
 plugin!(DiscordSrv {
     id: "discord-srv",
     version: "2.0.0",
-    description: "Bridges joins, leaves, deaths (Japanese embeds) and chat to Discord, and relays Discord messages to chat",
+    description: "Bridges joins, leaves, deaths, advancements and chat to Discord, and relays Discord messages to chat",
     caps: [
         http("discord.com/api/", "Resolves or creates the channel webhook and reads the gateway URL"),
+        http("api.geysermc.org/v2/skin/", "Resolves Bedrock/Floodgate player skins for avatars"),
         websocket("gateway.discord.gg", "Receives Discord messages to relay to Minecraft"),
     ],
     requests: [

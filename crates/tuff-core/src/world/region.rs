@@ -755,7 +755,18 @@ impl RegionActor {
             }
             RegionRequest::PresenceGone { player } => {
                 self.ents.seen = None;
-                self.ents.presence.remove(&player);
+                // The player may have moved into another region without
+                // publishing there yet (or disconnected right after crossing
+                // a border). Viewers that last saw this region's presence
+                // still have the entity, so tell them it is gone.
+                if let Some(presence) = self.ents.presence.remove(&player)
+                    && self.pos.contains(presence.chunk)
+                {
+                    self.fanout_chunk(presence.chunk, Some(player), |_| PlayerEvent::Untrack {
+                        entity: player,
+                        seq: presence.seq + 1,
+                    });
+                }
                 self.ents.orb_pickups.remove(&player);
             }
             RegionRequest::Break {

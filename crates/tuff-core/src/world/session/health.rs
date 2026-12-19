@@ -19,50 +19,62 @@ use tuff_item::item::{Hurt, ItemSnapshot};
 use tuff_item::text::TextComponent;
 use tuff_vanilla_data::damage_type::DamageType;
 use tuff_vanilla_data::item::EquipmentSlot;
-use tuff_vanilla_data::registry::{Attribute, MobEffect, SoundEvent};
+use tuff_vanilla_data::item::ModifierOperation;
+use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
 use tuff_vanilla_data::registry::{CustomStat, StatType};
 
 impl PlayerSession {
     /// The active effects and their amplifiers, for attribute values.
     pub fn effect_levels(&self) -> Vec<(MobEffect, u8)> {
+        self.effect_levels_iter().collect()
+    }
+
+    /// The active effects without building a list.
+    pub fn effect_levels_iter(&self) -> impl Iterator<Item = (MobEffect, u8)> + '_ {
         self.body
             .effects
             .iter()
             .map(|effect| (effect.effect, effect.amplifier))
-            .collect()
     }
 
     /// How this player's gear and effects change its mining speed.
     pub fn miner(&self) -> player::Miner {
-        let worn = self.worn();
-        let effects = self.effect_levels();
-        let modifiers = attributes::Modifiers {
-            equipment: &worn,
-            effects: &effects,
-        };
         let haste = [MobEffect::Haste, MobEffect::ConduitPower]
             .into_iter()
             .filter_map(|effect| self.body.effects.amplifier(effect))
             .max();
+        let value = |attribute: Attribute| {
+            attributes::value_from_parts(
+                attribute,
+                EntityType::Player
+                    .base_attribute(attribute)
+                    .unwrap_or(attribute.range().default),
+                std::iter::empty::<(&str, f64, ModifierOperation)>(),
+                self.worn_iter(),
+                self.effect_levels_iter(),
+            )
+        };
         player::Miner {
             on_ground: self.pose.on_ground,
-            efficiency: modifiers.value(Attribute::MiningEfficiency) as f32,
+            efficiency: value(Attribute::MiningEfficiency) as f32,
             haste,
             fatigue: self.body.effects.amplifier(MobEffect::MiningFatigue),
-            break_speed: modifiers.value(Attribute::BlockBreakSpeed) as f32,
-            submerged_speed: modifiers.value(Attribute::SubmergedMiningSpeed) as f32,
+            break_speed: value(Attribute::BlockBreakSpeed) as f32,
+            submerged_speed: value(Attribute::SubmergedMiningSpeed) as f32,
         }
     }
 
     /// The value of one of this player's attributes.
     pub fn attribute(&self, attribute: Attribute) -> f64 {
-        let worn = self.worn();
-        let effects = self.effect_levels();
-        attributes::Modifiers {
-            equipment: &worn,
-            effects: &effects,
-        }
-        .value(attribute)
+        attributes::value_from_parts(
+            attribute,
+            EntityType::Player
+                .base_attribute(attribute)
+                .unwrap_or(attribute.range().default),
+            std::iter::empty::<(&str, f64, ModifierOperation)>(),
+            self.worn_iter(),
+            self.effect_levels_iter(),
+        )
     }
 
     /// Damage caused by another player's doing that is not an attack.
@@ -245,10 +257,13 @@ impl PlayerSession {
 
     /// The equipment worn and held, by slot.
     pub fn worn(&self) -> Vec<attributes::Equipped<'_>> {
+        self.worn_iter().collect()
+    }
+
+    pub fn worn_iter(&self) -> impl Iterator<Item = attributes::Equipped<'_>> {
         EQUIPMENT_SLOTS
             .into_iter()
             .filter_map(|slot| Some((slot, self.inventory.equipped(slot)?.any())))
-            .collect()
     }
 
     pub fn equipment(&self) -> Vec<(EquipmentSlot, ItemSnapshot)> {

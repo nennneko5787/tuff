@@ -3,9 +3,10 @@ use super::*;
 const CHAT_FILTER_QUEUE: usize = 32;
 
 impl PlayerSession {
-    /// Applies a skin Geyser sent on the `floodgate:skin` plugin message. The
-    /// payload is `value\0signature`; the profile's `textures` property is
-    /// replaced and the new entry is broadcast so every client shows it.
+    /// Applies a skin from the `floodgate:skin` plugin message or the upload
+    /// service. The payload is `value\0signature`; the profile's `textures`
+    /// property is replaced and every viewer reloads the player's entry and
+    /// entity (clients cache a player's resolved skin on its entity).
     async fn apply_floodgate_skin(&mut self, data: &[u8]) {
         let text = match std::str::from_utf8(data) {
             Ok(text) => text,
@@ -17,6 +18,13 @@ impl PlayerSession {
         if value.is_empty() || signature.is_empty() {
             return;
         }
+        if self.profile.properties.iter().any(|property| {
+            property.name == "textures"
+                && property.value == value
+                && property.signature.as_deref() == Some(signature)
+        }) {
+            return;
+        }
         self.profile
             .properties
             .retain(|property| property.name != "textures");
@@ -25,14 +33,17 @@ impl PlayerSession {
             value: value.to_owned(),
             signature: Some(signature.to_owned()),
         });
-        self.coordinator(CoordinatorMessage::Info {
+        let respawn = packets(
+            std::iter::once(framed(&play::RemoveEntities(&[self.id])))
+                .chain(self.spawn_packets().iter().cloned()),
+        );
+        self.coordinator(CoordinatorMessage::PlayerSkin {
             player: self.id,
-            actions: play::player_info::ADD_PLAYER,
-            entry: self.info_entry(),
-            listed: self.info.allow_server_listings,
+            properties: self.profile.properties.clone(),
+            respawn: Some(respawn),
         })
         .await;
-        log::debug!("floodgate: applied skin for {}", self.profile.name);
+        log::info!("floodgate: applied skin for {}", self.profile.name);
     }
 
     pub async fn on_packet(&mut self, packet: Serverbound) {

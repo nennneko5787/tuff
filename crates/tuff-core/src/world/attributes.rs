@@ -1,9 +1,8 @@
 //! Attribute values from equipment, enchantments and effects, and the
 //! enchantment data helpers they share with the combat rules.
 
-use std::collections::HashMap;
-
 use serde_json::Value;
+use tuff_item::item::AnyItem;
 use tuff_vanilla_data::item::{EquipmentSlot, EquipmentSlotGroup, ModifierOperation};
 use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect};
 
@@ -46,11 +45,17 @@ impl AttributeOverrides {
     }
 
     pub fn extras(&self, attribute: Attribute) -> Vec<(&str, f64, ModifierOperation)> {
+        self.extras_iter(attribute).collect()
+    }
+
+    pub fn extras_iter(
+        &self,
+        attribute: Attribute,
+    ) -> impl Iterator<Item = (&str, f64, ModifierOperation)> + '_ {
         self.modifiers
             .iter()
-            .filter(|m| m.attribute == attribute)
+            .filter(move |m| m.attribute == attribute)
             .map(|m| (m.id.as_str(), m.amount, m.operation))
-            .collect()
     }
 
     /// Runs `command`, reading full values through `value`.
@@ -232,46 +237,78 @@ impl<'a> Modifiers<'a> {
         base: f64,
         extra: &[(&str, f64, ModifierOperation)],
     ) -> f64 {
-        let mut by_id: HashMap<String, (f64, ModifierOperation)> = extra
-            .iter()
-            .map(|(id, amount, op)| (id.to_string(), (*amount, *op)))
-            .collect();
-        let registry = tuff_item::enchantment::current();
-        for (slot, stack) in self.equipment {
-            for modifier in stack.attribute_modifiers().iter() {
-                if modifier.attribute == attribute && modifier.slot.contains(*slot) {
-                    by_id.insert(
-                        modifier.id.to_string(),
-                        (modifier.amount, modifier.operation),
-                    );
-                }
-            }
-            for (_, def, level) in tuff_item::enchantment::leveled(&registry, stack.enchantments())
-            {
-                if !applies_in(def, *slot) {
-                    continue;
-                }
-                for effect in &def.effects.attributes {
-                    if let Some((id, amount, operation)) =
-                        attribute_effect(effect, attribute, level, *slot)
-                    {
-                        by_id.insert(id, (amount, operation));
-                    }
-                }
-            }
-        }
-        for (effect, amplifier) in self.effects {
-            for modifier in effect.attribute_modifiers() {
-                if modifier.attribute == attribute {
-                    by_id.insert(
-                        modifier.id.to_string(),
-                        (modifier.amount_at(*amplifier), modifier.operation),
-                    );
-                }
-            }
-        }
-        compute(attribute, base, by_id.values().copied())
+        value_from_parts(
+            attribute,
+            base,
+            extra.iter().copied(),
+            self.equipment.iter().copied(),
+            self.effects.iter().copied(),
+        )
     }
+}
+
+/// [`Modifiers::value_from`] over iterators, so hot attribute lookups on
+/// mobs and players do not build worn/effect lists.
+pub fn value_from_parts<'a, 'b>(
+    attribute: Attribute,
+    base: f64,
+    extra: impl IntoIterator<Item = (&'a str, f64, ModifierOperation)>,
+    equipment: impl IntoIterator<Item = (EquipmentSlot, AnyItem<'b>)>,
+    effects: impl IntoIterator<Item = (MobEffect, u8)>,
+) -> f64 {
+    let mut by_id: Vec<(String, f64, ModifierOperation)> = Vec::new();
+    let mut add = |id: String, amount: f64, operation: ModifierOperation| {
+        if let Some(existing) = by_id.iter_mut().find(|(known, ..)| *known == id) {
+            existing.1 = amount;
+            existing.2 = operation;
+        } else {
+            by_id.push((id, amount, operation));
+        }
+    };
+    for (id, amount, operation) in extra {
+        add(id.to_owned(), amount, operation);
+    }
+    let registry = tuff_item::enchantment::current();
+    for (slot, stack) in equipment {
+        stack.for_each_attribute_modifier(|modifier| {
+            if modifier.attribute == attribute && modifier.slot.contains(slot) {
+                add(modifier.id.to_owned(), modifier.amount, modifier.operation);
+            }
+        });
+        for (_, def, level) in tuff_item::enchantment::leveled(&registry, stack.enchantments()) {
+            if !applies_in(def, slot) {
+                continue;
+            }
+            for effect in &def.effects.attributes {
+                if let Some((id, amount, operation)) =
+                    attribute_effect(effect, attribute, level, slot)
+                {
+                    add(id, amount, operation);
+                }
+            }
+        }
+    }
+    for (effect, amplifier) in effects {
+        for modifier in effect.attribute_modifiers() {
+            if modifier.attribute == attribute {
+                add(
+                    modifier.id.to_string(),
+                    modifier.amount_at(amplifier),
+                    modifier.operation,
+                );
+            }
+        }
+    }
+    if by_id.is_empty() {
+        return attribute.sanitize(base);
+    }
+    compute(
+        attribute,
+        base,
+        by_id
+            .iter()
+            .map(|(_, amount, operation)| (*amount, *operation)),
+    )
 }
 
 /// An attribute's value from its base and modifiers.

@@ -60,9 +60,18 @@ pub(super) fn revoke_criterion(
     state(session).progress.revoke(tree, id, criterion)
 }
 pub(super) fn completed_advancement(session: &mut PlayerSession, tree: &Tree, id: Id) {
-    let recipes = &tree.get(id).rewards.recipes;
+    let advancement = tree.get(id);
+    let recipes = &advancement.rewards.recipes;
     if !recipes.is_empty() {
         session.award_recipes(recipes.iter().map(|recipe| &**recipe));
+    }
+    if let Some(display) = &advancement.display {
+        session.advancement_completed_hooks(&tuff_core::world::advancement::Completion {
+            id: &advancement.name,
+            title: &display.title,
+            description: &display.description,
+            frame: display.frame.name(),
+        });
     }
     state(session).pending.push(id);
 }

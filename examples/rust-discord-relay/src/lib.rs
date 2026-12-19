@@ -34,7 +34,7 @@ fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
-            '\\' | '*' | '_' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')' => {
+            '\\' | '*' | '~' | '`' | '|' | '>' | '[' | ']' | '(' | ')' => {
                 out.push('\\');
                 out.push(c);
             }
@@ -125,15 +125,15 @@ impl Plugin for DiscordRelay {
         on::<ev::Chat>(|chat| {
             enqueue(format!(
                 "**{}**: {}",
-                sanitize(&chat.player.name),
+                chat.player.name,
                 sanitize(&chat.message)
             ));
         })?;
         on::<ev::Join>(|player| {
-            enqueue(format!("{} joined the game", sanitize(&player.name)));
+            enqueue(format!("{} joined the game", player.name));
         })?;
         on::<ev::Leave>(|player| {
-            enqueue(format!("{} left the game", sanitize(&player.name)));
+            enqueue(format!("{} left the game", player.name));
         })?;
         Ok(())
     }

@@ -6,7 +6,8 @@ mod seam;
 pub mod tree;
 pub mod trigger;
 pub use seam::{
-    Advancements, NoAdvancements, Overlay, OverlayFile, ProgressView, Related, Reward, View,
+    Advancements, Completion, NoAdvancements, Overlay, OverlayFile, ProgressView, Related, Reward,
+    View,
 };
 pub use tree::{
     Granted, Node, Progress, SavedProgress, SessionAdvancements, State, Tree, Update,

@@ -841,6 +841,43 @@ impl Coordinator {
                     self.publish_status();
                 }
             }
+            CoordinatorMessage::PlayerSkin {
+                player,
+                properties,
+                respawn,
+            } => {
+                let Some(online) = self.players.get_mut(&player) else {
+                    return;
+                };
+                online.profile.properties = properties.clone();
+                let entry = online.entry.as_mut().map(|entry| {
+                    entry.properties = properties;
+                    entry.clone()
+                });
+                let spawned = entry.is_some();
+                if let Some(entry) = entry {
+                    let actions = play::player_info::ADD_PLAYER
+                        | play::player_info::UPDATE_GAME_MODE
+                        | play::player_info::UPDATE_LISTED
+                        | play::player_info::UPDATE_LATENCY
+                        | play::player_info::UPDATE_DISPLAY_NAME
+                        | play::player_info::UPDATE_LIST_ORDER
+                        | play::player_info::UPDATE_HAT;
+                    self.broadcast(&play::PlayerInfoRemove(&[entry.uuid]));
+                    self.broadcast(&play::PlayerInfoUpdate {
+                        actions,
+                        entries: std::slice::from_ref(&entry),
+                    });
+                }
+                if spawned && let Some(packets) = respawn {
+                    for viewer in self.players.values().filter(|p| p.entry.is_some()) {
+                        viewer.handle.send(PlayerEvent::EntityPackets {
+                            entity: player,
+                            packets: packets.clone(),
+                        });
+                    }
+                }
+            }
             CoordinatorMessage::SetServerIcon { png, reply } => {
                 let favicon = match &png {
                     Some(bytes) => match crate::status::Favicon::from_png(bytes) {

@@ -251,6 +251,14 @@ pub trait SessionHooks: Send + Sync {
     /// The player fell asleep in the bed at `pos`.
     fn bed_slept(&self, _session: &PlayerSession, _pos: BlockPos) {}
 
+    /// The player completed the displayed advancement `completion`.
+    fn advancement_completed(
+        &self,
+        _session: &PlayerSession,
+        _completion: &crate::world::advancement::Completion<'_>,
+    ) {
+    }
+
     /// The player started or stopped sneaking.
     fn sneak_changed(&self, _session: &PlayerSession, _sneaking: bool) {}
 
@@ -487,6 +495,15 @@ impl PlayerSession {
     pub fn bed_slept_hooks(&self, pos: BlockPos) {
         for hook in self.shared.session_hooks.iter() {
             hook.bed_slept(self, pos);
+        }
+    }
+
+    pub fn advancement_completed_hooks(
+        &self,
+        completion: &crate::world::advancement::Completion<'_>,
+    ) {
+        for hook in self.shared.session_hooks.iter() {
+            hook.advancement_completed(self, completion);
         }
     }
 

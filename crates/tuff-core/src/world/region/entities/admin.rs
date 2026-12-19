@@ -217,8 +217,11 @@ impl RegionActor {
         let Some(old) = self.remove_entity_kept(id, &[]) else {
             return false;
         };
+        // The replacement is the same logical entity: continue its report
+        // sequence after the removal so viewers' tombstones accept its spawn.
+        let seq = old.seq + 1;
         drop(old);
-        self.receive_entity(entity, 0);
+        self.receive_entity(entity, seq);
         true
     }
 
@@ -401,6 +404,8 @@ impl RegionActor {
             base.position = before;
             base.velocity = [0.0; 3];
             tracked.entity = entity;
+            let track = tracked.broadcast(self.dimension, from);
+            self.send_to_viewers(&[from], || PlayerEvent::Track(track.clone()));
             self.ents.entities.insert(id, tracked);
             return false;
         } else if to != from

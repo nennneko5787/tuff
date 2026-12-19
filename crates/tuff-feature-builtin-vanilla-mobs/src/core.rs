@@ -7,7 +7,7 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use tuff_vanilla_data::damage_type::DamageType;
 use tuff_vanilla_data::entity::{PathType, Size};
-use tuff_vanilla_data::registry::{Attribute, EntityType, MobEffect, SoundEvent};
+use tuff_vanilla_data::registry::{Attribute, EntityType, SoundEvent};
 
 use super::animal::{Age, Love};
 use super::control::{BodyRotation, JumpControl, LookControl, MoveControl};
@@ -23,7 +23,6 @@ use tuff_core::world::entity::{Effect, EntityBase, LivingSummary, TickContext};
 use tuff_core::world::{framed, packets};
 use tuff_item::item::ItemSnapshot;
 use tuff_item::item::ItemStack;
-use tuff_vanilla_common::combat;
 use tuff_vanilla_common::shadow::{self, SHADOW_RANGE, distance};
 use tuff_world_model::BlockPos;
 
@@ -570,27 +569,20 @@ impl MobCore {
         if self.equipment.is_empty() && self.modifiers.is_empty() && self.effects.is_empty() {
             return attribute.sanitize(base);
         }
-        let worn = self.equipment.worn();
-        let extra: Vec<(&str, f64, tuff_vanilla_data::item::ModifierOperation)> = self
-            .modifiers
-            .iter()
-            .filter(|m| m.attribute == attribute)
-            .map(|m| (m.id.as_ref(), m.amount, m.operation))
-            .collect();
-        let levels = self.effect_levels();
-        combat::Modifiers {
-            equipment: &worn,
-            effects: &levels,
-        }
-        .value_from(attribute, base, &extra)
-    }
-
-    /// The active effects and their amplifiers, for attribute values.
-    fn effect_levels(&self) -> Vec<(MobEffect, u8)> {
-        self.effects
-            .iter()
-            .map(|effect| (effect.effect, effect.amplifier))
-            .collect()
+        tuff_core::world::attributes::value_from_parts(
+            attribute,
+            base,
+            self.modifiers
+                .iter()
+                .filter(|m| m.attribute == attribute)
+                .map(|m| (m.id.as_ref(), m.amount, m.operation)),
+            self.equipment
+                .worn_iter()
+                .map(|(slot, stack)| (slot, stack)),
+            self.effects
+                .iter()
+                .map(|effect| (effect.effect, effect.amplifier)),
+        )
     }
 
     /// Adds or replaces the species modifier `id` on `attribute`; it is

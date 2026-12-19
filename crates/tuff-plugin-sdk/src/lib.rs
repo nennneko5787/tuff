@@ -246,6 +246,9 @@ pub enum Event {
     BedSleep,
     /// A player ran a command; the payload is the line without its slash.
     Command,
+    /// A player completed a displayed advancement; the payload is
+    /// `"id title description frame"`.
+    AdvancementCompleted,
 }
 
 fn uuid_hex(uuid: wit::Uuid) -> String {
@@ -424,6 +427,10 @@ pub fn payload(event: wit::Event) -> (Event, String) {
             )
         }
         wit::Event::Command(c) => (Event::Command, c.message),
+        wit::Event::AdvancementCompleted(a) => (
+            Event::AdvancementCompleted,
+            format!("{} {} {} {}", a.id, a.title, a.description, a.frame),
+        ),
         wit::Event::Payload(m) => (
             Event::Payload,
             format!(

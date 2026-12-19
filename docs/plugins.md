@@ -210,7 +210,9 @@ backend that emits a core module can target it.
 - Events: player join and leave, with `set-announcement` /
   `set-announcement-minimessage` / `suppress-announcement` to replace or
   suppress only the vanilla yellow announcement; chat before it is sent,
-  and commands before they run. A listener can cancel the cancelable ones.
+  commands before they run, and advancement completion (displayed
+  advancements, not recipe unlocks). A listener can cancel the cancelable
+  ones.
 - Broadcasting a message to every player.
 - Timers: a callback with a plugin-chosen token after a delay of up to a
   day of server ticks (1,728,000), with at most 1024 pending per plugin.

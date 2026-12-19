@@ -39,5 +39,6 @@ pub fn kind_of(event: &Event) -> EventKinds {
         Event::FakeHurt(_) => EventKinds::FAKE_HURT,
         Event::BedSleep(_) => EventKinds::BED_SLEEP,
         Event::Command(_) => EventKinds::COMMAND,
+        Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
     }
 }

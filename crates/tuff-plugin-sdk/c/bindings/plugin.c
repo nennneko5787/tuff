@@ -1584,6 +1584,14 @@ void tuff_plugin_types_bed_sleep_free(tuff_plugin_types_bed_sleep_t *ptr) {
   plugin_string_free(&ptr->dimension);
 }
 
+void tuff_plugin_types_advancement_free(tuff_plugin_types_advancement_t *ptr) {
+  tuff_plugin_types_player_free(&ptr->player);
+  plugin_string_free(&ptr->id);
+  plugin_string_free(&ptr->title);
+  plugin_string_free(&ptr->description);
+  plugin_string_free(&ptr->frame);
+}
+
 void tuff_plugin_types_click_free(tuff_plugin_types_click_t *ptr) {
   tuff_plugin_types_player_free(&ptr->player);
   plugin_string_free(&ptr->dimension);
@@ -2349,6 +2357,10 @@ void tuff_plugin_types_event_free(tuff_plugin_types_event_t *ptr) {
     }
     case 35: {
       tuff_plugin_types_chat_message_free(&ptr->val.command);
+      break;
+    }
+    case 36: {
+      tuff_plugin_types_advancement_free(&ptr->val.advancement_completed);
       break;
     }
   }
@@ -13355,6 +13367,22 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 24))), (*((size_t*) (arg + (24+1*sizeof(void*))))) },
         },
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+2*sizeof(void*))))), (*((size_t*) (arg + (24+3*sizeof(void*))))) },
+      };
+      break;
+    }
+    case 36: {
+      variant9.val.advancement_completed = (tuff_plugin_types_advancement_t) {
+        (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
+          (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
+          },
+          (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 24))), (*((size_t*) (arg + (24+1*sizeof(void*))))) },
+        },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+2*sizeof(void*))))), (*((size_t*) (arg + (24+3*sizeof(void*))))) },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+4*sizeof(void*))))), (*((size_t*) (arg + (24+5*sizeof(void*))))) },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+6*sizeof(void*))))), (*((size_t*) (arg + (24+7*sizeof(void*))))) },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+8*sizeof(void*))))), (*((size_t*) (arg + (24+9*sizeof(void*))))) },
       };
       break;
     }

@@ -641,7 +641,7 @@ fn core_keys() -> Vec<Key> {
         Key::new(
             FLOODGATE_ENABLED,
             Value::Bool(false),
-            "Read the Floodgate data Geyser appends to the handshake and show the Bedrock player's uploaded skin; needs the shared key file; read at startup",
+            "Read the Floodgate handshake and subscribe to its skin upload service as well as using the xuid lookup; needs the shared key file (behind a proxy, Floodgate must forward its data); read at startup",
         ),
         Key::new(
             FLOODGATE_KEY_FILE,

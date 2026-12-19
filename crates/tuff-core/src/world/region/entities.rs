@@ -278,6 +278,14 @@ impl RegionActor {
             match self.shared.claim_entity_uuid(entity.base().uuid) {
                 Some(claim) => entity.base_mut().claim.put(claim),
                 None => {
+                    if seq > 0 {
+                        let id = entity.base().id;
+                        let chunk = entity.base().chunk();
+                        self.fanout_chunk(chunk, None, |_| PlayerEvent::Untrack {
+                            entity: id,
+                            seq: seq + 1,
+                        });
+                    }
                     Self::refuse_duplicate(entity);
                     return;
                 }
@@ -1010,7 +1018,7 @@ impl RegionActor {
             if let Some(column) = self.columns.get_mut(&from) {
                 column.entities_dirty = true;
             }
-            let position = tracked.entity.base().position;
+            let mut position = tracked.entity.base().position;
             self.forward_impulse(&tracked);
             let movement = tracked.tick_movement();
             if movement.is_some() || to != from {
@@ -1053,6 +1061,12 @@ impl RegionActor {
                 base.velocity = [0.0; 3];
                 tracked.entity = entity;
                 self.follow_vehicle(&tracked);
+                to = from;
+                position = before;
+                // Viewers were already told about the move toward the border;
+                // send a fresh full report for the restored position.
+                let track = tracked.broadcast(self.dimension, from);
+                self.send_to_viewers(&[from], || PlayerEvent::Track(track.clone()));
             } else if to != from
                 && let Some(column) = self.columns.get_mut(&to)
             {

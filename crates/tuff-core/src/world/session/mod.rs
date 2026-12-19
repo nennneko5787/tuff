@@ -1345,16 +1345,12 @@ impl PlayerSession {
     /// The full value of `attribute`: its base with the commands', gear's
     /// and effects' modifiers.
     pub fn attribute_value(&self, attribute: Attribute) -> f64 {
-        let worn = self.worn();
-        let effects = self.effect_levels();
-        attributes::Modifiers {
-            equipment: &worn,
-            effects: &effects,
-        }
-        .value_from(
+        attributes::value_from_parts(
             attribute,
             self.body.attributes.base(attribute),
-            &self.body.attributes.extras(attribute),
+            self.body.attributes.extras_iter(attribute),
+            self.worn_iter(),
+            self.effect_levels_iter(),
         )
     }
 

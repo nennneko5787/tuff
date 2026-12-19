@@ -6,6 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use tuff_core::protocol::play::{self, PlayerActionStatus, Serverbound};
+use tuff_core::world::advancement::Completion;
 use tuff_core::world::commands::text;
 use tuff_core::world::entity::RegionEntity;
 use tuff_core::world::game_event::{Emission, GameEvent};
@@ -27,8 +28,8 @@ use crate::host::{ClickQuery, WasmHost};
 use crate::line_filters::Outcome;
 use crate::sandbox::{Items, Player, Position, STANDING_EYE_HEIGHT, uuid};
 use crate::wit::bindings::types::{
-    BedSleep, BlockChange, BlockPos, ChatMessage, Click, ClickKind, Direction, Entity, Event,
-    EventKinds, Vec3,
+    Advancement, BedSleep, BlockChange, BlockPos, ChatMessage, Click, ClickKind, Direction, Entity,
+    Event, EventKinds, Vec3,
 };
 
 /// After the anti-cheat's chat checks, beside the audit log.
@@ -323,6 +324,26 @@ impl SessionHooks for Sessions {
                     z: pos.z,
                 },
                 dimension: session.shared.dimensions.get(session.dimension).key.clone(),
+            }),
+            Some(who),
+        );
+    }
+
+    fn advancement_completed(&self, session: &PlayerSession, completion: &Completion<'_>) {
+        let Some(host) = session.shared.services.get::<WasmHost>() else {
+            return;
+        };
+        if !host.listens(EventKinds::ADVANCEMENT_COMPLETED) {
+            return;
+        }
+        let who = player(session);
+        host.event(
+            Event::AdvancementCompleted(Advancement {
+                player: who.to_wit(),
+                id: completion.id.to_owned(),
+                title: completion.title.plain(),
+                description: completion.description.plain(),
+                frame: completion.frame.to_owned(),
             }),
             Some(who),
         );

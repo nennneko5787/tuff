@@ -13,8 +13,11 @@
 //!   bytes, despite the name).
 //! - The decrypted text is `BedrockData`: twelve `\0`-separated fields. It
 //!   carries no skin; the skin is fetched from the upload service over a
-//!   WebSocket using the `subscribeId` / `verifyCode` fields.
+//!   WebSocket using the `subscribeId` / `verifyCode` fields, or from the
+//!   global API's stored skin by the player's Bedrock xuid (which is the low
+//!   64 bits of a Floodgate UUID).
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use aes_gcm::aead::Aead;
@@ -22,6 +25,7 @@ use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
 use base64::Engine;
 use futures_util::StreamExt;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
 /// The identifier every Floodgate handshake part starts with.
 pub const IDENTIFIER: &[u8] = b"^Floodgate^";
@@ -29,6 +33,9 @@ pub const IDENTIFIER: &[u8] = b"^Floodgate^";
 pub const VERSION: u8 = 0;
 /// The upload service's WebSocket endpoint.
 pub const WEBSOCKET_URL: &str = "wss://api.geysermc.org/ws";
+/// The global API endpoint returning the most recently converted skin for an
+/// xuid (`/v2/skin/{xuid}`).
+pub const SKIN_API_URL: &str = "https://api.geysermc.org/v2/skin";
 /// `WebsocketEventType.SKIN_UPLOADED`.
 const EVENT_SKIN_UPLOADED: i64 = 3;
 /// How long to wait for the upload service to answer.
@@ -97,6 +104,13 @@ pub fn is_bedrock_handshake(server_address: &str) -> bool {
 /// the handshake check catches those too.
 pub fn is_floodgate_uuid(uuid: u128) -> bool {
     uuid >> 64 == 0
+}
+
+/// The Bedrock xuid of an unlinked Floodgate player, whose UUID is
+/// `00000000-0000-0000-xxxx-xxxxxxxxxxxx` with the xuid in its low bits.
+pub fn floodgate_xuid(uuid: u128) -> Option<u64> {
+    let xuid = uuid as u64;
+    (uuid >> 64 == 0 && xuid != 0).then_some(xuid)
 }
 
 /// Whether this login is a Floodgate/Bedrock player: either the handshake
@@ -211,6 +225,51 @@ pub struct Skin {
     pub signature: String,
 }
 
+/// The upload-service subscription fields carried by a Floodgate handshake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkinSubscription {
+    pub subscribe_id: i32,
+    pub verify_code: String,
+}
+
+/// Reads the upload-service subscription from a handshake's Floodgate data, if
+/// this key can read it and Geyser included a subscription.
+pub fn skin_subscription(key: &Key, server_address: &str) -> Option<SkinSubscription> {
+    let (part, version) = separate(server_address);
+    if version != Some(VERSION) {
+        return None;
+    }
+    let data = match part
+        .and_then(|part| decrypt(key, part).ok())
+        .and_then(|text| BedrockData::parse(&text))
+    {
+        Some(data) => data,
+        None => {
+            log::warn!(
+                "floodgate: could not read the Bedrock handshake (wrong key or corrupt data)"
+            );
+            return None;
+        }
+    };
+    if data.subscribe_id < 0 {
+        log::debug!(
+            "floodgate: Bedrock handshake from {} has no skin subscription ({})",
+            data.username,
+            data.subscribe_id
+        );
+        return None;
+    }
+    log::info!(
+        "floodgate: Bedrock handshake from {} (subscribe {})",
+        data.username,
+        data.subscribe_id
+    );
+    Some(SkinSubscription {
+        subscribe_id: data.subscribe_id,
+        verify_code: data.verify_code,
+    })
+}
+
 /// Fetches the uploaded skin for a `subscribeId` / `verifyCode` pair, or
 /// `None` when there is nothing to fetch (no subscription, or no answer).
 pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
@@ -255,43 +314,129 @@ pub async fn fetch_skin(subscribe_id: i32, verify_code: &str) -> Option<Skin> {
     None
 }
 
-/// The whole handshake path: the skin for a `server_address`, if it carries
-/// Floodgate data this key can read and the upload service answers.
-pub async fn skin_from_handshake(
-    key: &Key,
-    server_address: &str,
-    timeout: Duration,
-) -> Option<Skin> {
-    let (part, version) = separate(server_address);
-    if version != Some(VERSION) {
-        return None;
-    }
-    let data = match part
-        .and_then(|part| decrypt(key, part).ok())
-        .and_then(|text| BedrockData::parse(&text))
+/// The global API's stored skin for `xuid`, or `None` when it has none yet.
+/// A cache-busting query avoids a stale Cloudflare response after a skin
+/// upload.
+pub async fn fetch_skin_by_xuid(xuid: u64) -> Option<Skin> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            let tls = crate::auth::tls_config().ok()?;
+            reqwest::Client::builder()
+                .tls_backend_preconfigured(tls)
+                .timeout(Duration::from_secs(5))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let response = match client
+        .get(format!("{SKIN_API_URL}/{xuid}?cachebust={nonce}"))
+        .send()
+        .await
     {
-        Some(data) => data,
-        None => {
-            log::warn!(
-                "floodgate: could not read the Bedrock handshake (wrong key or corrupt data)"
-            );
+        Ok(response) => response,
+        Err(error) => {
+            log::debug!("floodgate: skin api for xuid {xuid} failed: {error}");
             return None;
         }
     };
-    log::info!(
-        "floodgate: Bedrock handshake from {} (subscribe {}, verify {})",
-        data.username,
-        data.subscribe_id,
-        data.verify_code
-    );
-    let skin = tokio::time::timeout(timeout, fetch_skin(data.subscribe_id, &data.verify_code))
-        .await
-        .ok()
-        .flatten();
-    if skin.is_some() {
-        log::info!("floodgate: fetched skin for {}", data.username);
+    if !response.status().is_success() {
+        log::debug!(
+            "floodgate: skin api for xuid {xuid} answered {}",
+            response.status()
+        );
+        return None;
     }
-    skin
+    let json: Value = response.json().await.ok()?;
+    let value = json.get("value")?.as_str()?;
+    let signature = json.get("signature")?.as_str()?;
+    if value.is_empty() || signature.is_empty() {
+        return None;
+    }
+    Some(Skin {
+        value: value.to_owned(),
+        signature: signature.to_owned(),
+    })
+}
+
+/// Starts fetching a Bedrock player's skin from whichever sources are
+/// available, delivering skins to the returned channel as they arrive.
+/// Both sources run so a fast cached API answer is not hidden behind a slow
+/// WebSocket and a fresh upload replaces a stale cached one.
+pub fn spawn_skin_fetch(
+    subscription: Option<SkinSubscription>,
+    xuid: Option<u64>,
+) -> Option<mpsc::UnboundedReceiver<Skin>> {
+    if subscription.is_none() && xuid.is_none() {
+        return None;
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    if let Some(subscription) = subscription {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let skin = tokio::time::timeout(
+                SKIN_TIMEOUT,
+                fetch_skin(subscription.subscribe_id, &subscription.verify_code),
+            )
+            .await
+            .ok()
+            .flatten();
+            if let Some(skin) = skin {
+                log::info!(
+                    "floodgate: received uploaded skin for subscription {}",
+                    subscription.subscribe_id
+                );
+                let _ = tx.send(skin);
+            }
+        });
+    }
+    if let Some(xuid) = xuid {
+        tokio::spawn(async move { poll_skin_api(xuid, tx).await });
+    }
+    Some(rx)
+}
+
+/// Polls the global API by xuid. Retries until a skin exists (a first join
+/// uploads it after login), then checks a couple of times more so a skin
+/// uploaded for this login replaces a stale cached one.
+async fn poll_skin_api(xuid: u64, tx: mpsc::UnboundedSender<Skin>) {
+    const RETRY: Duration = Duration::from_millis(400);
+    const REFRESH_CHECKS: u8 = 2;
+    const REFRESH_DELAY: Duration = Duration::from_millis(1200);
+    let deadline = tokio::time::Instant::now() + SKIN_TIMEOUT;
+    let mut last: Option<Skin> = None;
+    let mut refresh_left = REFRESH_CHECKS;
+    loop {
+        if tx.is_closed() {
+            return;
+        }
+        match fetch_skin_by_xuid(xuid).await {
+            Some(skin) => {
+                if last.as_ref() != Some(&skin) {
+                    last = Some(skin.clone());
+                    log::info!("floodgate: received skin by xuid {xuid}");
+                    if tx.send(skin).is_err() {
+                        return;
+                    }
+                }
+                if refresh_left == 0 {
+                    return;
+                }
+                refresh_left -= 1;
+                tokio::time::sleep(REFRESH_DELAY).await;
+            }
+            None => {
+                if tokio::time::Instant::now() >= deadline {
+                    return;
+                }
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -332,6 +477,27 @@ mod tests {
         assert!(is_bedrock_player("play.example.com", floodgate));
         assert!(!is_bedrock_player("play.example.com", java));
         assert!(is_bedrock_player("play.example.com\0^Floodgate^>abc", java));
+        assert_eq!(floodgate_xuid(floodgate), Some(0x0009_01f1_b2c3_d4e5));
+        assert_eq!(floodgate_xuid(java), None);
+        assert_eq!(floodgate_xuid(0), None);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn reads_the_skin_subscription_from_the_handshake() {
+        let key = key();
+        let data = "1.0\0Steve\0123\07\0en_US\00\00\0127.0.0.1\0null\01\042\0code";
+        let encrypted = String::from_utf8(encrypt(&key, data)).unwrap();
+        let address = format!("play.example.com\0{encrypted}");
+        let subscription = skin_subscription(&key, &address).unwrap();
+        assert_eq!(subscription.subscribe_id, 42);
+        assert_eq!(subscription.verify_code, "code");
+
+        let unsubscribed = "1.0\0Steve\0123\07\0en_US\00\00\0127.0.0.1\0null\01\0-1\0null";
+        let encrypted = String::from_utf8(encrypt(&key, unsubscribed)).unwrap();
+        let address = format!("play.example.com\0{encrypted}");
+        assert_eq!(skin_subscription(&key, &address), None);
+        assert_eq!(skin_subscription(&key, "play.example.com"), None);
     }
 
     #[tuff_core::watchdog]

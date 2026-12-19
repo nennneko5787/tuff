@@ -981,6 +981,10 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 // A command before it runs. A listener may cancel it with
 // `cancel-event`.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_COMMAND (1ULL << 35)
+// A player completed an advancement (an achievement or goal with a
+// display), after its criteria were met and before its rewards and
+// chat announcement are handed out.
+#define TUFF_PLUGIN_TYPES_EVENT_KINDS_ADVANCEMENT_COMPLETED (1ULL << 36)
 
 typedef uint8_t tuff_plugin_types_direction_t;
 
@@ -1011,6 +1015,19 @@ typedef struct tuff_plugin_types_bed_sleep_t {
   tuff_plugin_types_block_pos_t   pos;
   plugin_string_t   dimension;
 } tuff_plugin_types_bed_sleep_t;
+
+// A player completed an advancement with a display.
+typedef struct tuff_plugin_types_advancement_t {
+  tuff_plugin_types_player_t   player;
+  // The advancement id, like `minecraft:story/mine_wood`.
+  plugin_string_t   id;
+  // The displayed title as plain text.
+  plugin_string_t   title;
+  // The displayed description as plain text.
+  plugin_string_t   description;
+  // The frame: `task`, `goal` or `challenge`.
+  plugin_string_t   frame;
+} tuff_plugin_types_advancement_t;
 
 // A click a player is making: starting to break a block, or using the
 // held item on one. `state` is the block as the client sees it, empty
@@ -2175,6 +2192,7 @@ typedef struct tuff_plugin_types_event_t {
     tuff_plugin_types_fake_damage_t     fake_hurt;
     tuff_plugin_types_bed_sleep_t     bed_sleep;
     tuff_plugin_types_chat_message_t     command;
+    tuff_plugin_types_advancement_t     advancement_completed;
   } val;
 } tuff_plugin_types_event_t;
 
@@ -2232,6 +2250,8 @@ typedef struct tuff_plugin_types_event_t {
 // runs. `message` is the whole line, arguments included. A
 // listener may cancel it with `cancel-event`.
 #define TUFF_PLUGIN_TYPES_EVENT_COMMAND 35
+// A player completed an advancement with a display.
+#define TUFF_PLUGIN_TYPES_EVENT_ADVANCEMENT_COMPLETED 36
 
 // A box in which the server stops changes that no player makes.
 // Each flag says whether that kind of change is allowed.
@@ -3563,6 +3583,8 @@ void tuff_plugin_types_chat_message_free(tuff_plugin_types_chat_message_t *ptr);
 void tuff_plugin_types_block_change_free(tuff_plugin_types_block_change_t *ptr);
 
 void tuff_plugin_types_bed_sleep_free(tuff_plugin_types_bed_sleep_t *ptr);
+
+void tuff_plugin_types_advancement_free(tuff_plugin_types_advancement_t *ptr);
 
 void tuff_plugin_types_click_free(tuff_plugin_types_click_t *ptr);
 

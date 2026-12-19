@@ -116,6 +116,9 @@ pub mod ev {
 
     /// `command` events, carrying a [`crate::types::ChatMessage`].
     pub struct Command;
+
+    /// `advancement-completed` events, carrying a [`crate::types::Advancement`].
+    pub struct AdvancementCompleted;
 }
 
 impl Case for ev::Join {
@@ -550,6 +553,18 @@ impl Case for ev::Command {
     }
 }
 
+impl Case for ev::AdvancementCompleted {
+    const KIND: EventKinds = EventKinds::ADVANCEMENT_COMPLETED;
+    type Payload = types::Advancement;
+
+    fn get(event: &Event) -> Option<&types::Advancement> {
+        match event {
+            Event::AdvancementCompleted(payload) => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 /// The kind flag of `event`.
 pub fn kind(event: &Event) -> EventKinds {
     match event {
@@ -589,6 +604,7 @@ pub fn kind(event: &Event) -> EventKinds {
         Event::FakeHurt(_) => EventKinds::FAKE_HURT,
         Event::BedSleep(_) => EventKinds::BED_SLEEP,
         Event::Command(_) => EventKinds::COMMAND,
+        Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
     }
 }
 
@@ -779,6 +795,12 @@ impl HasDimension for types::BedSleep {
 }
 
 impl HasPlayer for types::BedSleep {
+    fn player(&self) -> Option<&types::Player> {
+        Some(&self.player)
+    }
+}
+
+impl HasPlayer for types::Advancement {
     fn player(&self) -> Option<&types::Player> {
         Some(&self.player)
     }

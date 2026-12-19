@@ -988,7 +988,7 @@ async fn handle_login(
 
     let online_mode = *context.online_mode.borrow();
     let mut address = address;
-    let mut profile = if let Some(secret) = &context.velocity {
+    let profile = if let Some(secret) = &context.velocity {
         match crate::net::velocity::forwarded_identity(secret, &mut conn, &login_start.name).await?
         {
             Ok(forwarded) => {
@@ -1023,29 +1023,12 @@ async fn handle_login(
             properties: Vec::new(),
         }
     };
-    // A Floodgate (Bedrock) player's real skin is not in the Java profile the
-    // proxy forwards: fetch it from the upload service with the handshake's
-    // subscription and attach it as the `textures` property. This blocks the
-    // login briefly (bounded by `SKIN_TIMEOUT`) so the skin is present from the
-    // first player-info update rather than needing a later profile change.
-    if let Some(key) = &context.floodgate
-        && let Some(skin) = crate::floodgate::skin_from_handshake(
-            key,
-            &server_address,
-            crate::floodgate::SKIN_TIMEOUT,
-        )
-        .await
-    {
-        profile
-            .properties
-            .retain(|property| property.name != "textures");
-        profile.properties.push(crate::auth::ProfileProperty {
-            name: "textures".to_owned(),
-            value: skin.value,
-            signature: Some(skin.signature),
-        });
-    }
     let bedrock = crate::floodgate::is_bedrock_player(&server_address, profile.id);
+    let skin_subscription = context
+        .floodgate
+        .as_ref()
+        .and_then(|key| crate::floodgate::skin_subscription(key, &server_address));
+    let xuid = crate::floodgate::floodgate_xuid(profile.id);
     let user = NameAndId {
         uuid: profile.id,
         name: profile.name.clone(),
@@ -1055,6 +1038,12 @@ async fn handle_login(
         return Ok(None);
     }
     log::info!("{} logged in with UUID {:032x}", profile.name, profile.id);
+
+    // Start fetching a Bedrock player's skin concurrently with login. The
+    // upload service only receives the skin after Geyser sees LoginSuccess,
+    // so this must not block login: results are delivered once the player is
+    // in play and refresh their profile/entity there.
+    let skins = crate::floodgate::spawn_skin_fetch(skin_subscription, xuid);
 
     let threshold = context.world.network().compression_threshold;
     let options = if threshold >= 0 { 2 } else { 0 };
@@ -1075,7 +1064,8 @@ async fn handle_login(
     }
     conn.trace_state(ConnState::Configuration);
 
-    let client = configure(context, &mut conn, profile.id, bedrock).await?;
+    let mut client = configure(context, &mut conn, profile.id, bedrock).await?;
+    client.skins = skins;
     Ok(Some((conn, profile, client, address)))
 }
 
@@ -1260,6 +1250,8 @@ struct ClientDetails {
     language: String,
     brand: Option<String>,
     bedrock: bool,
+    /// A Bedrock player's skin results, delivered once the player is in play.
+    skins: Option<mpsc::UnboundedReceiver<crate::floodgate::Skin>>,
 }
 
 impl ClientDetails {
@@ -1409,6 +1401,7 @@ async fn play(
     // Unbounded: phase requests are rare and come from commands that must
     // not wait on a busy connection.
     let (phase, mut phases) = mpsc::unbounded_channel();
+    let mut pending_skins = client.skins.take();
     loop {
         // A fresh channel per stay in the world, so nothing queued for an
         // earlier stay can reach the client after it leaves play.
@@ -1433,6 +1426,27 @@ async fn play(
             }
         };
 
+        if let Some(mut skins) = pending_skins.take() {
+            // Deliver fetched Bedrock skins through the same path as Geyser's
+            // `floodgate:skin` plugin message; the session ignores duplicates
+            // and refreshes every viewer when the texture changes.
+            let packets = joined.packets.clone();
+            tokio::spawn(async move {
+                while let Some(skin) = skins.recv().await {
+                    let mut data = Vec::with_capacity(skin.value.len() + 1 + skin.signature.len());
+                    data.extend_from_slice(skin.value.as_bytes());
+                    data.push(0);
+                    data.extend_from_slice(skin.signature.as_bytes());
+                    let packet = play::Serverbound::CustomPayload {
+                        channel: "floodgate:skin".to_owned(),
+                        data: Bytes::from(data),
+                    };
+                    if packets.send(packet).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
         let (mut reader, mut writer) = conn.split();
         let (stop, stopped) = oneshot::channel::<()>();
         let name = profile.name.clone();
@@ -1457,12 +1471,26 @@ async fn play(
             }
             None
         });
-        let Reconfigure { hold, reply } = tokio::select! {
-            result = read_play_packets(&mut reader, &joined.packets, joined.player, &mut phases) => match result? {
-                Some(request) => request,
-                None => return Ok(()),
-            },
+        let read = tokio::select! {
+            result = read_play_packets(&mut reader, &joined.packets, joined.player, &mut phases) => result,
             _ = &mut writer_task => return Ok(()),
+        };
+        let Reconfigure { hold, reply } = match read {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                let _ = stop.send(());
+                if let Ok(Some(writer)) = writer_task.await {
+                    let _ = writer.close().await;
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                let _ = stop.send(());
+                if let Ok(Some(writer)) = writer_task.await {
+                    let _ = writer.close().await;
+                }
+                return Err(err);
+            }
         };
         let Joined {
             packets, mut done, ..

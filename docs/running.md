@@ -63,17 +63,26 @@ To let Bedrock players in through [Geyser](https://geysermc.org/) with
 [Floodgate](https://geysermc.org/download#floodgate):
 
 1. Run Geyser with `auth-type: floodgate` and forward it to this server.
-2. Optionally set `tuff.floodgate.enabled=true` and point
-   `tuff.floodgate.keyFile` at Floodgate's `key.pem` so tuff fetches the
-   Bedrock player's uploaded skin. Both are read at startup.
-3. For a Bedrock-facing proxy, keep this server's port reachable only from
+2. tuff recognises unlinked Floodgate UUIDs (`00000000-0000-0000-xxxx-...`),
+   looks up the uploaded skin from the Geyser global API by xuid and applies
+   it asynchronously after login (refreshing each viewer's player entry and
+   entity), so the real Bedrock skin shows in game without extra plugins.
+3. Optionally set `tuff.floodgate.enabled=true` and point
+   `tuff.floodgate.keyFile` at Floodgate's `key.pem` so tuff also reads the
+   Floodgate handshake and subscribes to the upload service directly for the
+   freshest skin on each login. Behind a Velocity/Floodgate proxy this needs
+   `send-floodgate-data: true` in Floodgate's `proxy-config.yml` so the
+   handshake reaches tuff; otherwise the xuid lookup above still works, and
+   any forwarded `floodgate:skin` plugin message is accepted too. These
+   settings are read at startup.
+4. For a Bedrock-facing proxy, keep this server's port reachable only from
    Geyser.
 
 tuff identifies Floodgate players from the handshake data (or the Floodgate
 UUID) and skips Java resource pack offers for them, since Bedrock clients
 cannot load Java packs; use Geyser's `packs/` directory or its resource pack
-settings for Bedrock packs. Floodgate authentication, skins without the
-upload key, and any proxy setup remain Geyser/Floodgate's responsibility.
+settings for Bedrock packs. Floodgate authentication and any proxy setup
+remain Geyser/Floodgate's responsibility.
 
 ## Restarting
 
