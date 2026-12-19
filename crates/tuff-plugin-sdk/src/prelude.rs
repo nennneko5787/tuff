@@ -5,7 +5,8 @@ pub use crate::background;
 pub use crate::command::{Ctx, Outcome, arg, argument, command, literal, parser};
 pub use crate::config::Setting;
 pub use crate::dimensions::{
-    ChunkBuilder, ContentBuilder, DimensionDef, GenArgs, ItemDef, Worldgen,
+    ChunkBuilder, ContentBuilder, DimensionDef, GenArgs, ItemDef, RecipeResult, ShapedRecipe,
+    ShapelessRecipe, Worldgen,
 };
 pub use crate::events::{
     ev, intercept_click, intercept_inventory, intercept_item, intercept_state, listen, on,

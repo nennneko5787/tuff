@@ -94,6 +94,12 @@ fn items(session: &PlayerSession) -> Items {
         held: slots[Inventory::hotbar_slot(session.inventory.selected())]
             .as_ref()
             .map(named),
+        held_snbt: slots[Inventory::hotbar_slot(session.inventory.selected())]
+            .as_ref()
+            .map(|stack| {
+                tuff_nbt::Tag::Compound(tuff_item::item::ItemSnapshot::of(stack).to_nbt())
+                    .to_string()
+            }),
         slots: slots
             .iter()
             .enumerate()

@@ -83,3 +83,18 @@ pub fn set_respawn_point(
     host::set_respawn_point(uuid_of(uuid)?, dimension, pos, Rotation { yaw, pitch })
         .map_err(WorldError::from)
 }
+
+/// Clears the player's respawn point, as if no bed or spawn point were set.
+pub fn clear_respawn_point(uuid: &str) -> Result<(), WorldError> {
+    host::clear_respawn_point(uuid_of(uuid)?).map_err(WorldError::from)
+}
+
+/// Scales all damage `uuid` deals to mobs and players; 1 restores normal.
+pub fn set_outgoing_damage_scale(uuid: &str, scale: f32) -> Result<(), WorldError> {
+    host::set_outgoing_damage_scale(uuid_of(uuid)?, scale).map_err(WorldError::from)
+}
+
+/// Scales all damage `uuid` takes; 0 makes hits miss entirely, 1 restores normal.
+pub fn set_incoming_damage_scale(uuid: &str, scale: f32) -> Result<(), WorldError> {
+    host::set_incoming_damage_scale(uuid_of(uuid)?, scale).map_err(WorldError::from)
+}

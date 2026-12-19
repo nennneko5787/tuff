@@ -126,7 +126,7 @@ pub use bindings::tuff::plugin::host;
 #[cfg(not(feature = "raw-abi"))]
 use bindings::tuff::plugin::host;
 pub use bindings::tuff::plugin::types;
-pub use dimensions::{ContentBuilder, Worldgen};
+pub use dimensions::{ContentBuilder, RecipeResult, ShapedRecipe, ShapelessRecipe, Worldgen};
 pub use exec::{sleep, spawn};
 pub use reply::Replier;
 
@@ -146,6 +146,7 @@ pub fn no_content() -> Content {
         entities: Vec::new(),
         assets: Vec::new(),
         recipes: Vec::new(),
+        crafting_recipes: Vec::new(),
         advancements: Vec::new(),
     }
 }

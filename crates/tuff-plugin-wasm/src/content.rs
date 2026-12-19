@@ -12,7 +12,10 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use bytes::Bytes;
-use tuff_core::custom::provided::{self, ContentProvider, DataFile, ProvidedContent};
+use tuff_core::custom::provided::{
+    self, ContentProvider, CraftedRecipe, CraftedRecipeKind, CraftedRecipeOutput, DataFile,
+    ProvidedContent,
+};
 use tuff_core::custom::{AssetSet, CustomEntityDef, CustomItemDef, EntityPart};
 use tuff_core::world::custom_dimension::ProviderContext;
 use tuff_item::item::Components;
@@ -195,6 +198,16 @@ fn convert(manifest: &Manifest, policy: &Policy, decl: ContentDecl) -> ProvidedC
             }
         }
     }
+    for recipe in decl.crafting_recipes {
+        if !filter.granted(&recipe.id) {
+            continue;
+        }
+        let id = recipe.id.clone();
+        match structured_recipe(recipe) {
+            Ok(recipe) => content.crafted_recipes.push(recipe),
+            Err(why) => filter.bad("recipe", &id, &why),
+        }
+    }
     for namespace in &filter.denied {
         log::warn!(
             "plugin {} declares content in namespace {namespace} but was not granted it; grant \
@@ -223,6 +236,45 @@ fn entity_parts(parts: &[bindings::types::PartDecl]) -> Result<Vec<EntityPart>, 
             Ok(EntityPart::new(kind, data))
         })
         .collect()
+}
+
+fn structured_recipe(recipe: bindings::types::CraftingRecipe) -> Result<CraftedRecipe, String> {
+    let kind = match recipe.kind {
+        bindings::types::RecipeKind::Shaped(shaped) => {
+            let mut key = Vec::with_capacity(shaped.key.len());
+            for entry in shaped.key {
+                let mut chars = entry.symbol.chars();
+                let (Some(symbol), None) = (chars.next(), chars.next()) else {
+                    return Err(format!(
+                        "key symbol {:?} is not one character",
+                        entry.symbol
+                    ));
+                };
+                if symbol == ' ' {
+                    return Err("' ' is a reserved symbol".to_owned());
+                }
+                key.push((symbol, entry.ingredient));
+            }
+            CraftedRecipeKind::Shaped {
+                pattern: shaped.pattern,
+                key,
+            }
+        }
+        bindings::types::RecipeKind::Shapeless(shapeless) => CraftedRecipeKind::Shapeless {
+            ingredients: shapeless.ingredients,
+        },
+    };
+    Ok(CraftedRecipe {
+        id: recipe.id,
+        kind,
+        result: CraftedRecipeOutput {
+            id: recipe.output.id,
+            count: recipe.output.count,
+            components: recipe.output.components,
+        },
+        category: recipe.category,
+        group: recipe.group,
+    })
 }
 
 fn custom_item(item: &bindings::types::ItemDecl) -> Result<CustomItemDef, String> {

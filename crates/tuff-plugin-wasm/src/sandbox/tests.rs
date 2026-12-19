@@ -765,6 +765,7 @@ fn locations_world_calls_and_messages_without_a_world() {
     assert_eq!(state.host_acting_inventory(), Ok(None));
     state.caller.as_mut().unwrap().items = Some(Items {
         held: Some(("minecraft:stick".into(), 1, Vec::new())),
+        held_snbt: Some("{id:\"minecraft:stick\",count:1}".into()),
         slots: vec![(36, "minecraft:stick".into(), 1, Vec::new())],
         stacks: Vec::new(),
     });
@@ -787,6 +788,7 @@ fn acting_inventory_reports_enchantments() {
             1,
             vec![("minecraft:silk_touch".into(), 1)],
         )),
+        held_snbt: None,
         slots: vec![
             (
                 36,

@@ -34,6 +34,7 @@ fn gems() -> Vec<u8> {
                 "result":{"id":"minecraft:redstone_block"}}"#
                 .into(),
         }],
+        crafting_recipes: Vec::new(),
         advancements: vec![DataFile {
             id: "gems:found_ruby".into(),
             json: r#"{"criteria":{"has":{"trigger":"minecraft:inventory_changed",
@@ -154,6 +155,7 @@ fn awarder() -> Vec<u8> {
         entities: Vec::new(),
         assets: Vec::new(),
         recipes: Vec::new(),
+        crafting_recipes: Vec::new(),
         advancements: vec![DataFile {
             id: "gems:found_ruby".into(),
             json: r#"{"criteria":{"has":{"trigger":"gems:cut"}}}"#.into(),

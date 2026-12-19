@@ -432,6 +432,19 @@ impl State {
             }))
     }
 
+    pub(in crate::sandbox) fn host_acting_held_item_snbt(
+        &mut self,
+    ) -> value::Result<Option<String>> {
+        if !self.group_granted(Kind::PlayerRead) {
+            return Ok(None);
+        }
+        Ok(self
+            .acting()
+            .ok()
+            .and_then(|p| p.items.as_ref())
+            .and_then(|items| items.held_snbt.clone()))
+    }
+
     pub(in crate::sandbox) fn host_advancement_grant(
         &mut self,
         player: Uuid,
@@ -749,6 +762,60 @@ impl State {
                 pitch: rotation.pitch,
             };
             self.queue_player_op(player, op)
+        })())
+    }
+
+    pub(in crate::sandbox) fn host_clear_respawn_point(
+        &mut self,
+        player: Uuid,
+    ) -> value::Result<Result<(), WorldError>> {
+        if !self.group_granted(Kind::PlayerWrite) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        Ok(self.queue_player_op(player, crate::player_state::PlayerOp::ClearSpawnPoint))
+    }
+
+    pub(in crate::sandbox) fn host_set_outgoing_damage_scale(
+        &mut self,
+        player: Uuid,
+        scale: f32,
+    ) -> value::Result<Result<(), WorldError>> {
+        if !self.group_granted(Kind::PlayerWrite) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        Ok((|| {
+            if !scale.is_finite() || scale < 0.0 {
+                return Err(WorldError::InvalidState);
+            }
+            if self.effects.guard.len() >= abi::MAX_GUARD_OPS {
+                return Err(WorldError::OverBudget);
+            }
+            self.effects
+                .guard
+                .push(crate::guard::Op::OutgoingDamage(uuid_of(player), scale));
+            Ok(())
+        })())
+    }
+
+    pub(in crate::sandbox) fn host_set_incoming_damage_scale(
+        &mut self,
+        player: Uuid,
+        scale: f32,
+    ) -> value::Result<Result<(), WorldError>> {
+        if !self.group_granted(Kind::PlayerWrite) {
+            return Ok(Err(WorldError::NotGranted));
+        }
+        Ok((|| {
+            if !scale.is_finite() || scale < 0.0 {
+                return Err(WorldError::InvalidState);
+            }
+            if self.effects.guard.len() >= abi::MAX_GUARD_OPS {
+                return Err(WorldError::OverBudget);
+            }
+            self.effects
+                .guard
+                .push(crate::guard::Op::IncomingDamage(uuid_of(player), scale));
+            Ok(())
         })())
     }
 }

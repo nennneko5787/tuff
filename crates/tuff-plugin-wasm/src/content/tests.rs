@@ -7,7 +7,8 @@ use tuff_storage::sqlite::SqliteBackend;
 use super::*;
 use crate::manifest;
 use crate::wit::bindings::types::{
-    AssetDecl, AssetFile, DataFile as WitFile, EntityDecl, ItemDecl, PartDecl,
+    AssetDecl, AssetFile, CraftingRecipe, DataFile as WitFile, EntityDecl, ItemDecl, PartDecl,
+    RecipeKey, RecipeKind, RecipeOutput, ShapedRecipe,
 };
 use crate::wit::canon::Value;
 use crate::wit::testing::{self, Data, export};
@@ -59,6 +60,29 @@ fn decl() -> ContentDecl {
             }],
         }],
         recipes: vec![file("mine:ruby", "{}"), file("minecraft:stick", "{}")],
+        crafting_recipes: vec![CraftingRecipe {
+            id: "mine:ruby_frame".into(),
+            kind: RecipeKind::Shaped(ShapedRecipe {
+                pattern: vec!["RDR".into()],
+                key: vec![
+                    RecipeKey {
+                        symbol: "R".into(),
+                        ingredient: "mine:ruby".into(),
+                    },
+                    RecipeKey {
+                        symbol: "D".into(),
+                        ingredient: "minecraft:diamond".into(),
+                    },
+                ],
+            }),
+            output: RecipeOutput {
+                id: "mine:ruby".into(),
+                count: 1,
+                components: String::new(),
+            },
+            category: Some("building".into()),
+            group: None,
+        }],
         advancements: vec![file("mine:found", "{}")],
     }
 }
@@ -143,6 +167,18 @@ fn granted_content_is_converted_and_the_rest_left_out() {
     assert_eq!(content.assets[0].1.files[0].1.as_ref(), [1, 2, 3]);
     let recipes: Vec<_> = content.recipes.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(recipes, ["mine:ruby"]);
+    assert_eq!(content.crafted_recipes.len(), 1);
+    let crafted = &content.crafted_recipes[0];
+    assert_eq!(crafted.id, "mine:ruby_frame");
+    assert_eq!(
+        crafted.result.id, "mine:ruby",
+        "the structured recipe keeps its custom result"
+    );
+    assert!(matches!(
+        &crafted.kind,
+        CraftedRecipeKind::Shaped { pattern, key }
+            if pattern == &["RDR"] && key.len() == 2
+    ));
     assert_eq!(content.advancements[0].id, "mine:found");
 }
 

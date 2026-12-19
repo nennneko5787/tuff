@@ -425,6 +425,10 @@ impl PlayerSession {
                 });
                 self.reply(1, true, None)
             }
+            Directive::ClearSpawnPoint => {
+                let cleared = self.mode.respawn.take().is_some();
+                self.reply(1, cleared, None)
+            }
             Directive::Title(action) => {
                 match action {
                     TitleAction::Title(text) => self.send(&play::SetTitleText(&text)),

@@ -706,6 +706,60 @@ typedef struct tuff_plugin_types_data_file_t {
   plugin_string_t   json;
 } tuff_plugin_types_data_file_t;
 
+// The result of a structured crafting recipe.
+typedef struct tuff_plugin_types_recipe_output_t {
+  // The result item id, a vanilla item or a custom item from the same content.
+  plugin_string_t   id;
+  // Stack size, 1 to 99.
+  uint8_t   count;
+  // Data components as an SNBT compound keyed by component id; empty for none.
+  plugin_string_t   components;
+} tuff_plugin_types_recipe_output_t;
+
+typedef struct tuff_plugin_types_recipe_key_t {
+  // One-character pattern symbol.
+  plugin_string_t   symbol;
+  // An item id, a custom item id, or `#tag`.
+  plugin_string_t   ingredient;
+} tuff_plugin_types_recipe_key_t;
+
+typedef struct {
+  tuff_plugin_types_recipe_key_t *ptr;
+  size_t len;
+} tuff_plugin_types_list_recipe_key_t;
+
+typedef struct tuff_plugin_types_shaped_recipe_t {
+  // Rows of the pattern; spaces are empty cells. At most 3x3.
+  plugin_list_string_t   pattern;
+  tuff_plugin_types_list_recipe_key_t   key;
+} tuff_plugin_types_shaped_recipe_t;
+
+typedef struct tuff_plugin_types_shapeless_recipe_t {
+  // One to nine ingredients, each an item id, custom item id, or `#tag`.
+  plugin_list_string_t   ingredients;
+} tuff_plugin_types_shapeless_recipe_t;
+
+typedef struct tuff_plugin_types_recipe_kind_t {
+  uint8_t tag;
+  union {
+    tuff_plugin_types_shaped_recipe_t     shaped;
+    tuff_plugin_types_shapeless_recipe_t     shapeless;
+  } val;
+} tuff_plugin_types_recipe_kind_t;
+
+#define TUFF_PLUGIN_TYPES_RECIPE_KIND_SHAPED 0
+#define TUFF_PLUGIN_TYPES_RECIPE_KIND_SHAPELESS 1
+
+// A shaped or shapeless crafting recipe declared in code, without data pack JSON.
+typedef struct tuff_plugin_types_crafting_recipe_t {
+  plugin_string_t   id;
+  tuff_plugin_types_recipe_kind_t   kind;
+  tuff_plugin_types_recipe_output_t   output;
+  // `building`, `equipment`, `redstone`, or misc when none.
+  plugin_option_string_t   category;
+  plugin_option_string_t   group;
+} tuff_plugin_types_crafting_recipe_t;
+
 typedef struct {
   tuff_plugin_types_item_decl_t *ptr;
   size_t len;
@@ -726,6 +780,11 @@ typedef struct {
   size_t len;
 } tuff_plugin_types_list_data_file_t;
 
+typedef struct {
+  tuff_plugin_types_crafting_recipe_t *ptr;
+  size_t len;
+} tuff_plugin_types_list_crafting_recipe_t;
+
 // Everything a plugin adds at startup. Every id (and asset
 // namespace) must be in a namespace the owner granted with
 // `cap.content`.
@@ -736,6 +795,9 @@ typedef struct tuff_plugin_types_content_decl_t {
   // Recipes as data pack JSON. Shaped and shapeless crafting
   // recipes may name custom item ids as ingredients and result.
   tuff_plugin_types_list_data_file_t   recipes;
+  // Shaped and shapeless crafting recipes built in code; their
+  // ingredients and result may name custom item ids too.
+  tuff_plugin_types_list_crafting_recipe_t   crafting_recipes;
   // Advancements as data pack JSON; `rewards.recipes` unlocks
   // recipes in the recipe book.
   tuff_plugin_types_list_data_file_t   advancements;
@@ -3039,6 +3101,9 @@ extern bool tuff_plugin_host_acting_inventory(tuff_plugin_host_inventory_t *ret)
 // Every occupied slot of the acting player with components, as of the
 // start of the call; none when the call does not know it.
 extern bool tuff_plugin_host_acting_inventory_snbt(tuff_plugin_host_list_snbt_slot_t *ret);
+// The selected hotbar stack of the acting player as SNBT
+// (`{id, count, components}`); none when the call does not know it.
+extern bool tuff_plugin_host_acting_held_item_snbt(plugin_string_t *ret);
 // The live value of a declared setting; none for an undeclared key.
 extern bool tuff_plugin_host_config_get(plugin_string_t *key, tuff_plugin_host_config_value_t *ret);
 // Sets and saves a declared setting, as an owner would.
@@ -3259,6 +3324,17 @@ extern bool tuff_plugin_host_respawn_player(tuff_plugin_host_uuid_t *player, tuf
 // Queues setting a player's respawn point, forced as `/spawnpoint`
 // does, in `dimension`.
 extern bool tuff_plugin_host_set_respawn_point(tuff_plugin_host_uuid_t *player, plugin_string_t *dimension, tuff_plugin_host_block_pos_t *pos, tuff_plugin_host_rotation_t *rotation, tuff_plugin_host_world_error_t *err);
+// Queues clearing a player's respawn point, as if no bed or spawn
+// point had been set.
+extern bool tuff_plugin_host_clear_respawn_point(tuff_plugin_host_uuid_t *player, tuff_plugin_host_world_error_t *err);
+// Queues scaling all damage `player` deals (mob and player victims,
+// melee and projectiles) by `scale`; 0 cancels it, 1 restores normal.
+// Bounded like a damage filter scale and cleared when the plugin unloads.
+extern bool tuff_plugin_host_set_outgoing_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err);
+// Queues scaling all damage `player` takes by `scale`; 0 cancels hits
+// entirely (no knockback or hurt animation), 1 restores normal. Cleared
+// when the plugin unloads.
+extern bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err);
 // Makes dimension `key`, a key granted with `cap.dimension` (a grant
 // may end in `*`, such as `game:arena_*`), with the dimension type,
 // height, biomes and generator of the existing dimension `base`; the
@@ -3534,6 +3610,20 @@ void tuff_plugin_types_asset_decl_free(tuff_plugin_types_asset_decl_t *ptr);
 
 void tuff_plugin_types_data_file_free(tuff_plugin_types_data_file_t *ptr);
 
+void tuff_plugin_types_recipe_output_free(tuff_plugin_types_recipe_output_t *ptr);
+
+void tuff_plugin_types_recipe_key_free(tuff_plugin_types_recipe_key_t *ptr);
+
+void tuff_plugin_types_list_recipe_key_free(tuff_plugin_types_list_recipe_key_t *ptr);
+
+void tuff_plugin_types_shaped_recipe_free(tuff_plugin_types_shaped_recipe_t *ptr);
+
+void tuff_plugin_types_shapeless_recipe_free(tuff_plugin_types_shapeless_recipe_t *ptr);
+
+void tuff_plugin_types_recipe_kind_free(tuff_plugin_types_recipe_kind_t *ptr);
+
+void tuff_plugin_types_crafting_recipe_free(tuff_plugin_types_crafting_recipe_t *ptr);
+
 void tuff_plugin_types_list_item_decl_free(tuff_plugin_types_list_item_decl_t *ptr);
 
 void tuff_plugin_types_list_entity_decl_free(tuff_plugin_types_list_entity_decl_t *ptr);
@@ -3541,6 +3631,8 @@ void tuff_plugin_types_list_entity_decl_free(tuff_plugin_types_list_entity_decl_
 void tuff_plugin_types_list_asset_decl_free(tuff_plugin_types_list_asset_decl_t *ptr);
 
 void tuff_plugin_types_list_data_file_free(tuff_plugin_types_list_data_file_t *ptr);
+
+void tuff_plugin_types_list_crafting_recipe_free(tuff_plugin_types_list_crafting_recipe_t *ptr);
 
 void tuff_plugin_types_content_decl_free(tuff_plugin_types_content_decl_t *ptr);
 

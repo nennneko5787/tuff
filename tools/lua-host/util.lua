@@ -77,6 +77,31 @@ function M.trim(s)
     return string.sub(s, a, b)
 end
 
+-- Splits `s` on runs of spaces or tabs, dropping empty words.
+function M.words(s)
+    local out = {}
+    if s == nil then
+        return out
+    end
+    local n = string.len(s)
+    local buf = ""
+    for i = 1, n do
+        local ch = string.sub(s, i, i)
+        if ch == " " or ch == "\t" then
+            if buf ~= "" then
+                out[#out + 1] = buf
+                buf = ""
+            end
+        else
+            buf = buf .. ch
+        end
+    end
+    if buf ~= "" then
+        out[#out + 1] = buf
+    end
+    return out
+end
+
 -- Persistent store wrappers: a missing key reads as "".
 function M.get(key)
     local value = tuff.store.get(key)

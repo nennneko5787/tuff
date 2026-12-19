@@ -344,9 +344,6 @@ fn attacker_of(source: &DamageSource) -> Option<(u128, &'static str)> {
 fn player_scale(session: &PlayerSession, source: &DamageSource, report: bool) -> Option<f32> {
     let host = session.shared.services.get::<WasmHost>()?;
     let snapshot = host.snapshot();
-    if snapshot.damage_filters.is_empty() {
-        return None;
-    }
     let dimension = &session.shared.dimensions.get(session.dimension).key;
     let victim = Victim {
         uuid: session.profile.id,
@@ -357,15 +354,30 @@ fn player_scale(session: &PlayerSession, source: &DamageSource, report: bool) ->
         kind: source.kind.name,
         attacker: attacker_of(source),
     };
-    let scale = first_scale(&snapshot, &victim, &cause)?;
-    if report && host.listens(EventKinds::DAMAGE_FILTERED) {
+    let filter_scale = first_scale(&snapshot, &victim, &cause);
+    let outgoing = source
+        .attacker
+        .as_ref()
+        .filter(|attacker| attacker.is_player())
+        .map_or(1.0, |attacker| {
+            snapshot.guard.outgoing_damage_scale(attacker.uuid)
+        });
+    let incoming = snapshot.guard.incoming_damage_scale(victim.uuid);
+    if filter_scale.is_none() && outgoing == 1.0 && incoming == 1.0 {
+        return None;
+    }
+    let scale = filter_scale.unwrap_or(1.0) * outgoing * incoming;
+    if report
+        && let Some(filter_scale) = filter_scale
+        && host.listens(EventKinds::DAMAGE_FILTERED)
+    {
         let who = player(session);
         host.event(
             Event::DamageFiltered(DamageFiltered {
                 victim: DamageVictim::Player(who.to_wit()),
                 damage_type: source.kind.name.to_owned(),
                 attacker: source.attacker.as_ref().map(|a| uuid(a.uuid)),
-                scale,
+                scale: filter_scale,
             }),
             Some(who),
         );
@@ -407,14 +419,22 @@ impl RegionHooks for Damage {
             dimension: &world.dimension_info().key,
             at: base.position,
         };
+        let outgoing = attacker
+            .filter(|(_, kind)| *kind == EntityType::Player)
+            .map_or(1.0, |(uuid, _)| snapshot.guard.outgoing_damage_scale(uuid));
+        let incoming = snapshot.guard.incoming_damage_scale(victim.uuid);
         let cause = Cause {
             kind: kind.name,
             attacker: attacker.map(|(uuid, kind)| (uuid, kind.name())),
         };
-        let Some(scale) = first_scale(&snapshot, &victim, &cause) else {
+        let filter_scale = first_scale(&snapshot, &victim, &cause);
+        if filter_scale.is_none() && outgoing == 1.0 && incoming == 1.0 {
             return 1.0;
-        };
-        if host.listens(EventKinds::DAMAGE_FILTERED) {
+        }
+        let scale = filter_scale.unwrap_or(1.0) * outgoing * incoming;
+        if let Some(filter_scale) = filter_scale
+            && host.listens(EventKinds::DAMAGE_FILTERED)
+        {
             host.event(
                 Event::DamageFiltered(DamageFiltered {
                     victim: DamageVictim::Entity(DamagedEntity {
@@ -423,7 +443,7 @@ impl RegionHooks for Damage {
                     }),
                     damage_type: kind.name.to_owned(),
                     attacker: attacker.map(|(id, _)| uuid(id)),
-                    scale,
+                    scale: filter_scale,
                 }),
                 None,
             );

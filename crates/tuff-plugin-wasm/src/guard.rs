@@ -160,6 +160,8 @@ pub enum Op {
     AddChange(u32, ChangeBox),
     RemoveRule(u32),
     Team(u128, Option<String>),
+    OutgoingDamage(u128, f32),
+    IncomingDamage(u128, f32),
 }
 
 /// What an event comes with for the `acting-*` imports.
@@ -258,6 +260,8 @@ pub struct Owned {
     rules: BTreeMap<u32, Active>,
     changes: BTreeMap<u32, ChangeBox>,
     teams: HashMap<u128, String>,
+    outgoing_damage: HashMap<u128, f32>,
+    incoming_damage: HashMap<u128, f32>,
 }
 
 impl Owned {
@@ -290,6 +294,20 @@ impl Owned {
                 Op::Team(player, None) => {
                     self.teams.remove(&player);
                 }
+                Op::OutgoingDamage(player, scale) => {
+                    if scale == 1.0 {
+                        self.outgoing_damage.remove(&player);
+                    } else {
+                        self.outgoing_damage.insert(player, scale);
+                    }
+                }
+                Op::IncomingDamage(player, scale) => {
+                    if scale == 1.0 {
+                        self.incoming_damage.remove(&player);
+                    } else {
+                        self.incoming_damage.insert(player, scale);
+                    }
+                }
             }
         }
         changed
@@ -305,6 +323,10 @@ pub struct Published {
     pub rules: Vec<Active>,
     pub changes: Vec<ChangeBox>,
     pub teams: Vec<HashMap<u128, String>>,
+    /// Per-player outgoing damage scale, product of every plugin's value.
+    pub outgoing_damage: HashMap<u128, f32>,
+    /// Per-player incoming damage scale, product of every plugin's value.
+    pub incoming_damage: HashMap<u128, f32>,
 }
 
 impl Published {
@@ -319,8 +341,29 @@ impl Published {
             if !owned.teams.is_empty() {
                 published.teams.push(owned.teams.clone());
             }
+            for (&player, &scale) in &owned.outgoing_damage {
+                *published.outgoing_damage.entry(player).or_insert(1.0) *= scale;
+            }
+            for (&player, &scale) in &owned.incoming_damage {
+                *published.incoming_damage.entry(player).or_insert(1.0) *= scale;
+            }
         }
         published
+    }
+
+    /// The multiplier on damage `player` deals; 1.0 when none is set.
+    pub fn outgoing_damage_scale(&self, player: u128) -> f32 {
+        self.outgoing_damage.get(&player).copied().unwrap_or(1.0)
+    }
+
+    /// The multiplier on damage `player` takes; 1.0 when none is set.
+    pub fn incoming_damage_scale(&self, player: u128) -> f32 {
+        self.incoming_damage.get(&player).copied().unwrap_or(1.0)
+    }
+
+    /// Whether any outgoing or incoming damage scale is set.
+    pub fn has_damage_scales(&self) -> bool {
+        !self.outgoing_damage.is_empty() || !self.incoming_damage.is_empty()
     }
 
     /// Whether some plugin has `a` and `b` in the same team.
@@ -849,6 +892,35 @@ mod tests {
         let pos = BlockPos::new(1, 1, 1);
         assert!(!guard.may_place(OVERWORLD, pos));
         assert!(!guard.may_break(OVERWORLD, pos, "minecraft:white_wool", Some(2)));
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn damage_scales_multiply_across_plugins_and_reset() {
+        let mut serial = 0;
+        let mut a = Owned::default();
+        a.apply(
+            vec![Op::OutgoingDamage(1, 0.1), Op::IncomingDamage(2, 0.0)],
+            &mut serial,
+        );
+        let published = Published::build([&a].into_iter(), serial);
+        assert!((published.outgoing_damage_scale(1) - 0.1).abs() < f32::EPSILON);
+        assert_eq!(published.incoming_damage_scale(2), 0.0);
+        assert_eq!(published.outgoing_damage_scale(9), 1.0);
+        assert_eq!(published.incoming_damage_scale(9), 1.0);
+        let mut b = Owned::default();
+        b.apply(vec![Op::OutgoingDamage(1, 0.5)], &mut serial);
+        let published = Published::build([&a, &b].into_iter(), serial);
+        assert!((published.outgoing_damage_scale(1) - 0.05).abs() < f32::EPSILON);
+        a.apply(
+            vec![Op::OutgoingDamage(1, 1.0), Op::IncomingDamage(2, 1.0)],
+            &mut serial,
+        );
+        let published = Published::build([&a, &b].into_iter(), serial);
+        assert!((published.outgoing_damage_scale(1) - 0.5).abs() < f32::EPSILON);
+        assert_eq!(published.incoming_damage_scale(2), 1.0);
+        b.apply(vec![Op::OutgoingDamage(1, 1.0)], &mut serial);
+        assert!(!Published::build([&a, &b].into_iter(), serial).has_damage_scales());
     }
 
     #[tuff_core::watchdog]

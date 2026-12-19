@@ -135,6 +135,8 @@ pub type Enchants = Vec<(String, i32)>;
 pub struct Items {
     /// The selected hotbar slot's stack: item id and count.
     pub held: Option<(String, u8, Enchants)>,
+    /// The selected hotbar slot's whole stack as SNBT.
+    pub held_snbt: Option<String>,
     /// Every occupied slot: its index, item id, count and enchantments.
     pub slots: Vec<(u8, String, u8, Enchants)>,
     /// Every occupied slot's whole stack.
@@ -987,6 +989,26 @@ impl Imports for State {
         State::host_set_respawn_point(self, player, dimension, pos, rotation)
     }
 
+    fn host_clear_respawn_point(&mut self, player: Uuid) -> value::Result<Result<(), WorldError>> {
+        State::host_clear_respawn_point(self, player)
+    }
+
+    fn host_set_outgoing_damage_scale(
+        &mut self,
+        player: Uuid,
+        scale: f32,
+    ) -> value::Result<Result<(), WorldError>> {
+        State::host_set_outgoing_damage_scale(self, player, scale)
+    }
+
+    fn host_set_incoming_damage_scale(
+        &mut self,
+        player: Uuid,
+        scale: f32,
+    ) -> value::Result<Result<(), WorldError>> {
+        State::host_set_incoming_damage_scale(self, player, scale)
+    }
+
     fn host_declare_permission(
         &mut self,
         node: &str,
@@ -1223,6 +1245,10 @@ impl Imports for State {
 
     fn host_has_permission(&mut self, node: &str) -> value::Result<Option<bool>> {
         State::host_has_permission(self, node)
+    }
+
+    fn host_acting_held_item_snbt(&mut self) -> value::Result<Option<String>> {
+        State::host_acting_held_item_snbt(self)
     }
 
     fn host_acting_inventory(&mut self) -> value::Result<Option<Inventory>> {

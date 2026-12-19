@@ -330,6 +330,18 @@ impl ContentBuilder {
         self
     }
 
+    /// Adds a structured shaped crafting recipe, without data pack JSON.
+    pub fn shaped_recipe(mut self, recipe: ShapedRecipe) -> Self {
+        self.c().crafting_recipes.push(recipe.into());
+        self
+    }
+
+    /// Adds a structured shapeless crafting recipe, without data pack JSON.
+    pub fn shapeless_recipe(mut self, recipe: ShapelessRecipe) -> Self {
+        self.c().crafting_recipes.push(recipe.into());
+        self
+    }
+
     pub fn advancement(mut self, id: &str, json: impl Into<String>) -> Self {
         self.c().advancements.push(DataFile {
             id: id.into(),
@@ -346,6 +358,147 @@ impl ContentBuilder {
 impl From<ContentBuilder> for Content {
     fn from(b: ContentBuilder) -> Self {
         b.build()
+    }
+}
+
+/// A structured recipe's result: item id, count and data components SNBT.
+#[derive(Clone, Debug)]
+pub struct RecipeResult {
+    item: String,
+    count: u8,
+    components: String,
+}
+
+impl RecipeResult {
+    pub fn new(item: &str, count: u8) -> Self {
+        Self {
+            item: item.into(),
+            count,
+            components: String::new(),
+        }
+    }
+
+    /// Extra data components as an SNBT compound keyed by component id.
+    pub fn components(mut self, snbt: &str) -> Self {
+        self.components = snbt.into();
+        self
+    }
+}
+
+impl From<RecipeResult> for crate::types::RecipeOutput {
+    fn from(result: RecipeResult) -> Self {
+        Self {
+            id: result.item,
+            count: result.count,
+            components: result.components,
+        }
+    }
+}
+
+/// A shaped crafting recipe built in code (no data pack JSON).
+#[derive(Clone, Debug)]
+pub struct ShapedRecipe {
+    id: String,
+    pattern: Vec<String>,
+    key: Vec<crate::types::RecipeKey>,
+    result: RecipeResult,
+    category: Option<String>,
+    group: Option<String>,
+}
+
+impl ShapedRecipe {
+    /// `pattern` rows use `.key(symbol, ingredient)`; spaces are empty.
+    pub fn new(id: &str, pattern: &[&str], result: RecipeResult) -> Self {
+        Self {
+            id: id.into(),
+            pattern: pattern.iter().map(|row| (*row).into()).collect(),
+            key: Vec::new(),
+            result,
+            category: None,
+            group: None,
+        }
+    }
+
+    /// Binds one-character `symbol` to an item id, custom item id or `#tag`.
+    pub fn key(mut self, symbol: char, ingredient: &str) -> Self {
+        self.key.push(crate::types::RecipeKey {
+            symbol: symbol.to_string(),
+            ingredient: ingredient.into(),
+        });
+        self
+    }
+
+    /// `building`, `equipment`, `redstone` or `misc`.
+    pub fn category(mut self, category: &str) -> Self {
+        self.category = Some(category.into());
+        self
+    }
+
+    pub fn group(mut self, group: &str) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+}
+
+impl From<ShapedRecipe> for crate::types::CraftingRecipe {
+    fn from(recipe: ShapedRecipe) -> Self {
+        Self {
+            id: recipe.id,
+            kind: crate::types::RecipeKind::Shaped(crate::types::ShapedRecipe {
+                pattern: recipe.pattern,
+                key: recipe.key,
+            }),
+            output: recipe.result.into(),
+            category: recipe.category,
+            group: recipe.group,
+        }
+    }
+}
+
+/// A shapeless crafting recipe built in code (no data pack JSON).
+#[derive(Clone, Debug)]
+pub struct ShapelessRecipe {
+    id: String,
+    ingredients: Vec<String>,
+    result: RecipeResult,
+    category: Option<String>,
+    group: Option<String>,
+}
+
+impl ShapelessRecipe {
+    /// One to nine ingredient ids (vanilla, custom, or `#tag`).
+    pub fn new(id: &str, ingredients: &[&str], result: RecipeResult) -> Self {
+        Self {
+            id: id.into(),
+            ingredients: ingredients.iter().map(|item| (*item).into()).collect(),
+            result,
+            category: None,
+            group: None,
+        }
+    }
+
+    pub fn category(mut self, category: &str) -> Self {
+        self.category = Some(category.into());
+        self
+    }
+
+    pub fn group(mut self, group: &str) -> Self {
+        self.group = Some(group.into());
+        self
+    }
+}
+
+impl From<ShapelessRecipe> for crate::types::CraftingRecipe {
+    fn from(recipe: ShapelessRecipe) -> Self {
+        Self {
+            id: recipe.id,
+            kind: crate::types::RecipeKind::Shapeless(crate::types::ShapelessRecipe {
+                ingredients: recipe.ingredients,
+            }),
+            output: recipe.result.into(),
+            category: recipe.category,
+            group: recipe.group,
+        }
     }
 }
 
@@ -455,10 +608,29 @@ mod tests {
             .item(ItemDef::new("p:ruby", "minecraft:emerald").model("p:ruby"))
             .entity("p:e", "minecraft:zombie")
             .recipe("p:r", "{}")
+            .shaped_recipe(
+                ShapedRecipe::new(
+                    "p:frame",
+                    &["RDR", "DBD", "RDR"],
+                    RecipeResult::new("minecraft:white_bed", 1).components("{}"),
+                )
+                .key('R', "p:ruby")
+                .key('D', "minecraft:diamond")
+                .key('B', "minecraft:white_bed")
+                .category("building"),
+            )
+            .shapeless_recipe(ShapelessRecipe::new(
+                "p:shapeless",
+                &["p:ruby", "minecraft:stick"],
+                RecipeResult::new("minecraft:stick", 1),
+            ))
             .build();
         assert_eq!(c.items.len(), 1);
         assert_eq!(c.entities[0].stand_in, "minecraft:zombie");
         assert_eq!(c.recipes.len(), 1);
+        assert_eq!(c.crafting_recipes.len(), 2);
+        assert_eq!(c.crafting_recipes[0].id, "p:frame");
+        assert_eq!(c.crafting_recipes[1].id, "p:shapeless");
         assert!(ContentBuilder::new().build().items.is_empty());
     }
 }

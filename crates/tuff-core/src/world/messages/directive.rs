@@ -164,6 +164,8 @@ pub enum Directive {
         yaw: f32,
         pitch: f32,
     },
+    /// Forget the player's spawn point (a bed, anchor or `/spawnpoint`).
+    ClearSpawnPoint,
     Title(TitleAction),
     /// A custom payload packet for the client.
     Payload {

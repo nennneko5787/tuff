@@ -25,7 +25,9 @@ use crate::world::advancement::{Advancements, Overlay, OverlayFile};
 use crate::world::crafting::{self, DataRecipes, Recipe, RecipeSet};
 use crate::world::custom_dimension::ProviderContext;
 use tuff_datapack::tags::TagSet;
+use tuff_item::item::{Components, ItemStack, MintReason};
 use tuff_item::load::LoadError;
+use tuff_nbt::Tag;
 
 /// Adds custom content to every world. Asked once per world start.
 pub trait ContentProvider: Send + Sync {
@@ -44,6 +46,40 @@ pub struct DataFile {
     pub json: String,
 }
 
+/// The output of a structured crafting recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftedRecipeOutput {
+    /// A vanilla item id or a custom item id.
+    pub id: String,
+    /// Stack size, 1 to 99.
+    pub count: u8,
+    /// Data components as an SNBT compound; empty for none.
+    pub components: String,
+}
+
+/// The shape of a structured crafting recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CraftedRecipeKind {
+    Shaped {
+        pattern: Vec<String>,
+        /// Symbol and ingredient (item id, custom item id, or `#tag`).
+        key: Vec<(char, String)>,
+    },
+    Shapeless {
+        ingredients: Vec<String>,
+    },
+}
+
+/// A shaped or shapeless crafting recipe declared in code, without JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CraftedRecipe {
+    pub id: String,
+    pub kind: CraftedRecipeKind,
+    pub result: CraftedRecipeOutput,
+    pub category: Option<String>,
+    pub group: Option<String>,
+}
+
 /// What one owner (a feature) adds.
 #[derive(Debug, Clone, Default)]
 pub struct ProvidedContent {
@@ -55,6 +91,8 @@ pub struct ProvidedContent {
     pub assets: Vec<(String, AssetSet)>,
     /// Recipes as data pack JSON, by recipe id.
     pub recipes: Vec<DataFile>,
+    /// Structured crafting recipes built in code.
+    pub crafted_recipes: Vec<CraftedRecipe>,
     /// Advancements as data pack JSON, by advancement id.
     pub advancements: Vec<DataFile>,
 }
@@ -65,6 +103,7 @@ impl ProvidedContent {
             && self.entities.is_empty()
             && self.assets.is_empty()
             && self.recipes.is_empty()
+            && self.crafted_recipes.is_empty()
             && self.advancements.is_empty()
     }
 }
@@ -212,6 +251,16 @@ pub fn merge(
                     added.insert(Frozen::from(file.id.clone()), recipe);
                 }
                 Err(err) => log::error!("recipe {} of {} left out: {err}", file.id, content.owner),
+            }
+        }
+        for decl in &content.crafted_recipes {
+            match crafted_recipe(decl, &custom, &tags) {
+                Ok(recipe) => {
+                    added.insert(Frozen::from(decl.id.clone()), recipe);
+                }
+                Err(err) => {
+                    log::error!("recipe {} of {} left out: {err}", decl.id, content.owner)
+                }
             }
         }
         files.extend(content.advancements.iter().map(|file| OverlayFile {
@@ -421,6 +470,116 @@ fn shapeless(
     recipe.category = category(object);
     recipe.group = group(object);
     Ok(Arc::new(recipe))
+}
+
+/// Builds a structured crafting recipe without JSON: shaped or shapeless,
+/// with vanilla or custom item ingredients and results.
+fn crafted_recipe(
+    decl: &CraftedRecipe,
+    custom: &CustomContent,
+    tags: &TagSet,
+) -> Result<Arc<dyn Recipe>, String> {
+    let result = crafted_result(&decl.result, custom)?;
+    let name = leak(&decl.id);
+    let category = crafting_category(decl.category.as_deref());
+    let group = decl
+        .group
+        .as_deref()
+        .filter(|group| !group.is_empty())
+        .map(leak);
+    match &decl.kind {
+        CraftedRecipeKind::Shaped { pattern, key } => {
+            let rows: Vec<&str> = pattern.iter().map(String::as_str).collect();
+            let mut parsed_key = Vec::with_capacity(key.len());
+            for (symbol, ingredient) in key {
+                if *symbol == ' ' {
+                    return Err("' ' is a reserved pattern symbol".to_owned());
+                }
+                parsed_key.push((*symbol, crafted_ingredient(ingredient, custom, tags)?));
+            }
+            let mut recipe = CustomShaped::new(name, &rows, &parsed_key, result)
+                .ok_or("the pattern is empty, over 3x3, uneven or names a missing symbol")?;
+            recipe.category = category;
+            recipe.group = group;
+            Ok(Arc::new(recipe))
+        }
+        CraftedRecipeKind::Shapeless { ingredients } => {
+            if !(1..=9).contains(&ingredients.len()) {
+                return Err(format!(
+                    "a shapeless recipe takes 1 to 9 ingredients, not {}",
+                    ingredients.len()
+                ));
+            }
+            let parsed = ingredients
+                .iter()
+                .map(|ingredient| crafted_ingredient(ingredient, custom, tags))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut recipe = CustomShapeless::new(name, parsed, result);
+            recipe.category = category;
+            recipe.group = group;
+            Ok(Arc::new(recipe))
+        }
+    }
+}
+
+fn crafted_ingredient(
+    value: &str,
+    custom: &CustomContent,
+    tags: &TagSet,
+) -> Result<CustomIngredient, String> {
+    if let Some(def) = custom.item(value) {
+        return Ok(CustomIngredient::custom(def));
+    }
+    tuff_datapack::recipe::ingredient(&Value::String(value.to_owned()), tags)
+        .map(CustomIngredient::Item)
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "crafting-style result (crafted_result)"
+)]
+fn crafted_result(
+    output: &CraftedRecipeOutput,
+    custom: &CustomContent,
+) -> Result<ItemStack, String> {
+    if !(1..=99).contains(&output.count) {
+        return Err("result count must be 1 to 99".to_owned());
+    }
+    if let Some(def) = custom.item(&output.id) {
+        return Ok(def.stack(output.count));
+    }
+    let id = if output.id.contains(':') {
+        output.id.clone()
+    } else {
+        format!("minecraft:{}", output.id)
+    };
+    let item = Item::from_name(&id)
+        .filter(|item| *item != Item::Air)
+        .ok_or_else(|| format!("unknown result item {id}"))?;
+    let components: Components<tuff_item::item::Picture> = if output.components.trim().is_empty() {
+        Components::default()
+    } else {
+        let tag = Tag::from_snbt(&output.components).map_err(|err| err.to_string())?;
+        let compound = tag
+            .as_compound()
+            .ok_or("the result components are not a compound")?;
+        Components::from_nbt(compound)
+    };
+    Ok(ItemStack::mint_with(
+        item,
+        output.count,
+        &components,
+        MintReason::Crafting,
+    ))
+}
+
+fn crafting_category(name: Option<&str>) -> RecipeBookCategory {
+    match name {
+        Some("building") => RecipeBookCategory::CraftingBuildingBlocks,
+        Some("equipment") => RecipeBookCategory::CraftingEquipment,
+        Some("redstone") => RecipeBookCategory::CraftingRedstone,
+        _ => RecipeBookCategory::CraftingMisc,
+    }
 }
 
 /// The stand-in entity type `name` names, for providers that take text.

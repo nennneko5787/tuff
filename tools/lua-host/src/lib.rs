@@ -23,6 +23,10 @@
 //!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
 //!   tuff.teams.all()                -- every scoreboard Team object
 //!   tuff.teams.by_name(name)        -- a Team object, or nil
+//!   tuff.spawn_entity(dim, kind, x, y, z, snbt)
+//!                                   -- spawn an entity; returns its uuid string
+//!                                   --   or nil (needs world-write)
+//!   tuff.remove_entity(uuid)        -- remove a non-player entity
 //!   tuff.command(name, handler)     -- register a slash command `/name`; the
 //!                                   --   handler gets `{ name, args, player }`
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
@@ -35,19 +39,30 @@
 //! A player object (from `tuff.players.*` or the `player` field of an event)
 //! has `name`/`uuid` fields, `team` (a Team object or nil), and the action
 //! methods; per-player chest menus are the `open_menu`/`update_menu`/
-//! `close_menu` player methods. A Team object has `name`, `members()` (names)
-//! and `players()` (online Player objects).
+//! `close_menu` player methods. Players can also check permissions
+//! (`has_permission`), read the acting held stack (`held_item`), scale
+//! outgoing/incoming damage, and clear respawn points. A Team object has
+//! `name`, `members()` (names) and `players()` (online Player objects).
 //!
 //! A menu item is a table `{ item = "minecraft:stone", count = 1,
 //! name = "Stone", lore = { "A line" }, components = "{}", slot = 0 }`;
 //! only `item` is required, and `slot` defaults to the item's array index
 //! minus one (0 is the top-left slot).
 //!
-//! The module declares one recipe (three white wool over three planks
-//! makes a Team Bed). Scripts get `join`/`leave` before the vanilla yellow
-//! announcement is sent: `ctx:set_message(text)` replaces it, and
-//! `ctx:set_message(nil)` suppresses it. Without a handler, or without
-//! calling `set_message`, the vanilla announcement stays.
+//! The module declares one structured recipe (eight diamonds around a
+//! white bed make a Team Base) without data pack JSON. Scripts get
+//! `join`/`leave` before the vanilla yellow announcement is sent:
+//! `ctx:set_message(text)` replaces it, and `ctx:set_message(nil)`
+//! suppresses it. Without a handler, or without calling `set_message`,
+//! the vanilla announcement stays.
+//!
+//! Protected gameplay APIs: `player:has_permission(node)`,
+//! `player:held_item()`, `player:set_outgoing_damage_scale(scale)`,
+//! `player:set_incoming_damage_scale(scale)`,
+//! `player:clear_respawn_point()`, and `tuff.spawn_entity` /
+//! `tuff.remove_entity` for effect entities. The `enable` and `unload`
+//! lifecycle events run after the plugin becomes live and before it drops
+//! the scripts.
 //!
 //! Hot reload: edit any `.lua` file, then `/tuff plugin reload lua-host`.
 //!
@@ -65,20 +80,10 @@ use piccolo::{
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
 
-/// A shaped recipe: three white wool over three planks makes a white bed
-/// named "Team Bed". The vanilla result keeps the bed placeable; the
-/// `item_name` component only changes the label.
-const TEAM_BED_RECIPE: &str = r##"{
-    "type": "minecraft:crafting_shaped",
-    "category": "building",
-    "pattern": ["WWW", "PPP"],
-    "key": { "W": "minecraft:white_wool", "P": "#minecraft:planks" },
-    "result": {
-        "id": "minecraft:white_bed",
-        "count": 1,
-        "components": { "minecraft:item_name": "Team Bed" }
-    }
-}"##;
+/// The data components of the Team Base item: a vanilla white bed carrying
+/// a `custom_data` marker scripts can recognize when it is placed.
+const TEAM_BASE_COMPONENTS: &str =
+    r#"{"minecraft:custom_data":{"lua_host_team_base":1b},"minecraft:item_name":"Team Base"}"#;
 
 // piccolo -> rand -> getrandom needs a random source on wasm32; the plugin
 // sandbox has no browser JS, so provide a small deterministic one.
@@ -686,6 +691,84 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
         .set(ctx, "is_sneaking", Value::from(is_sneaking_cb))
         .ok();
 
+    let has_permission_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let node = pop_string(&mut stack);
+        let allowed = uuid_arg(ctx, &self_value).is_some_and(|uuid| {
+            world::acting::player().is_some_and(|acting| acting.uuid.to_string() == uuid)
+                && world::acting::has_permission(&node) == Some(true)
+        });
+        stack.push_back(Value::Boolean(allowed));
+        Ok(CallbackReturn::Return)
+    });
+    player
+        .set(ctx, "has_permission", Value::from(has_permission_cb))
+        .ok();
+
+    let held_item_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let snbt = uuid_arg(ctx, &self_value).and_then(|uuid| {
+            let acting = world::acting::player()?;
+            if acting.uuid.to_string() != uuid {
+                return None;
+            }
+            world::acting::held_item_snbt()
+        });
+        match snbt {
+            Some(text) => stack.into_back(ctx, text),
+            None => stack.push_back(Value::Nil),
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player.set(ctx, "held_item", Value::from(held_item_cb)).ok();
+
+    let outgoing_scale_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let scale = pop_opt_f64(&mut stack).map(|value| value as f32);
+        if let (Some(uuid), Some(scale)) = (uuid_arg(ctx, &self_value), scale) {
+            tuff_plugin_sdk::players::set_outgoing_damage_scale(&uuid, scale).ok();
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player
+        .set(
+            ctx,
+            "set_outgoing_damage_scale",
+            Value::from(outgoing_scale_cb),
+        )
+        .ok();
+
+    let incoming_scale_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let scale = pop_opt_f64(&mut stack).map(|value| value as f32);
+        if let (Some(uuid), Some(scale)) = (uuid_arg(ctx, &self_value), scale) {
+            tuff_plugin_sdk::players::set_incoming_damage_scale(&uuid, scale).ok();
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player
+        .set(
+            ctx,
+            "set_incoming_damage_scale",
+            Value::from(incoming_scale_cb),
+        )
+        .ok();
+
+    let clear_respawn_point_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        if let Some(uuid) = uuid_arg(ctx, &self_value) {
+            tuff_plugin_sdk::players::clear_respawn_point(&uuid).ok();
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player
+        .set(
+            ctx,
+            "clear_respawn_point",
+            Value::from(clear_respawn_point_cb),
+        )
+        .ok();
+
     let open_menu_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         let id = pop_string(&mut stack);
@@ -1001,6 +1084,34 @@ fn install_tuff(ctx: Context) {
         Ok(CallbackReturn::Return)
     });
     tuff.set(ctx, "block_set", Value::from(block_set_cb)).ok();
+
+    let spawn_entity_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let dimension = pop_string(&mut stack);
+        let kind = pop_string(&mut stack);
+        let x = pop_f64(&mut stack);
+        let y = pop_f64(&mut stack);
+        let z = pop_f64(&mut stack);
+        let snbt = match stack.pop_front() {
+            Value::String(text) => Some(text.to_string()),
+            _ => None,
+        };
+        match World::new(&dimension).spawn(&kind, vec3(x, y, z), snbt.as_deref()) {
+            Ok(entity) => stack.into_back(ctx, entity.uuid().to_string()),
+            Err(_) => stack.push_back(Value::Nil),
+        }
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "spawn_entity", Value::from(spawn_entity_cb))
+        .ok();
+
+    let remove_entity_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+        let text = pop_string(&mut stack);
+        let removed = Uuid::parse(&text).is_some_and(|uuid| EntityRef(uuid).remove().is_ok());
+        stack.push_back(Value::Boolean(removed));
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "remove_entity", Value::from(remove_entity_cb))
+        .ok();
 
     let players = Table::new(&ctx);
     let player_by_name_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
@@ -1370,6 +1481,14 @@ fn mark_sneak(lua: &mut Lua, uuid: &str, sneaking: bool) {
             .set(ctx, uuid.to_owned(), Value::Boolean(sneaking))
             .ok();
         Ok(())
+    });
+}
+
+/// Runs a lifecycle handler (`enable` after the plugin is live, `unload`
+/// while it is being dropped) stored by `tuff.on`, if the script loaded.
+fn run_lifecycle(event: &str) {
+    with_lua(|lua| {
+        call_handler(lua, event, &[], None, None);
     });
 }
 
@@ -1921,6 +2040,7 @@ impl Plugin for LuaHost {
         })?;
         // Load scripts now, in the register phase, so `tuff.command` can
         // claim commands (the host builds its command index after this).
+        declare_permission("lua-host.war", 2);
         let sources = read_sources_sync();
         SOURCES.with(|cell| *cell.borrow_mut() = sources.clone());
         load_script(sources);
@@ -1928,15 +2048,25 @@ impl Plugin for LuaHost {
     }
 
     fn content(content: ContentBuilder) -> ContentBuilder {
-        content.recipe("lua-host:team_bed", TEAM_BED_RECIPE)
+        content.shaped_recipe(
+            ShapedRecipe::new(
+                "lua-host:team_base",
+                &["DDD", "DBD", "DDD"],
+                RecipeResult::new("minecraft:white_bed", 1).components(TEAM_BASE_COMPONENTS),
+            )
+            .key('D', "minecraft:diamond")
+            .key('B', "minecraft:white_bed")
+            .category("building")
+            .group("lua-host"),
+        )
     }
 
     fn enable() {
-        // Scripts are loaded in `register` (so commands can be claimed);
-        // nothing to do here.
+        run_lifecycle("enable");
     }
 
     fn disable() {
+        run_lifecycle("unload");
         LUA.with(|cell| *cell.borrow_mut() = None);
         SOURCES.with(|cell| cell.borrow_mut().clear());
     }
@@ -1944,11 +2074,42 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.8.0",
+    version: "0.9.0",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
-        player_write("all", "Messages, items and chest menus for scripts"),
-        content("lua-host, minecraft", "Team Bed recipe"),
+        player_write(
+            "all",
+            "Messages, items, menus and gameplay changes for scripts"
+        ),
+        player_read("all", "Reads players, teams and held items for scripts"),
+        world_write("all", "Spawns and removes glow displays for scripts"),
+        content("lua-host, minecraft", "Team Base recipe"),
     ],
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_lua_scripts_compile() {
+        let sources = [
+            ("main.lua", include_str!("../main.lua")),
+            ("util.lua", include_str!("../util.lua")),
+            ("bases.lua", include_str!("../bases.lua")),
+            ("beds.lua", include_str!("../beds.lua")),
+            ("war.lua", include_str!("../war.lua")),
+            ("tuff.d.lua", include_str!("../tuff.d.lua")),
+        ];
+        for (name, source) in sources {
+            let mut lua = Lua::full();
+            let result = lua.enter(|ctx| -> Result<(), String> {
+                FunctionPrototype::compile(ctx, name, std::io::Cursor::new(source.as_bytes()))
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            result.unwrap_or_else(|error| panic!("{name}: {error}"));
+        }
+    }
+}

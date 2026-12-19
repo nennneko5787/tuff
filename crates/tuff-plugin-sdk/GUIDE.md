@@ -242,9 +242,9 @@ manifest and the server owner grants them (`tuff plugin grant <id> <group> all`,
 or `all-requested`): `cap.world-write = all` (block-set, spawn-entity,
 remove-entity, entity-merge, entity-set-name, entity-strike, glide-entities,
 teleport-entity, add-block-rule, add-change-rule), `cap.player-write = all`
-(teleports, inventory, vitals, xp, effects, game mode, kill/respawn, team and
-advancement changes), `cap.player-read = all` (online-players, player-info,
-player-location, acting-inventory) and `cap.cross-plugin = all` (request and
+(teleports, inventory, vitals, xp, effects, game mode, kill/respawn, respawn-point
+and damage-scale changes, team and advancement changes), `cap.player-read = all` (online-players, player-info,
+player-location, acting-inventory, acting-held-item-snbt) and `cap.cross-plugin = all` (request and
 notify) and `cap.panel = all` (register-panel-page, register-panel-api and
 register-panel-card; a panel page's script runs in the admin's browser, so grant
 it only to plugins you trust with the panel). A denied write returns `not-granted`; denied reads return nothing.

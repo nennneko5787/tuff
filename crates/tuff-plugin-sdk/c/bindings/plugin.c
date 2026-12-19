@@ -166,6 +166,9 @@ extern void __wasm_import_tuff_plugin_host_acting_inventory(uint8_t *);
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("acting-inventory-snbt")))
 extern void __wasm_import_tuff_plugin_host_acting_inventory_snbt(uint8_t *);
 
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("acting-held-item-snbt")))
+extern void __wasm_import_tuff_plugin_host_acting_held_item_snbt(uint8_t *);
+
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("config-get")))
 extern void __wasm_import_tuff_plugin_host_config_get(uint8_t *, size_t, uint8_t *);
 
@@ -351,6 +354,15 @@ extern void __wasm_import_tuff_plugin_host_respawn_player(int64_t, int64_t, uint
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-respawn-point")))
 extern void __wasm_import_tuff_plugin_host_set_respawn_point(int64_t, int64_t, uint8_t *, size_t, int32_t, int32_t, int32_t, float, float, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("clear-respawn-point")))
+extern void __wasm_import_tuff_plugin_host_clear_respawn_point(int64_t, int64_t, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-outgoing-damage-scale")))
+extern void __wasm_import_tuff_plugin_host_set_outgoing_damage_scale(int64_t, int64_t, float, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-incoming-damage-scale")))
+extern void __wasm_import_tuff_plugin_host_set_incoming_damage_scale(int64_t, int64_t, float, uint8_t *);
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("create-dimension")))
 extern void __wasm_import_tuff_plugin_host_create_dimension(uint8_t *, size_t, uint8_t *, size_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint8_t *);
@@ -691,11 +703,98 @@ void __wasm_export_exports_tuff_plugin_content_declare_content_post_return(uint8
     }
     free(ptr16);
   }
-  size_t len18 = *((size_t*) (arg0 + (9*sizeof(void*))));
-  if (len18 > 0) {
-    uint8_t *ptr19 = *((uint8_t **) (arg0 + (8*sizeof(void*))));
-    for (size_t i20 = 0; i20 < len18; i20++) {
-      uint8_t *base = ptr19 + i20 * (4*sizeof(void*));
+  size_t len27 = *((size_t*) (arg0 + (9*sizeof(void*))));
+  if (len27 > 0) {
+    uint8_t *ptr28 = *((uint8_t **) (arg0 + (8*sizeof(void*))));
+    for (size_t i29 = 0; i29 < len27; i29++) {
+      uint8_t *base = ptr28 + i29 * (18*sizeof(void*));
+      (void) base;
+      if ((*((size_t*) (base + sizeof(void*)))) > 0) {
+        free(*((uint8_t **) (base + 0)));
+      }
+      switch ((int32_t) (int32_t) *((uint8_t*) (base + (2*sizeof(void*))))) {
+        case 0: {
+          size_t len18 = *((size_t*) (base + (4*sizeof(void*))));
+          if (len18 > 0) {
+            uint8_t *ptr19 = *((uint8_t **) (base + (3*sizeof(void*))));
+            for (size_t i20 = 0; i20 < len18; i20++) {
+              uint8_t *base = ptr19 + i20 * (2*sizeof(void*));
+              (void) base;
+              if ((*((size_t*) (base + sizeof(void*)))) > 0) {
+                free(*((uint8_t **) (base + 0)));
+              }
+            }
+            free(ptr19);
+          }
+          size_t len21 = *((size_t*) (base + (6*sizeof(void*))));
+          if (len21 > 0) {
+            uint8_t *ptr22 = *((uint8_t **) (base + (5*sizeof(void*))));
+            for (size_t i23 = 0; i23 < len21; i23++) {
+              uint8_t *base = ptr22 + i23 * (4*sizeof(void*));
+              (void) base;
+              if ((*((size_t*) (base + sizeof(void*)))) > 0) {
+                free(*((uint8_t **) (base + 0)));
+              }
+              if ((*((size_t*) (base + (3*sizeof(void*))))) > 0) {
+                free(*((uint8_t **) (base + (2*sizeof(void*)))));
+              }
+            }
+            free(ptr22);
+          }
+          break;
+        }
+        case 1: {
+          size_t len24 = *((size_t*) (base + (4*sizeof(void*))));
+          if (len24 > 0) {
+            uint8_t *ptr25 = *((uint8_t **) (base + (3*sizeof(void*))));
+            for (size_t i26 = 0; i26 < len24; i26++) {
+              uint8_t *base = ptr25 + i26 * (2*sizeof(void*));
+              (void) base;
+              if ((*((size_t*) (base + sizeof(void*)))) > 0) {
+                free(*((uint8_t **) (base + 0)));
+              }
+            }
+            free(ptr25);
+          }
+          break;
+        }
+      }
+      if ((*((size_t*) (base + (8*sizeof(void*))))) > 0) {
+        free(*((uint8_t **) (base + (7*sizeof(void*)))));
+      }
+      if ((*((size_t*) (base + (11*sizeof(void*))))) > 0) {
+        free(*((uint8_t **) (base + (10*sizeof(void*)))));
+      }
+      switch ((int32_t) (int32_t) *((uint8_t*) (base + (12*sizeof(void*))))) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          if ((*((size_t*) (base + (14*sizeof(void*))))) > 0) {
+            free(*((uint8_t **) (base + (13*sizeof(void*)))));
+          }
+          break;
+        }
+      }
+      switch ((int32_t) (int32_t) *((uint8_t*) (base + (15*sizeof(void*))))) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          if ((*((size_t*) (base + (17*sizeof(void*))))) > 0) {
+            free(*((uint8_t **) (base + (16*sizeof(void*)))));
+          }
+          break;
+        }
+      }
+    }
+    free(ptr28);
+  }
+  size_t len30 = *((size_t*) (arg0 + (11*sizeof(void*))));
+  if (len30 > 0) {
+    uint8_t *ptr31 = *((uint8_t **) (arg0 + (10*sizeof(void*))));
+    for (size_t i32 = 0; i32 < len30; i32++) {
+      uint8_t *base = ptr31 + i32 * (4*sizeof(void*));
       (void) base;
       if ((*((size_t*) (base + sizeof(void*)))) > 0) {
         free(*((uint8_t **) (base + 0)));
@@ -704,7 +803,7 @@ void __wasm_export_exports_tuff_plugin_content_declare_content_post_return(uint8
         free(*((uint8_t **) (base + (2*sizeof(void*)))));
       }
     }
-    free(ptr19);
+    free(ptr31);
   }
 }
 
@@ -802,7 +901,7 @@ void *cabi_realloc(void *ptr, size_t old_size, size_t align, size_t new_size) {
 }
 
 __attribute__((__aligned__(sizeof(void*))))
-static uint8_t RET_AREA[(10*sizeof(void*))];
+static uint8_t RET_AREA[(12*sizeof(void*))];
 
 // Helper Functions
 
@@ -1346,6 +1445,57 @@ void tuff_plugin_types_data_file_free(tuff_plugin_types_data_file_t *ptr) {
   plugin_string_free(&ptr->json);
 }
 
+void tuff_plugin_types_recipe_output_free(tuff_plugin_types_recipe_output_t *ptr) {
+  plugin_string_free(&ptr->id);
+  plugin_string_free(&ptr->components);
+}
+
+void tuff_plugin_types_recipe_key_free(tuff_plugin_types_recipe_key_t *ptr) {
+  plugin_string_free(&ptr->symbol);
+  plugin_string_free(&ptr->ingredient);
+}
+
+void tuff_plugin_types_list_recipe_key_free(tuff_plugin_types_list_recipe_key_t *ptr) {
+  size_t list_len = ptr->len;
+  if (list_len > 0) {
+    tuff_plugin_types_recipe_key_t *list_ptr = ptr->ptr;
+    for (size_t i = 0; i < list_len; i++) {
+      tuff_plugin_types_recipe_key_free(&list_ptr[i]);
+    }
+    free(list_ptr);
+  }
+}
+
+void tuff_plugin_types_shaped_recipe_free(tuff_plugin_types_shaped_recipe_t *ptr) {
+  plugin_list_string_free(&ptr->pattern);
+  tuff_plugin_types_list_recipe_key_free(&ptr->key);
+}
+
+void tuff_plugin_types_shapeless_recipe_free(tuff_plugin_types_shapeless_recipe_t *ptr) {
+  plugin_list_string_free(&ptr->ingredients);
+}
+
+void tuff_plugin_types_recipe_kind_free(tuff_plugin_types_recipe_kind_t *ptr) {
+  switch ((int32_t) ptr->tag) {
+    case 0: {
+      tuff_plugin_types_shaped_recipe_free(&ptr->val.shaped);
+      break;
+    }
+    case 1: {
+      tuff_plugin_types_shapeless_recipe_free(&ptr->val.shapeless);
+      break;
+    }
+  }
+}
+
+void tuff_plugin_types_crafting_recipe_free(tuff_plugin_types_crafting_recipe_t *ptr) {
+  plugin_string_free(&ptr->id);
+  tuff_plugin_types_recipe_kind_free(&ptr->kind);
+  tuff_plugin_types_recipe_output_free(&ptr->output);
+  plugin_option_string_free(&ptr->category);
+  plugin_option_string_free(&ptr->group);
+}
+
 void tuff_plugin_types_list_item_decl_free(tuff_plugin_types_list_item_decl_t *ptr) {
   size_t list_len = ptr->len;
   if (list_len > 0) {
@@ -1390,11 +1540,23 @@ void tuff_plugin_types_list_data_file_free(tuff_plugin_types_list_data_file_t *p
   }
 }
 
+void tuff_plugin_types_list_crafting_recipe_free(tuff_plugin_types_list_crafting_recipe_t *ptr) {
+  size_t list_len = ptr->len;
+  if (list_len > 0) {
+    tuff_plugin_types_crafting_recipe_t *list_ptr = ptr->ptr;
+    for (size_t i = 0; i < list_len; i++) {
+      tuff_plugin_types_crafting_recipe_free(&list_ptr[i]);
+    }
+    free(list_ptr);
+  }
+}
+
 void tuff_plugin_types_content_decl_free(tuff_plugin_types_content_decl_t *ptr) {
   tuff_plugin_types_list_item_decl_free(&ptr->items);
   tuff_plugin_types_list_entity_decl_free(&ptr->entities);
   tuff_plugin_types_list_asset_decl_free(&ptr->assets);
   tuff_plugin_types_list_data_file_free(&ptr->recipes);
+  tuff_plugin_types_list_crafting_recipe_free(&ptr->crafting_recipes);
   tuff_plugin_types_list_data_file_free(&ptr->advancements);
 }
 
@@ -5924,6 +6086,27 @@ bool tuff_plugin_host_acting_inventory_snbt(tuff_plugin_host_list_snbt_slot_t *r
   return option.is_some;
 }
 
+bool tuff_plugin_host_acting_held_item_snbt(plugin_string_t *ret) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(3*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_acting_held_item_snbt(ptr);
+  plugin_option_string_t option;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      option.is_some = false;
+      break;
+    }
+    case 1: {
+      option.is_some = true;
+      option.val = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + sizeof(void*)))), (*((size_t*) (ptr + (2*sizeof(void*))))) };
+      break;
+    }
+  }
+  *ret = option.val;
+  return option.is_some;
+}
+
 bool tuff_plugin_host_config_get(plugin_string_t *key, tuff_plugin_host_config_value_t *ret) {
   __attribute__((__aligned__(8)))
   uint8_t ret_area[(16+2*sizeof(void*))];
@@ -9661,6 +9844,150 @@ bool tuff_plugin_host_set_respawn_point(tuff_plugin_host_uuid_t *player, plugin_
   }
 }
 
+bool tuff_plugin_host_clear_respawn_point(tuff_plugin_host_uuid_t *player, tuff_plugin_host_world_error_t *err) {
+  __attribute__((__aligned__(1)))
+  uint8_t ret_area[2];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_clear_respawn_point((int64_t) ((*player).high), (int64_t) ((*player).low), ptr);
+  tuff_plugin_host_result_void_world_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_world_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + 1));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_outgoing_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err) {
+  __attribute__((__aligned__(1)))
+  uint8_t ret_area[2];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_outgoing_damage_scale((int64_t) ((*player).high), (int64_t) ((*player).low), scale, ptr);
+  tuff_plugin_host_result_void_world_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_world_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + 1));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err) {
+  __attribute__((__aligned__(1)))
+  uint8_t ret_area[2];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_incoming_damage_scale((int64_t) ((*player).high), (int64_t) ((*player).low), scale, ptr);
+  tuff_plugin_host_result_void_world_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_world_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + 1));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
 bool tuff_plugin_host_create_dimension(plugin_string_t *key, plugin_string_t *base, tuff_plugin_host_chunk_area_t *maybe_copy, tuff_plugin_host_dimension_error_t *err) {
   __attribute__((__aligned__(1)))
   uint8_t ret_area[2];
@@ -12417,8 +12744,10 @@ uint8_t * __wasm_export_exports_tuff_plugin_content_declare_content(void) {
   *((uint8_t **)(ptr + (4*sizeof(void*)))) = (uint8_t *) ((ret).assets).ptr;
   *((size_t*)(ptr + (7*sizeof(void*)))) = ((ret).recipes).len;
   *((uint8_t **)(ptr + (6*sizeof(void*)))) = (uint8_t *) ((ret).recipes).ptr;
-  *((size_t*)(ptr + (9*sizeof(void*)))) = ((ret).advancements).len;
-  *((uint8_t **)(ptr + (8*sizeof(void*)))) = (uint8_t *) ((ret).advancements).ptr;
+  *((size_t*)(ptr + (9*sizeof(void*)))) = ((ret).crafting_recipes).len;
+  *((uint8_t **)(ptr + (8*sizeof(void*)))) = (uint8_t *) ((ret).crafting_recipes).ptr;
+  *((size_t*)(ptr + (11*sizeof(void*)))) = ((ret).advancements).len;
+  *((uint8_t **)(ptr + (10*sizeof(void*)))) = (uint8_t *) ((ret).advancements).ptr;
   return ptr;
 }
 

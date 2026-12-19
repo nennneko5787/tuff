@@ -741,6 +741,11 @@ pub mod acting {
             .map(|slots| slots.into_iter().map(|s| (s.index, s.stack)).collect())
     }
 
+    /// Their selected hotbar stack as SNBT (`{id, count, components}`).
+    pub fn held_item_snbt() -> Option<String> {
+        host::acting_held_item_snbt()
+    }
+
     /// Whether they hold permission `node`; `None` when no player acts.
     pub fn has_permission(node: &str) -> Option<bool> {
         host::has_permission(node)

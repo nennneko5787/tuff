@@ -160,6 +160,79 @@ fn recipes_name_custom_items_and_advancements_join_the_tree() {
 
 #[tuff_core::watchdog]
 #[test]
+fn structured_crafted_recipes_join_without_json() {
+    let defs = base();
+    let mut content = ruby("rubies");
+    content.crafted_recipes = vec![
+        CraftedRecipe {
+            id: "mine:ruby_frame".into(),
+            kind: CraftedRecipeKind::Shaped {
+                pattern: vec!["RDR".into(), "DDD".into(), "RDR".into()],
+                key: vec![('R', "mine:ruby".into()), ('D', "minecraft:diamond".into())],
+            },
+            result: CraftedRecipeOutput {
+                id: "mine:ruby".into(),
+                count: 1,
+                components: String::new(),
+            },
+            category: Some("building".into()),
+            group: Some("rubies".into()),
+        },
+        CraftedRecipe {
+            id: "mine:marked_bed".into(),
+            kind: CraftedRecipeKind::Shaped {
+                pattern: vec!["DDD".into(), "DBD".into(), "DDD".into()],
+                key: vec![
+                    ('D', "minecraft:diamond".into()),
+                    ('B', "minecraft:white_bed".into()),
+                ],
+            },
+            result: CraftedRecipeOutput {
+                id: "minecraft:white_bed".into(),
+                count: 1,
+                components: r#"{"minecraft:custom_data":{"lua_host_team_base":1b}}"#.into(),
+            },
+            category: Some("building".into()),
+            group: None,
+        },
+    ];
+    let tree: Arc<dyn Advancements> = Arc::new(crate::world::advancement::NoAdvancements);
+    let recipes = Arc::new(RecipeSet::default());
+    let merged = merge(&defs, &recipes, &tree, None, vec![content]);
+
+    let frame = merged.recipes.get("mine:ruby_frame").unwrap();
+    assert_eq!(frame.category(), RecipeBookCategory::CraftingBuildingBlocks);
+    let ruby = merged.custom.item("mine:ruby").unwrap().stack(1);
+    let diamond = || ItemStack::mint(Item::Diamond, 1, MintReason::Test);
+    let mut slots = (0..9).map(|_| None).collect::<Vec<Option<ItemStack>>>();
+    for slot in [0, 2, 6, 8] {
+        slots[slot] = Some(ruby.test_copy());
+    }
+    for slot in [1, 3, 4, 5, 7] {
+        slots[slot] = Some(diamond());
+    }
+    let input = grid(slots);
+    let (name, recipe) = merged.recipes.find(&input).unwrap();
+    assert_eq!(&**name, "mine:ruby_frame");
+    let made = recipe.assemble(&input).unwrap();
+    assert_eq!(crate::custom::item_id(&made), Some("mine:ruby"));
+
+    let bed = ItemStack::mint(Item::WhiteBed, 1, MintReason::Test);
+    let mut slots = (0..9).map(|_| None).collect::<Vec<Option<ItemStack>>>();
+    for slot in [0, 1, 2, 3, 5, 6, 7, 8] {
+        slots[slot] = Some(diamond());
+    }
+    slots[4] = Some(bed);
+    let input = grid(slots);
+    let (name, recipe) = merged.recipes.find(&input).unwrap();
+    assert_eq!(&**name, "mine:marked_bed");
+    let made = recipe.assemble(&input).unwrap();
+    assert_eq!(made.item(), Item::WhiteBed);
+    assert!(made.to_nbt().to_string().contains("lua_host_team_base"));
+}
+
+#[tuff_core::watchdog]
+#[test]
 fn nothing_provided_keeps_everything_as_is() {
     let defs = base();
     let tree: Arc<dyn Advancements> = Arc::new(crate::world::advancement::NoAdvancements);

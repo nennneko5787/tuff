@@ -23,13 +23,15 @@ you open the scripts folder: argument names/types as you type, `Location` /
 [`docs/lua-scripting.md`](../../docs/lua-scripting.md) for details.
 
 The module goes in `plugins/`; scripts go in the plugin's file store,
-`plugins/lua-host/files/`. Grant the plugin `files`, `player-write` and
-`content` (the bundled Team Bed recipe), then
-load `lua-host` or restart:
+`plugins/lua-host/files/`. Grant the plugin `files`, `player-write`,
+`player-read`, `world-write` and `content` (the bundled Team Base recipe),
+then load `lua-host` or restart:
 
 ```text
 /tuff plugin grant lua-host files all-requested
 /tuff plugin grant lua-host player-write all-requested
+/tuff plugin grant lua-host player-read all-requested
+/tuff plugin grant lua-host world-write all-requested
 /tuff plugin grant lua-host content lua-host
 /tuff plugin grant lua-host content minecraft
 /tuff plugin load lua-host
@@ -38,11 +40,16 @@ load `lua-host` or restart:
 If the plugin was already loaded when you granted, run
 `/tuff plugin reload lua-host` so it reads the scripts.
 
-The sample scripts use the vanilla scoreboard teams (`/team create|join|...`)
-and a player's team via `player.team`: placing or sleeping in a bed records it for the
-player's team, a `/beds` command lists them, and on respawn the player picks
-one of the team's beds to teleport to.
+The scripts implement a team base and war game mode with the vanilla
+scoreboard teams (`/team create|join|...`) and a player's team via
+`player.team`: eight diamonds around a white bed craft a Team Base, placing
+it records a base and team respawn point, respawning offers a base menu with
+one minute of invisibility/invulnerability and 1/10 damage until attacking,
+and an operator starts a war with `/war <team1> <team2>` (enemy bases glow,
+new bases and friendly-base breaks are blocked, and destroying all enemy
+bases wins).
 
-> Prototype: the API is not stable and does not expose permissions, block
-> reads or writes, or the rest of the plugin ABI. Slash commands
-> (`tuff.command`) and persistent storage (`tuff.store`) are available.
+> Prototype: the API is not stable and does not expose the rest of the plugin
+> ABI. Slash commands (`tuff.command`), permissions checks, held-item reads,
+> runtime damage scaling, simple entity spawning/removal and persistent
+> storage (`tuff.store`) are available.

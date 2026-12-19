@@ -274,6 +274,49 @@ interface types {
         json: string,
     }
 
+    /// The result of a structured crafting recipe.
+    record recipe-output {
+        /// The result item id, a vanilla item or a custom item from the same content.
+        id: string,
+        /// Stack size, 1 to 99.
+        count: u8,
+        /// Data components as an SNBT compound keyed by component id; empty for none.
+        components: string,
+    }
+
+    record recipe-key {
+        /// One-character pattern symbol.
+        symbol: string,
+        /// An item id, a custom item id, or `#tag`.
+        ingredient: string,
+    }
+
+    record shaped-recipe {
+        /// Rows of the pattern; spaces are empty cells. At most 3x3.
+        pattern: list<string>,
+        key: list<recipe-key>,
+    }
+
+    record shapeless-recipe {
+        /// One to nine ingredients, each an item id, custom item id, or `#tag`.
+        ingredients: list<string>,
+    }
+
+    variant recipe-kind {
+        shaped(shaped-recipe),
+        shapeless(shapeless-recipe),
+    }
+
+    /// A shaped or shapeless crafting recipe declared in code, without data pack JSON.
+    record crafting-recipe {
+        id: string,
+        kind: recipe-kind,
+        output: recipe-output,
+        /// `building`, `equipment`, `redstone`, or misc when none.
+        category: option<string>,
+        group: option<string>,
+    }
+
     /// Everything a plugin adds at startup. Every id (and asset
     /// namespace) must be in a namespace the owner granted with
     /// `cap.content`.
@@ -284,6 +327,9 @@ interface types {
         /// Recipes as data pack JSON. Shaped and shapeless crafting
         /// recipes may name custom item ids as ingredients and result.
         recipes: list<data-file>,
+        /// Shaped and shapeless crafting recipes built in code; their
+        /// ingredients and result may name custom item ids too.
+        crafting-recipes: list<crafting-recipe>,
         /// Advancements as data pack JSON; `rewards.recipes` unlocks
         /// recipes in the recipe book.
         advancements: list<data-file>,
@@ -1761,6 +1807,10 @@ interface host {
     /// start of the call; none when the call does not know it.
     acting-inventory-snbt: func() -> option<list<snbt-slot>>;
 
+    /// The selected hotbar stack of the acting player as SNBT
+    /// (`{id, count, components}`); none when the call does not know it.
+    acting-held-item-snbt: func() -> option<string>;
+
     /// The live value of a declared setting; none for an undeclared key.
     @since(version = 0.1.0)
     config-get: func(key: string) -> option<config-value>;
@@ -2022,6 +2072,17 @@ interface host {
     /// Queues setting a player's respawn point, forced as `/spawnpoint`
     /// does, in `dimension`.
     set-respawn-point: func(player: uuid, dimension: string, pos: block-pos, rotation: rotation) -> result<_, world-error>;
+    /// Queues clearing a player's respawn point, as if no bed or spawn
+    /// point had been set.
+    clear-respawn-point: func(player: uuid) -> result<_, world-error>;
+    /// Queues scaling all damage `player` deals (mob and player victims,
+    /// melee and projectiles) by `scale`; 0 cancels it, 1 restores normal.
+    /// Bounded like a damage filter scale and cleared when the plugin unloads.
+    set-outgoing-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
+    /// Queues scaling all damage `player` takes by `scale`; 0 cancels hits
+    /// entirely (no knockback or hurt animation), 1 restores normal. Cleared
+    /// when the plugin unloads.
+    set-incoming-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
 
     /// Makes dimension `key`, a key granted with `cap.dimension` (a grant
     /// may end in `*`, such as `game:arena_*`), with the dimension type,

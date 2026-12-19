@@ -40,6 +40,7 @@ pub enum PlayerOp {
         yaw: f32,
         pitch: f32,
     },
+    ClearSpawnPoint,
 }
 
 impl PlayerOp {
@@ -84,6 +85,7 @@ impl PlayerOp {
                 yaw,
                 pitch,
             }],
+            Self::ClearSpawnPoint => vec![Directive::ClearSpawnPoint],
         }
     }
 }

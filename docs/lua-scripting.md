@@ -7,9 +7,9 @@ chest menus. Scripts live outside the module, so you can edit them and reload
 the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
-does not expose permissions, settings, block reads or writes, or most of the
-rest of the ABI. Use the Rust or C++ SDK for production plugins. This page
-describes `lua-host` 0.8.0 as implemented in `tools/lua-host`.
+does not expose settings or most of the rest of the ABI. Use the Rust or C++
+SDK for production plugins. This page describes `lua-host` 0.9.0 as
+implemented in `tools/lua-host`.
 
 ## Build and install
 
@@ -52,11 +52,15 @@ the id in the manifest is `lua-host`.
 
 Nothing a plugin requests is allowed until it is granted. This plugin needs
 `files` to read its scripts, `player-write` to message players, change their
-inventory or open menus, and `content` for the bundled Team Bed recipe:
+inventory, open menus and edit gameplay state, `player-read` to read teams,
+players and held items, `world-write` to spawn and remove effect entities, and
+`content` for the bundled Team Base recipe:
 
 ```text
 /tuff plugin grant lua-host files all-requested
 /tuff plugin grant lua-host player-write all-requested
+/tuff plugin grant lua-host player-read all-requested
+/tuff plugin grant lua-host world-write all-requested
 /tuff plugin grant lua-host content lua-host
 /tuff plugin grant lua-host content minecraft
 ```
@@ -175,6 +179,8 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.teams.by_name(name)` | The `Team` object for that name, or `nil`. |
 | `tuff.block_get(location)` | The block state string at `location` (`{x,y,z,dimension}`), or `nil`. |
 | `tuff.block_set(location, state[, updates])` | Set a block; `updates` defaults to `true`. |
+| `tuff.spawn_entity(dimension, kind, x, y, z[, snbt])` | Spawn an entity such as `minecraft:block_display` with optional SNBT data; returns its uuid string, or `nil` when refused. |
+| `tuff.remove_entity(uuid)` | Remove a non-player entity; returns `true` when accepted. |
 | `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
 | `tuff.on(event, handler)` | Register the handler for an event. |
 | `tuff.after(ticks, fn)` | Run `fn` once after a delay. |
@@ -221,6 +227,8 @@ The handler receives one context table. Player events put a player object in
 | `item_drop` / `item_pickup` | `item`, `count` (integer) | yes |
 | `use_item` | `item` | yes |
 | `entity_death` | `entity`, `kind`, `location` | no |
+| `enable` | none — runs after the plugin is live and its timers start; good for spawning/cleaning entities | no |
+| `unload` | none — runs while the plugin is being unloaded or reloaded; use it to remove entities you spawned | no |
 
 Context fields use native Lua types: strings, integers/numbers, booleans,
 tables and `nil` for absent optional values. Menu and inventory slots are
@@ -309,7 +317,12 @@ or `team:players()` for online team members as Player tables.
 | `player:set_game_mode(mode)` | `"survival"`, `"creative"`, `"adventure"` or `"spectator"`; anything else means survival. |
 | `player:teleport(location)` or `player:teleport(dimension, x, y, z[, yaw, pitch])` | Teleport. A `location` table is `{ x, y, z, dimension, yaw?, pitch? }`; rotation is applied only when both yaw and pitch are given. |
 | `player:set_respawn_point(location)` or `player:set_respawn_point(dimension, x, y, z)` | Set the player's forced respawn point (block coordinates). |
+| `player:clear_respawn_point()` | Forget the player's respawn point (bed, anchor or forced point). |
 | `player:get_location()` | The player's location as a table `{ x, y, z, dimension, yaw?, pitch? }`, or `nil`. |
+| `player:has_permission(node)` | Whether the acting player (this player during a command/event) holds permission `node`; `lua-host.war` is declared at operator level 2. |
+| `player:held_item()` | The acting player's selected hotbar stack as SNBT (`{id, count, components}`), or `nil`. Useful in pre-click events such as `block_place_pre`. |
+| `player:set_outgoing_damage_scale(scale)` | Multiply all damage this player deals (melee, projectiles, mobs and players) by `scale`; 1 restores normal, 0 cancels. Cleared when the plugin unloads. |
+| `player:set_incoming_damage_scale(scale)` | Multiply all damage this player takes by `scale`; 0 makes hits do nothing at all (no knockback or hurt animation). Cleared when the plugin unloads. |
 | `player.team` | The player's `Team` object, or `nil`. |
 | `player:update_inventory()` | Re-send the open chest menu (reflects mid-way item changes). |
 | `player:add_effect(effect, duration[, amplifier[, particles]])` | Add a potion effect (duration in ticks). |
@@ -420,24 +433,38 @@ formatting codes render. There is no `tuff.minimessage_parse`.
 
 ## Bundled content
 
-The host declares a little content of its own (it needs the `content` grant for
-the `lua-host` and `minecraft` namespaces):
+The host declares structured content in code (using the SDK recipe builders,
+without data pack JSON; it needs the `content` grant for the `lua-host` and
+`minecraft` namespaces):
 
-- A shaped recipe, `lua-host:team_bed`: three white wool over three planks
-  makes a white bed named **Team Bed** (a vanilla bed with an `item_name`
-  component, so it still places and sleeps normally).
+- A shaped recipe, `lua-host:team_base`: eight diamonds around a white bed
+  (`DDD` / `DBD` / `DDD`, where `D` is `minecraft:diamond` and `B` is
+  `minecraft:white_bed`) makes **Team Base**, a white bed carrying a
+  `custom_data` marker (`lua_host_team_base`) so scripts can recognize it
+  before placement.
 
 Join and leave announcements are handled on the server, so scripts work in
 every client language without a resource-pack text override: the vanilla
 yellow broadcast is sent by default, and `ctx:set_message(value)` in
 `join`/`leave` replaces it once (or `ctx:set_message(nil)` suppresses it).
 
-The sample scripts (`main.lua`, `beds.lua`, `util.lua`) use vanilla scoreboard
-teams (`/team create|join|leave|list|modify`) and `player.team` to record
-beds placed or slept in per team, a `/beds` command, and a respawn menu that
-teleports the player to a chosen team bed. The `join`/`leave` handlers use
-`ctx:set_message(...)` to replace the vanilla announcements with the Japanese
-messages `<name>がワールドに参加しました` / `<name>がワールドから退出しました`.
+The bundled scripts (`main.lua`, `bases.lua`, `war.lua`, `util.lua`) implement
+the team base and war game mode using vanilla scoreboard teams
+(`/team create|join|leave|list|modify`) and `player.team`:
+
+- `join`/`leave` replace the announcement with
+  `<gray>[<green>+<gray>] <name>` / `<gray>[<red>-<gray>] <name>`.
+- A placed Team Base becomes a team base and respawn point; ordinary beds are
+  cleared from respawn points on sleep.
+- On respawn a menu lets the player choose one of the team's bases, teleports
+  there, and grants one minute of invisibility and incoming invulnerability
+  (damage scale 0) with outgoing damage scaled to 1/10; attacking clears the
+  invisibility and invulnerability.
+- `/war <team1> <team2>` (also `/war start ...`, OP permission
+  `lua-host.war`) starts a war, `/war stop` ends it and `/war status` reports
+  it. During war opposing bases glow with `minecraft:block_display` entities,
+  new bases cannot be placed and friendly bases cannot be broken; destroying
+  all of an opponent's bases wins. `/bases` lists the player's team bases.
 
 ## The Lua environment
 
@@ -466,19 +493,23 @@ the server log; use `tuff.log`.
 
 ## Current limits
 
-- No permissions or settings; slash commands are available through
-  `tuff.command` (registered when scripts load), and persistent key/value
-  storage through `tuff.store`.
+- No server settings or config declarations; slash commands are available
+  through `tuff.command` (registered when scripts load), permissions can be
+  checked with `player:has_permission(node)` (`lua-host.war` is declared at
+  operator level 2), and persistent key/value storage is available through
+  `tuff.store`.
 - Commands registered from Lua are added when the plugin loads; a command added
   at runtime (after a hot reload) is live, but the client's tab-completion may
   need a reconnect to see it.
-- No entity queries or inventory reads; online players are available through
-  `tuff.players.online()` (and by name/uuid).
+- Online players and teams are available through `tuff.players.online()`,
+  `tuff.teams.*` and `player.team`; the acting player's held stack is available
+  only during callbacks that know it (such as `block_place_pre`).
 - Cancelable events are `chat`, `command`, `join`, `leave`, `block_break_pre`
   and `block_place_pre`; every other event observes, and no event can change
-  its action.
+  its action directly. Gameplay values can be changed through the host calls
+  above (damage scales, effects, spawn points, inventory and entities).
 - No asynchronous work; timers are the only deferral.
-- One handler per event, and player methods cannot report failure.
+- One handler per event, and most player methods cannot report failure.
 - Runtime errors in handlers are not reported. Wrap risky work in `pcall` and
   log the result while developing.
 - Scripts have no Lua-level instruction budget. A runaway loop keeps the
@@ -488,7 +519,7 @@ the server log; use `tuff.log`.
 
 | Symptom | Check |
 |---|---|
-| Nothing happens | `files` and `player-write` grants, the script directory `plugins/lua-host/files/`, a root `main.lua`, and the server log. |
+| Nothing happens | `files`, `player-write`, `player-read`, `world-write` and `content` grants, the script directory `plugins/lua-host/files/`, a root `main.lua`, and the server log. |
 | `lua-host: main.lua error: ...` | Any `.lua` file under the directory can have the syntax error, even one nothing requires. |
 | `module not found` | The module is a `.lua` file, `require` uses its base name without the suffix, and the names are unique. |
 | MiniMessage tags show up literally | Use a message table `{ text = "...", minimessage = true }` with `tell`/`broadcast`/`action_bar`/`title`; titles and action bars convert to legacy formatting, menus are plain text. |
@@ -496,7 +527,9 @@ the server log; use `tuff.log`.
 | A chat handler stopped working | A later `tuff.on("chat", ...)` replaced it. |
 | A menu will not open | Check the grants, item id, count, lore count and text length. |
 | A menu click compares wrong | `ctx.slot` is an integer; compare it with `0` directly. |
-| The Team Bed recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
+| The Team Base recipe is missing | Grant `content` for `lua-host` and `minecraft`, then restart or reload. |
+| Player teams are all `nil` | Grant `player-read` (also needed for `tuff.teams.*` and `tuff.players.online()`). |
+| Glow displays do not appear | Grant `world-write`; display entities are spawned in the base's dimension. |
 | Default join/leave lines still show | In the `join`/`leave` handler call `ctx:set_message(value)` to replace the vanilla yellow line (or `ctx:set_message(nil)` to hide it). |
 
 ## See also

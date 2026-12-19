@@ -47,6 +47,11 @@
 ---@field set_game_mode fun(self: Player, mode: "survival"|"creative"|"adventure"|"spectator"): nil
 ---@field teleport fun(self: Player, location: Location|string, x?: number, y?: number, z?: number, yaw?: number, pitch?: number): nil
 ---@field set_respawn_point fun(self: Player, location: Location|string, x?: integer, y?: integer, z?: integer): nil
+---@field clear_respawn_point fun(self: Player): nil
+---@field set_outgoing_damage_scale fun(self: Player, scale: number): nil
+---@field set_incoming_damage_scale fun(self: Player, scale: number): nil
+---@field has_permission fun(self: Player, node: string): boolean
+---@field held_item fun(self: Player): string|nil
 ---@field set_xp fun(self: Player, level: integer, points: integer): nil
 ---@field add_effect fun(self: Player, effect: string, duration: integer, amplifier?: integer, particles?: boolean): nil
 ---@field clear_effects fun(self: Player, effect?: string): nil
@@ -75,6 +80,8 @@
 --- The context passed to `tuff.on` handlers. Fields vary by event.
 --- On `join`/`leave`, `ctx:set_message(value)` replaces the vanilla yellow
 --- announcement and `ctx:set_message(nil)` suppresses it.
+--- The lifecycle events `enable` and `unload` receive no fields; `enable`
+--- runs once the plugin is live and `unload` before the scripts are dropped.
 ---@field name string|nil
 ---@field message string|nil
 ---@field command string|nil
@@ -116,6 +123,8 @@
 ---@field teams Teams
 ---@field block_get fun(location: Location): string|nil
 ---@field block_set fun(location: Location, state: string, updates?: boolean): boolean
+---@field spawn_entity fun(dimension: string, kind: string, x: number, y: number, z: number, snbt?: string): string|nil
+---@field remove_entity fun(uuid: string): boolean
 ---@field command fun(name: string, handler: fun(ctx: CommandContext)): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil
