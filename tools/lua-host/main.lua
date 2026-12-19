@@ -93,11 +93,25 @@ local function is_base_item(snbt)
     return util.contains(snbt, BASE_MARKER)
 end
 
-local function is_diamond_item(snbt)
+-- Items that repair a Team Base on right-click: item id, HP restored, and
+-- a Japanese label for feedback.
+local REPAIR_ITEMS = {
+    { id = "minecraft:diamond", amount = 5, label = "ダイヤモンド" },
+    { id = "minecraft:emerald", amount = 10, label = "エメラルド" },
+    { id = "minecraft:gold_ingot", amount = 1, label = "金インゴット" },
+}
+
+local function repair_item(snbt)
     if snbt == nil then
-        return false
+        return nil
     end
-    return util.contains(snbt, 'id:"minecraft:diamond"')
+    for i = 1, #REPAIR_ITEMS do
+        local candidate = REPAIR_ITEMS[i]
+        if util.contains(snbt, 'id:"' .. candidate.id .. '"') then
+            return candidate
+        end
+    end
+    return nil
 end
 
 local function is_bed_state(state)
@@ -646,23 +660,25 @@ tuff.on("block_place_pre", function(ctx)
                 ctx:cancel()
                 if player.team ~= nil and player.team.name == owner then
                     local held = player:held_item()
-                    if is_diamond_item(held) then
+                    local repair = repair_item(held)
+                    if repair ~= nil then
                         local repaired_owner, entry, hp, changed = bases.repair_at(
-                            loc.dimension, loc.x, loc.y, loc.z, 5
+                            loc.dimension, loc.x, loc.y, loc.z, repair.amount
                         )
                         if repaired_owner ~= nil then
                             if not changed then
                                 player:action_bar(mm("<gray>基地のHPは満タンです。"))
                                 return
                             end
-                            player:take("minecraft:diamond", 1, false)
+                            player:take(repair.id, 1, false)
                             displays.update_hp(repaired_owner, entry)
-                            player:action_bar(mm("<green>基地のHPを回復しました。 <white>"
-                                .. hp .. "/" .. bases.max_hp() .. "</white>"))
+                            player:action_bar(mm("<green>" .. repair.label .. "で基地のHPを"
+                                .. repair.amount .. "回復しました。 <white>" .. hp .. "/"
+                                .. bases.max_hp() .. "</white>"))
                             return
                         end
                     end
-                    tell(player, "<red>チーム基地では眠れません。<gray>ダイヤモンドでHPを5回復できます。")
+                    tell(player, "<red>チーム基地では眠れません。<gray>ダイヤ5・エメラルド10・金1でHP回復できます。")
                 else
                     tell(player, "<red>チーム基地では眠れません。")
                 end
