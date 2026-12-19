@@ -98,3 +98,16 @@ pub fn set_outgoing_damage_scale(uuid: &str, scale: f32) -> Result<(), WorldErro
 pub fn set_incoming_damage_scale(uuid: &str, scale: f32) -> Result<(), WorldError> {
     host::set_incoming_damage_scale(uuid_of(uuid)?, scale).map_err(WorldError::from)
 }
+
+/// Gives `count` of `item` to online player `uuid`, with optional SNBT
+/// `custom_data` (a compound) and plain-text custom name components.
+pub fn give_tagged(
+    uuid: &str,
+    item: &str,
+    count: u32,
+    custom_data: Option<&str>,
+    custom_name: Option<&str>,
+) -> Result<(), WorldError> {
+    host::give_item_to(uuid_of(uuid)?, item, count, custom_data, custom_name)
+        .map_err(WorldError::from)
+}

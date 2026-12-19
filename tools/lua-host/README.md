@@ -43,11 +43,12 @@ If the plugin was already loaded when you granted, run
 The scripts implement a team base and war game mode with the vanilla
 scoreboard teams (`/team create|join|...`) and a player's team via
 `player.team`: eight diamonds around a white bed craft a Team Base, placing
-it records a base and team respawn point, respawning offers a base menu with
-one minute of invisibility/invulnerability and 1/10 damage until attacking,
-and an operator starts a war with `/war <team1> <team2>` (enemy bases glow,
-new bases and friendly-base breaks are blocked, and destroying all enemy
-bases wins).
+it records a base and team respawn point (outside war a base can be broken
+to recover the Team Base item and placed again), respawning offers a base
+menu with one minute of invisibility/invulnerability and 1/10 damage until
+attacking, and an operator starts a war with `/war <team1> <team2>` (enemy
+bases glow, new bases and friendly-base breaks are blocked, and destroying
+all enemy bases wins).
 
 > Prototype: the API is not stable and does not expose the rest of the plugin
 > ABI. Slash commands (`tuff.command`), permissions checks, held-item reads,

@@ -436,6 +436,34 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
     });
     player.set(ctx, "give", Value::from(give_cb)).ok();
 
+    let give_tagged_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let self_value = stack.pop_front();
+        let item = pop_string(&mut stack);
+        let count = pop_opt_u32(&mut stack).unwrap_or(1);
+        let custom_data = match stack.pop_front() {
+            Value::String(text) if !text.is_empty() => Some(text.to_string()),
+            _ => None,
+        };
+        let custom_name = match stack.pop_front() {
+            Value::String(text) if !text.is_empty() => Some(text.to_string()),
+            _ => None,
+        };
+        if let Some(uuid) = uuid_arg(ctx, &self_value) {
+            tuff_plugin_sdk::players::give_tagged(
+                &uuid,
+                &item,
+                count,
+                custom_data.as_deref(),
+                custom_name.as_deref(),
+            )
+            .ok();
+        }
+        Ok(CallbackReturn::Return)
+    });
+    player
+        .set(ctx, "give_tagged", Value::from(give_tagged_cb))
+        .ok();
+
     let take_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
         let item = pop_string(&mut stack);

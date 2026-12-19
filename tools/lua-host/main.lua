@@ -5,7 +5,8 @@
 --
 -- Crafting: eight diamonds around a white bed makes a Team Base. Placing it
 -- as a team member records the bed as a base and makes it that team's
--- respawn point. Ordinary beds do not become respawn points.
+-- respawn point. Ordinary beds do not become respawn points. Outside a war
+-- a base can be broken to recover the Team Base and place it again.
 --
 -- Respawning: one minute of invisibility and invulnerability and 1/10
 -- outgoing damage are granted; attacking removes the invisibility and
@@ -60,6 +61,28 @@ end
 
 local function is_bed_state(state)
     return state ~= nil and util.contains(state, "_bed[")
+end
+
+-- The position of the other half of the bed at (x, y, z), from its state.
+local function other_bed_half(state, x, y, z)
+    local dx, dz = 0, 0
+    if util.contains(state, "facing=north") then
+        dz = -1
+    elseif util.contains(state, "facing=south") then
+        dz = 1
+    elseif util.contains(state, "facing=east") then
+        dx = 1
+    elseif util.contains(state, "facing=west") then
+        dx = -1
+    else
+        return nil
+    end
+    if util.contains(state, "part=foot") then
+        return x + dx, y, z + dz
+    elseif util.contains(state, "part=head") then
+        return x - dx, y, z - dz
+    end
+    return nil
 end
 
 local function other_team(current, team)
@@ -375,10 +398,49 @@ tuff.on("block_break_pre", function(ctx)
     if owner == nil then
         return
     end
-    if player.team ~= nil and player.team.name == owner and war.is_active() then
-        ctx:cancel()
-        tell(player, "<red>戦争中は味方の基地を破壊できません。")
+    if war.is_active() then
+        if player.team ~= nil and player.team.name == owner then
+            ctx:cancel()
+            tell(player, "<red>戦争中は味方の基地を破壊できません。")
+        end
+        return
     end
+    -- Outside a war a base can be picked up and placed again: cancel the
+    -- ordinary break, remove both bed halves next tick and return a Team Base.
+    ctx:cancel()
+    local dim = loc.dimension
+    local x = loc.x
+    local y = loc.y
+    local z = loc.z
+    local ox, oy, oz = other_bed_half(ctx.state, x, y, z)
+    local uuid = player.uuid
+    tuff.after(1, function()
+        local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
+        if state == nil or not is_bed_state(state) then
+            return
+        end
+        local base_owner, entry = bases.remove_at(dim, x, y, z)
+        if base_owner == nil then
+            return
+        end
+        tuff.block_set({ dimension = dim, x = x, y = y, z = z }, "minecraft:air")
+        if ox ~= nil then
+            tuff.block_set({ dimension = dim, x = ox, y = oy, z = oz }, "minecraft:air")
+        end
+        war.remove_display(base_owner, entry)
+        sync_team_spawn(base_owner)
+        local online = tuff.players.by_uuid(uuid)
+        if online ~= nil then
+            online:give_tagged(
+                "minecraft:white_bed",
+                1,
+                "{lua_host_team_base:1b}",
+                "Team Base"
+            )
+            tell(online, "<green>基地を回収しました。もう一度設置できます。")
+        end
+        broadcast("<red>チーム <white>" .. base_owner .. "</white> の基地が破壊されました。")
+    end)
 end)
 
 tuff.on("block_break", function(ctx)

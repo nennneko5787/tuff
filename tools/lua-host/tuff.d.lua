@@ -41,6 +41,7 @@
 ---@field clear_title fun(self: Player): nil
 ---@field action_bar fun(self: Player, text: string|MessageTable): nil
 ---@field give fun(self: Player, item: string, count?: integer): nil
+---@field give_tagged fun(self: Player, item: string, count?: integer, custom_data?: string, custom_name?: string): nil
 ---@field take fun(self: Player, item: string, count?: integer, all_or_nothing?: boolean): nil
 ---@field clear_inventory fun(self: Player): nil
 ---@field heal fun(self: Player, health?: number, food?: integer): nil

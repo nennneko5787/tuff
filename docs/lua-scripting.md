@@ -311,6 +311,7 @@ or `team:players()` for online team members as Player tables.
 | `player:clear_title()` | Remove the current title. |
 | `player:action_bar(text)` | Action bar message. |
 | `player:give(item[, count])` | Give an item; `count` defaults to 1. What does not fit drops at the player's feet. |
+| `player:give_tagged(item[, count[, custom_data[, custom_name]]])` | Give an item with optional SNBT `custom_data` compound and plain custom name components. |
 | `player:take(item[, count[, all_or_nothing]])` | Remove an item; `count` defaults to 1, `all_or_nothing` to false. |
 | `player:clear_inventory()` | Empty the inventory. |
 | `player:heal([health[, food]])` | Set health and/or food. `heal(20, 20)` restores both. |
@@ -455,7 +456,8 @@ the team base and war game mode using vanilla scoreboard teams
 - `join`/`leave` replace the announcement with
   `<gray>[<green>+<gray>] <name>` / `<gray>[<red>-<gray>] <name>`.
 - A placed Team Base becomes a team base and respawn point; ordinary beds are
-  cleared from respawn points on sleep.
+  cleared from respawn points on sleep. Outside a war, breaking a base picks
+  up both bed halves and returns a Team Base so it can be placed again.
 - On respawn a menu lets the player choose one of the team's bases, teleports
   there, and grants one minute of invisibility and incoming invulnerability
   (damage scale 0) with outgoing damage scaled to 1/10; attacking clears the
