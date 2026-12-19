@@ -198,17 +198,25 @@ impl Actor {
         Ok(())
     }
 
-    /// Compiles `bytes` and runs its registration, off the actor.
+    /// Compiles `bytes` and runs its registration, off the actor. The
+    /// plugin's file store is attached before registration so a plugin such
+    /// as lua-host can read its scripts and claim their commands during
+    /// `register`.
     pub(super) async fn instantiate(
         &mut self,
         manifest: &Manifest,
         bytes: Vec<u8>,
-    ) -> Result<(Box<Sandbox>, Registration), String> {
+    ) -> Result<(Box<Sandbox>, Registration, Arc<Files>), String> {
         let id = manifest.id.as_str();
-        let (_, initial) = watch::channel(Arc::new(self.policy_for(manifest).await));
+        let policy = self.policy_for(manifest).await;
+        self.generation += 1;
+        let generation = self.generation;
+        let files = self.files_for(id, generation, &policy);
+        let (_, initial) = watch::channel(Arc::new(policy));
         let engine = self.engine.clone();
         let limits = self.limits;
         let plugin = id.to_owned();
+        let register_files = files.clone();
         let env = Env {
             shared: self.shared.clone(),
             runtime: tokio::runtime::Handle::current(),
@@ -218,6 +226,7 @@ impl Actor {
                 let mut sandbox = Sandbox::new(&engine, &bytes, &plugin, limits)?;
                 sandbox.connect(env);
                 sandbox.set_policy(initial);
+                sandbox.set_files(register_files);
                 let registration = sandbox.register()?;
                 Ok((Box::new(sandbox), registration))
             }))
@@ -225,7 +234,9 @@ impl Actor {
         })
         .await
         .unwrap_or_else(|_| Err(Fault("the plugin call was cancelled".into())));
-        joined.map_err(|fault: Fault| format!("{id} failed to load: {fault}"))
+        joined
+            .map(|(sandbox, registration)| (sandbox, registration, files))
+            .map_err(|fault: Fault| format!("{id} failed to load: {fault}"))
     }
 
     pub(super) async fn load(
@@ -235,11 +246,12 @@ impl Actor {
         bytes: Vec<u8>,
     ) -> Result<String, String> {
         self.admit(&manifest, None)?;
-        let (sandbox, registration) = self.instantiate(&manifest, bytes).await?;
+        let (sandbox, registration, files) = self.instantiate(&manifest, bytes).await?;
         self.check_commands(&manifest.id, &registration)?;
         let done = format!("Loaded {} {}", manifest.id, manifest.version);
         let notes = self.capability_notes(&manifest).await;
-        self.enable(path, manifest, sandbox, registration).await?;
+        self.enable(path, manifest, sandbox, registration, files)
+            .await?;
         Ok(done + &notes)
     }
 
@@ -381,8 +393,9 @@ impl Actor {
         manifest: Manifest,
         sandbox: Box<Sandbox>,
         registration: Registration,
+        files: Arc<Files>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.enabling(file, manifest, sandbox, registration))
+        Box::pin(self.enabling(file, manifest, sandbox, registration, files))
     }
 
     pub(super) async fn enabling(
@@ -391,11 +404,11 @@ impl Actor {
         manifest: Manifest,
         sandbox: Box<Sandbox>,
         registration: Registration,
+        files: Arc<Files>,
     ) -> Result<(), String> {
         let id = manifest.id.clone();
         let mut sandbox = sandbox;
         sandbox.set_storage(self.store(&id).await?.storage.clone());
-        self.generation += 1;
         self.add_panel(&id, &registration).await?;
         for name in registration.command_names() {
             self.commands.insert(name.to_owned(), id.clone());
@@ -420,7 +433,6 @@ impl Actor {
         sandbox.attach_background(net.shared().events.clone());
         sandbox.attach_net(net);
         sandbox.attach_index(self.index.subscribe());
-        let files = self.files_for(&id, self.generation, &policy_tx.borrow());
         sandbox.set_files(files.clone());
         sandbox.set_policy(policy_tx.subscribe());
         let settings = self.add_extras(&id, &registration).await;

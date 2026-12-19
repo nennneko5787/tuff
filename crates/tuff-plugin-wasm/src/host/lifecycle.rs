@@ -281,7 +281,7 @@ impl Actor {
             ));
         }
         self.admit(&manifest, Some(id))?;
-        let (sandbox, registration) = self.instantiate(&manifest, bytes).await?;
+        let (sandbox, registration, files) = self.instantiate(&manifest, bytes).await?;
         self.check_commands(id, &registration)?;
         let new_version = manifest.version;
         let old = self.call(id, Sandbox::disable).await;
@@ -294,7 +294,8 @@ impl Actor {
         }
         self.remove(id).await;
         let notes = self.capability_notes(&manifest).await;
-        self.enable(path, manifest, sandbox, registration).await?;
+        self.enable(path, manifest, sandbox, registration, files)
+            .await?;
         Ok(format!(
             "Reloaded {id} {old_version} -> {new_version}{notes}"
         ))
