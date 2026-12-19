@@ -32,8 +32,12 @@
 //!                                   -- post an embed through the loaded
 //!                                   --   discord-srv plugin (needs cross-plugin);
 //!                                   --   returns true when queued
-//!   tuff.command(name, handler)     -- register a slash command `/name`; the
-//!                                   --   handler gets `{ name, args, player }`
+//!   tuff.command(name, handler[, suggest])
+//!                                   -- register a slash command `/name`; the
+//!                                   --   handler gets `{ name, args, player }`;
+//!                                   --   the optional suggest function gets
+//!                                   --   `{ name, line, partial, player }` and
+//!                                   --   returns an array of completions
 //!   tuff.after(ticks, fn)           -- run fn once after ticks (20 per second)
 //!   tuff.every(ticks, fn)           -- run fn every ticks until reload/unload
 //!   tuff.store.get(key)             -- a persistent string, or nil
@@ -1342,6 +1346,7 @@ fn install_tuff(ctx: Context) {
     let command_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let name = pop_string(&mut stack);
         let handler = stack.pop_front();
+        let suggester = stack.pop_front();
         let tuff: Table = match ctx.globals().get(ctx, "tuff") {
             Value::Table(t) => t,
             _ => return Ok(CallbackReturn::Return),
@@ -1351,9 +1356,25 @@ fn install_tuff(ctx: Context) {
             _ => return Ok(CallbackReturn::Return),
         };
         commands.set(ctx, name.clone(), handler).ok();
+        let has_suggester = !suggester.is_nil();
+        if let Value::Table(suggesters) = tuff.get(ctx, "_suggesters") {
+            if has_suggester {
+                suggesters.set(ctx, name.clone(), suggester).ok();
+            } else {
+                suggesters.set(ctx, name.clone(), Value::Nil).ok();
+            }
+        }
+        let args_node =
+            argument("args", parser::greedy()).executes(make_command_handler(name.clone()));
+        let args_node = if has_suggester {
+            let suggest_name = name.clone();
+            args_node.suggests(move |req| suggest_command(&suggest_name, req))
+        } else {
+            args_node
+        };
         let registered = literal(name.clone())
             .executes(make_command_handler(name.clone()))
-            .then(argument("args", parser::greedy()).executes(make_command_handler(name.clone())))
+            .then(args_node)
             .register()
             .is_ok();
         stack.push_back(Value::Boolean(registered));
@@ -1362,6 +1383,8 @@ fn install_tuff(ctx: Context) {
     tuff.set(ctx, "command", Value::from(command_cb)).ok();
 
     tuff.set(ctx, "_commands", Value::from(Table::new(&ctx)))
+        .ok();
+    tuff.set(ctx, "_suggesters", Value::from(Table::new(&ctx)))
         .ok();
     tuff.set(ctx, "_handlers", Value::from(Table::new(&ctx)))
         .ok();
@@ -1567,6 +1590,77 @@ fn make_command_handler(name: String) -> impl Fn(Ctx) -> Outcome + 'static {
             false => Err("lua-host is not ready".to_owned()),
         }
     }
+}
+
+/// Calls the Lua function registered as a command's completion handler.
+fn suggest_command(name: &str, req: &tuff_plugin_sdk::command::Suggest) -> Vec<String> {
+    with_lua(|lua| {
+        lua.enter(|ctx| -> Result<Vec<String>, String> {
+            let tuff: Table = match ctx.globals().get(ctx, "tuff") {
+                Value::Table(t) => t,
+                _ => return Ok(Vec::new()),
+            };
+            let suggesters: Table = match tuff.get(ctx, "_suggesters") {
+                Value::Table(t) => t,
+                _ => return Ok(Vec::new()),
+            };
+            let handler = suggesters.get(ctx, name.to_owned());
+            if handler.is_nil() {
+                return Ok(Vec::new());
+            }
+            let function = Function::from_value(ctx, handler).map_err(|e| e.to_string())?;
+            let arguments = Table::new(&ctx);
+            arguments
+                .set(ctx, "name", piccolo::String::from_slice(&ctx, name))
+                .ok();
+            arguments
+                .set(ctx, "line", piccolo::String::from_slice(&ctx, &req.line))
+                .ok();
+            arguments
+                .set(
+                    ctx,
+                    "partial",
+                    piccolo::String::from_slice(&ctx, &req.partial),
+                )
+                .ok();
+            if let Some(player) = &req.sender {
+                arguments
+                    .set(
+                        ctx,
+                        "player",
+                        Value::from(player_table(ctx, &player.name, &player.uuid.to_string())),
+                    )
+                    .ok();
+            }
+            let executor = Executor::start(ctx, function, (Value::from(arguments),));
+            let mut fuel = Fuel::with(10_000_000);
+            while !executor.step(ctx, &mut fuel) {
+                fuel = Fuel::with(10_000_000);
+            }
+            let value = match executor.take_result::<Value>(ctx) {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => {
+                    log(
+                        Level::Debug,
+                        &format!("lua-host: {name} suggest handler: {error}"),
+                    );
+                    return Ok(Vec::new());
+                }
+                Err(_) => return Ok(Vec::new()),
+            };
+            let mut out = Vec::new();
+            if let Value::Table(list) = value {
+                for i in 1..=list.length() {
+                    if let Value::String(text) = list.get(ctx, i) {
+                        out.push(text.to_string());
+                    }
+                }
+            }
+            Ok(out)
+        })
+    })
+    .unwrap_or_else(|| Ok(Vec::new()))
+    .unwrap_or_default()
 }
 
 /// Calls the Lua function registered for command `name`.
@@ -2134,7 +2228,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.2",
+    version: "0.10.3",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),

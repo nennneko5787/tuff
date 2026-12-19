@@ -824,6 +824,26 @@ fn suggestion_targets_follow_the_parsed_prefix() {
     assert!(at("cmd").is_empty());
     assert!(at("cmd x ").is_empty());
     assert!(at("other set ").is_empty());
+
+    let mut greedy = node(
+        "rest",
+        NodeKind::Argument(Parser::Text(TextKind::Greedy)),
+        &[],
+        Some(0),
+    );
+    greedy.suggest = true;
+    let tree = CommandTree {
+        nodes: vec![node("cmd", NodeKind::Literal, &[1], Some(9)), greedy],
+    };
+    let at = |line: &str| -> Vec<(String, usize, String)> {
+        tree::suggest_targets(&tree, line, &cx)
+            .into_iter()
+            .map(|t| (t.node, t.args.len(), t.partial))
+            .collect()
+    };
+    assert_eq!(at("cmd "), [("rest".into(), 0, String::new())]);
+    assert_eq!(at("cmd start T"), [("rest".into(), 1, "T".into())]);
+    assert_eq!(at("cmd start Team1 "), [("rest".into(), 1, String::new())]);
 }
 
 #[tuff_core::watchdog]

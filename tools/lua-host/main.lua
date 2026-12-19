@@ -353,22 +353,13 @@ local function open_base_menu(player, entries, menu_id, title, action)
 end
 
 local function refresh_displays()
-    local current = war.current()
-    if current ~= nil then
-        displays.refresh(current.team1, current.team2)
-    else
-        displays.refresh(nil, nil)
-    end
+    displays.refresh(war.is_active())
 end
 
-local function finish_war(winner)
-    local current = war.current()
-    local loser = nil
-    if winner ~= nil and current ~= nil then
-        loser = other_team(current, winner)
-    end
-    war.stop()
+local function end_war(finished, winner)
+    war.stop(finished.team1, finished.team2)
     if winner ~= nil then
+        local loser = other_team(finished, winner)
         if loser ~= nil then
             broadcast("<gold>戦争終了！ チーム <bold>" .. winner .. "</bold> の勝利！ チーム <white>"
                 .. loser .. "</white> は敗北しました。")
@@ -386,10 +377,14 @@ local function finish_war(winner)
             )
         end
     else
-        broadcast("<gray>戦争が終了しました。")
-        notify_discord("戦争終了", "戦争が終了しました。", WAR_END_COLOR)
+        broadcast("<gray>チーム <white>" .. finished.team1 .. "</white> vs チーム <white>"
+            .. finished.team2 .. "</white> の戦争が終了しました。")
+        notify_discord(
+            "戦争終了",
+            "チーム " .. finished.team1 .. " vs チーム " .. finished.team2 .. " の戦争が終了しました。",
+            WAR_END_COLOR
+        )
     end
-    refresh_displays()
 end
 
 local function cancel_pending_teleport(uuid, message)
@@ -483,13 +478,16 @@ local function broadcast_base_destroyed(owner, breaker_team)
         message = "チーム " .. breaker_team .. " がチーム " .. owner .. " の基地を破壊しました。"
     end
     broadcast("<red>" .. message)
-    local current = war.current()
-    if current ~= nil then
+    if war.involves(owner) then
         notify_discord("基地破壊", message, WAR_BASE_COLOR)
-        local enemy = other_team(current, owner)
-        if enemy ~= nil and bases.count(owner) == 0 then
-            finish_war(enemy)
-            return
+    end
+    if bases.count(owner) == 0 then
+        local wars = war.all()
+        for i = 1, #wars do
+            local w = wars[i]
+            if w.team1 == owner or w.team2 == owner then
+                end_war(w, other_team(w, owner))
+            end
         end
     end
     refresh_displays()
@@ -864,54 +862,49 @@ tuff.on("unload", function(ctx)
 end)
 
 -- Upkeep: an explosion or other non-player change can remove a war base's
--- bed without a player break event, so check the warring teams once a second,
--- remove stale entries and refresh their displays.
+-- bed without a player break event, so check every warring team's bases once
+-- a second and remove stale entries.
 tuff.every(20, function()
-    local current = war.current()
-    if current == nil then
+    local wars = war.all()
+    if #wars == 0 then
         return
     end
-    local removed_any = false
-    local teams = { current.team1, current.team2 }
-    for ti = 1, #teams do
-        local team_name = teams[ti]
-        local entries = bases.entries(team_name)
-        for i = 1, #entries do
-            local dim, x, y, z = bases.parse(entries[i])
-            if dim ~= nil then
-                local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
-                if state == nil or not is_bed_state(state) then
-                    local owner, removed = bases.remove_at(dim, x, y, z)
-                    if owner ~= nil and removed ~= nil then
-                        sync_team_spawn(owner)
-                        local message = "チーム " .. owner .. " の基地が破壊されました。"
-                        broadcast("<red>" .. message)
-                        notify_discord("基地破壊", message, WAR_BASE_COLOR)
-                        removed_any = true
+    local checked = {}
+    local removed = {}
+    for i = 1, #wars do
+        local teams = { wars[i].team1, wars[i].team2 }
+        for j = 1, 2 do
+            local team_name = teams[j]
+            if not checked[team_name] then
+                checked[team_name] = true
+                local entries = bases.entries(team_name)
+                for k = 1, #entries do
+                    local dim, x, y, z = bases.parse(entries[k])
+                    if dim ~= nil then
+                        local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
+                        if state == nil or not is_bed_state(state) then
+                            local owner = bases.remove_at(dim, x, y, z)
+                            if owner ~= nil then
+                                sync_team_spawn(owner)
+                                removed[#removed + 1] = owner
+                            end
+                        end
                     end
                 end
             end
         end
     end
-    if not removed_any then
+    if #removed == 0 then
         return
     end
-    local after = war.current()
-    if after ~= nil then
-        local a = bases.count(after.team1)
-        local b = bases.count(after.team2)
-        if a == 0 and b > 0 then
-            finish_war(after.team2)
-            return
-        elseif b == 0 and a > 0 then
-            finish_war(after.team1)
-            return
-        elseif a == 0 and b == 0 then
-            finish_war(nil)
-            return
+    local reported = {}
+    for i = 1, #removed do
+        local owner = removed[i]
+        if not reported[owner] then
+            reported[owner] = true
+            broadcast_base_destroyed(owner, nil)
         end
     end
-    refresh_displays()
 end)
 
 -- Commands.
@@ -992,6 +985,50 @@ tuff.command("base", function(ctx)
     start_base_teleport(player, entries[index])
 end)
 
+-- Tab-completion for `/war`: subcommands, then team names for start/stop.
+local WAR_SUBCOMMANDS = { "start", "stop", "status" }
+
+local function team_names(exclude)
+    local out = {}
+    local teams = tuff.teams.all()
+    for i = 1, #teams do
+        local name = teams[i].name
+        if name ~= exclude then
+            out[#out + 1] = name
+        end
+    end
+    return out
+end
+
+local function war_suggest(ctx)
+    local words = util.words(ctx.line)
+    local completed = #words
+    if ctx.partial ~= nil and ctx.partial ~= "" then
+        completed = completed - 1
+    end
+    if completed < 1 then
+        return WAR_SUBCOMMANDS
+    end
+    if completed == 1 then
+        return WAR_SUBCOMMANDS
+    end
+    local sub = words[2]
+    if sub == "start" then
+        if completed == 2 then
+            return team_names(nil)
+        elseif completed == 3 then
+            return team_names(words[3])
+        end
+    elseif sub == "stop" then
+        if completed == 2 then
+            return team_names(nil)
+        elseif completed == 3 then
+            return team_names(nil)
+        end
+    end
+    return {}
+end
+
 tuff.command("war", function(ctx)
     local player = ctx.player
     if player ~= nil and not player:has_permission(WAR_NODE) then
@@ -1002,27 +1039,72 @@ tuff.command("war", function(ctx)
         reply_player_or_log(player, text)
     end
     local words = util.words(ctx.args)
+    local usage = "<gray>使い方: /war start <team1> <team2> | /war stop [team1] [team2] | /war status"
     if #words == 0 then
-        reply("<gray>使い方: /war <team1> <team2> | /war status | /war stop")
+        reply(usage)
         return
     end
     local first = words[1]
     if first == "stop" then
-        if war.current() == nil then
-            reply("<gray>戦争は行われていません。")
-        else
-            finish_war(nil)
+        if #words == 1 then
+            local wars = war.all()
+            if #wars == 0 then
+                reply("<gray>戦争は行われていません。")
+            else
+                for i = 1, #wars do
+                    end_war(wars[i], nil)
+                end
+                refresh_displays()
+            end
+            return
         end
+        local team1 = words[2]
+        local team2 = words[3]
+        if team2 ~= nil then
+            local found = nil
+            local wars = war.all()
+            for i = 1, #wars do
+                local w = wars[i]
+                if (w.team1 == team1 and w.team2 == team2)
+                    or (w.team1 == team2 and w.team2 == team1) then
+                    found = w
+                end
+            end
+            if found == nil then
+                reply("<red>チーム <white>" .. team1 .. "</white> とチーム <white>"
+                    .. team2 .. "</white> の戦争は行われていません。")
+                return
+            end
+            end_war(found, nil)
+            refresh_displays()
+            return
+        end
+        if not war.involves(team1) then
+            reply("<red>チーム <white>" .. team1 .. "</white> は戦争中ではありません。")
+            return
+        end
+        local wars = war.all()
+        for i = 1, #wars do
+            local w = wars[i]
+            if w.team1 == team1 or w.team2 == team1 then
+                end_war(w, nil)
+            end
+        end
+        refresh_displays()
+        reply("<gray>チーム <white>" .. team1 .. "</white> の戦争を終了しました。")
         return
     end
     if first == "status" then
-        local current = war.current()
-        if current == nil then
+        local wars = war.all()
+        if #wars == 0 then
             reply("<gray>戦争は行われていません。")
         else
-            reply("<gold>戦争中: <white>" .. current.team1 .. "</white> vs <white>" .. current.team2 .. "</white>")
-            reply("<gray>基地数: " .. current.team1 .. "=" .. bases.count(current.team1)
-                .. ", " .. current.team2 .. "=" .. bases.count(current.team2))
+            for i = 1, #wars do
+                local w = wars[i]
+                reply("<gray>" .. i .. ". <gold>" .. w.team1 .. " vs " .. w.team2
+                    .. " <gray>基地: " .. w.team1 .. "=" .. bases.count(w.team1)
+                    .. ", " .. w.team2 .. "=" .. bases.count(w.team2))
+            end
         end
         return
     end
@@ -1036,7 +1118,7 @@ tuff.command("war", function(ctx)
         team2 = words[2]
     end
     if team1 == nil or team2 == nil then
-        reply("<gray>使い方: /war <team1> <team2> | /war status | /war stop")
+        reply(usage)
         return
     end
     if team1 == team2 then
@@ -1051,8 +1133,9 @@ tuff.command("war", function(ctx)
         reply("<red>チーム <white>" .. team2 .. "</white> は存在しません。")
         return
     end
-    if war.current() ~= nil then
-        reply("<red>すでに戦争中です。先に /war stop で終了してください。")
+    if war.has(team1, team2) then
+        reply("<red>チーム <white>" .. team1 .. "</white> とチーム <white>"
+            .. team2 .. "</white> はすでに戦争中です。")
         return
     end
     war.start(team1, team2)
@@ -1064,6 +1147,6 @@ tuff.command("war", function(ctx)
         WAR_START_COLOR
     )
     reply("<gray>基地が光ります。相手の基地をすべて破壊すると勝利です。")
-end)
+end, war_suggest)
 
 tuff.log("info", "lua-host team base & war game mode loaded")

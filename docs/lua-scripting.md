@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.2 as
+SDK for production plugins. This page describes `lua-host` 0.10.3 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -185,7 +185,7 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.remove_entity(uuid)` | Remove a non-player entity; returns `true` when accepted. |
 | `tuff.merge_entity(uuid, snbt)` | Merge an SNBT compound into a non-player entity's data; returns `true` when accepted. |
 | `tuff.discord.notify(title, message[, color])` | Post an embed to the Discord plugin (`discord-srv`) through `tuff-discord:api/webhook`; `color` is an RGB number. Returns `true` when queued, or `false` when no Discord plugin/provider or `cross-plugin` grant is missing. |
-| `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
+| `tuff.command(name, handler[, suggest])` | Register a slash command `/name`. The handler gets `{ name, args, player }`. The optional `suggest(ctx)` returns an array of completion candidates; its context has `name`, `line`, `partial` and `player`. The host filters candidates by the typed prefix. |
 | `tuff.on(event, handler)` | Register the handler for an event. |
 | `tuff.after(ticks, fn)` | Run `fn` once after a delay. |
 | `tuff.every(ticks, fn)` | Run `fn` repeatedly until the script is reloaded or unloaded. |
@@ -477,11 +477,14 @@ scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
   directly, `/base list` lists bases with health and `/base cancel` cancels.
   The teleport waits three seconds; moving or attacking during the wait
   cancels it.
-- `/war <team1> <team2>` (also `/war start ...`, OP permission
-  `lua-host.war`) starts a war, `/war stop` ends it and `/war status` reports
-  it. During war new bases cannot be placed, the owning team cannot break its
-  own base, every other player can damage bases, and destroying all of an
-  opponent's bases wins. `/bases` lists the player's team bases.
+- `/war start <team1> <team2>` (also legacy `/war <team1> <team2>`, OP
+  permission `lua-host.war`) starts a war; multiple wars may run at once.
+  `/war stop` ends all wars, `/war stop <team1> <team2>` ends one pair,
+  `/war stop <team1>` ends wars involving that team, and `/war status` lists
+  every active war. `/war` tab-completes subcommands and team names. During
+  war new bases cannot be placed, the owning team cannot break its own base,
+  every other player can damage bases, and destroying all of an opponent's
+  bases wins that war. `/bases` lists the player's team bases.
 - When a Discord plugin (`discord-srv`) is loaded and configured, war start,
   base destruction and war end (winner and loser / victory and defeat)
   notifications are also posted as Discord embeds through

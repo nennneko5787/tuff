@@ -116,6 +116,14 @@
 ---@field args string
 ---@field player Player|nil
 
+---@class CommandSuggestContext
+--- The context passed to an optional `tuff.command` completion handler.
+--- Return an array of candidate strings.
+---@field name string
+---@field line string
+---@field partial string
+---@field player Player|nil
+
 ---@class Discord
 --- Notifications through a loaded discord-srv plugin.
 ---@field notify fun(title: string, message: string, color?: integer): boolean
@@ -132,7 +140,7 @@
 ---@field spawn_entity fun(dimension: string, kind: string, x: number, y: number, z: number, snbt?: string): string|nil
 ---@field remove_entity fun(uuid: string): boolean
 ---@field merge_entity fun(uuid: string, snbt: string): boolean
----@field command fun(name: string, handler: fun(ctx: CommandContext)): boolean
+---@field command fun(name: string, handler: fun(ctx: CommandContext), suggest?: fun(ctx: CommandSuggestContext): string[]): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil
 ---@field store Store

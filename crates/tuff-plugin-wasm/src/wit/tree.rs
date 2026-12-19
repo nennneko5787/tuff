@@ -217,6 +217,18 @@ pub fn suggest_targets(tree: &CommandTree, line: &str, cx: &Context<'_>) -> Vec<
     let mut out = Vec::new();
     for (index, args) in reached {
         let node = &tree.nodes[index];
+        if node.suggest
+            && matches!(
+                node.kind,
+                NodeKind::Argument(Parser::Text(TextKind::Greedy) | Parser::Message)
+            )
+        {
+            out.push(SuggestAt {
+                node: node.name.clone(),
+                args: args.clone(),
+                partial: partial.to_owned(),
+            });
+        }
         let source = node.redirect.map_or(index, usize::from);
         for &child in &tree.nodes[source].children {
             let child = &tree.nodes[usize::from(child)];

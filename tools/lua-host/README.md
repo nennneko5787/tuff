@@ -49,10 +49,11 @@ bed display and `Team Base N` hologram with its HP, and cannot be slept in),
 respawning offers a paginated base menu with one minute of
 invisibility/invulnerability and 1/10 damage until attacking, `/base` offers
 a paginated base teleport menu or `/base tp <n>` with a 3-second warmup
-cancelled by moving or attacking, and an operator starts a war with
-`/war <team1> <team2>` (base glow visible to everyone during war, new bases
-blocked, the owning team cannot break its own base while everyone else can
-damage bases, and destroying all enemy bases wins). With `discord-srv`
+cancelled by moving or attacking, and an operator starts any number of
+concurrent wars with `/war start <team1> <team2>` (with `/war` tab
+completion, base glow visible to everyone during war, new bases blocked,
+the owning team cannot break its own base while everyone else can damage
+bases, and destroying all enemy bases wins that war). With `discord-srv`
 loaded and configured, war start, base destruction and victory/defeat
 results are also posted to Discord via the plugin notification interface.
 
