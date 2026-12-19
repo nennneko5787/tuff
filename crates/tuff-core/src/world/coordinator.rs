@@ -16,6 +16,7 @@ use rand::rngs::StdRng;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::auth::GameProfile;
+use crate::net::outbound::Outbound;
 use crate::protocol::Encode;
 use crate::protocol::play::{self, PlayerInfoEntry, game_event};
 use crate::status::{OnlinePlayer, StatusCommand};
@@ -59,7 +60,7 @@ pub const SERVER_BRAND: &str = "tuff";
 
 struct Online {
     profile: GameProfile,
-    outbound: mpsc::UnboundedSender<Bytes>,
+    outbound: Outbound,
     handle: PlayerHandle,
     /// Set once the player's Login has been sent.
     entry: Option<PlayerInfoEntry>,

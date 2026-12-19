@@ -1,7 +1,6 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::protocol::play::{PlayerInfoEntry, Serverbound};
@@ -62,7 +61,7 @@ pub enum CoordinatorMessage {
         brand: Option<String>,
         address: IpAddr,
         bedrock: bool,
-        outbound: mpsc::UnboundedSender<Bytes>,
+        outbound: crate::net::outbound::Outbound,
         /// Lets commands move the connection between play and configuration.
         phase: mpsc::UnboundedSender<PhaseRequest>,
         reply: oneshot::Sender<Result<Joined, TextComponent>>,

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, IoSlice};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bytes::{Bytes, BytesMut};
@@ -9,6 +10,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::metrics::{Metrics, NetMeter, StateGauge};
 use crate::net::crypto::{Decryptor, Encryptor, ProtocolCipher, SessionKeys};
+use crate::net::outbound::OutboundQueue;
 use crate::protocol::{Encode, Packet, encode_packet};
 use std::sync::Arc;
 use tuff_trace::{ConnState, ConnTrace, Tracer};
@@ -16,8 +18,13 @@ use tuff_wire::{Buffer, PacketReader};
 
 const READ_CHUNK: usize = 4096;
 /// Most payload bytes one socket write batch carries, so a burst of large
-/// chunk frames cannot block a worker on a huge synchronous encrypt+write.
-const WRITE_BATCH_BYTES: usize = 512 * 1024;
+/// chunk frames cannot block a worker on a huge synchronous encrypt+write or
+/// sit in front of a keep-alive for long.
+const WRITE_BATCH_BYTES: usize = 128 * 1024;
+/// How long the writer waits for more frames after the first one arrives, so
+/// a tick's burst of small entity/event packets becomes one socket write
+/// instead of one TCP segment per packet.
+const WRITE_LINGER: Duration = Duration::from_millis(1);
 /// Cipher work at or above this many bytes runs on the blocking pool instead
 /// of occupying an async worker shared with the game's actors.
 const ENCRYPT_OFFLOAD_BYTES: usize = 32 * 1024;
@@ -366,18 +373,57 @@ impl ConnectionWriter {
             .await
     }
 
+    /// [`ConnectionWriter::pump_outbound`] for play frames, which are framed
+    /// with [`crate::world::COMPRESSION_THRESHOLD`] rather than each
+    /// connection's negotiated compression threshold. Frames are re-framed for
+    /// the connection when the two differ, and `queue` is debited as batches
+    /// finish writing so senders can apply backpressure.
+    pub async fn pump_play_outbound_until(
+        &mut self,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Bytes>,
+        batch_size: usize,
+        limit: usize,
+        stop: impl std::future::Future<Output = ()>,
+        queue: Arc<OutboundQueue>,
+    ) -> Pumped {
+        self.pump_outbound_inner(
+            rx,
+            batch_size,
+            limit,
+            stop,
+            Some(crate::world::COMPRESSION_THRESHOLD),
+            Some(queue),
+        )
+        .await
+    }
+
     /// [`ConnectionWriter::pump_outbound`] that also returns once `stop` has
     /// resolved and everything queued before it has been written.
     ///
-    /// Batches are bounded by both frame count and payload bytes, and the
-    /// waiting-bytes cap is tracked in O(1) as frames arrive, so a client
-    /// that stops reading is dropped without quadratic bookkeeping.
+    /// Batches are bounded by both frame count and payload bytes, and a
+    /// newly arrived frame is held for a very short linger so the rest of
+    /// the same tick's burst leaves in one socket write. The waiting-bytes
+    /// cap is tracked in O(1) as frames arrive, so a client that stops
+    /// reading is dropped without quadratic bookkeeping.
     pub async fn pump_outbound_until(
         &mut self,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<Bytes>,
         batch_size: usize,
         limit: usize,
         stop: impl std::future::Future<Output = ()>,
+    ) -> Pumped {
+        self.pump_outbound_inner(rx, batch_size, limit, stop, None, None)
+            .await
+    }
+
+    async fn pump_outbound_inner(
+        &mut self,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<Bytes>,
+        batch_size: usize,
+        limit: usize,
+        stop: impl std::future::Future<Output = ()>,
+        rewrap_from: Option<usize>,
+        queue: Option<Arc<OutboundQueue>>,
     ) -> Pumped {
         let mut stop = std::pin::pin!(stop);
         let mut batch = Vec::with_capacity(batch_size.min(64));
@@ -387,6 +433,7 @@ impl ConnectionWriter {
         loop {
             batch.clear();
             let mut batch_bytes = 0usize;
+            let mut fresh = false;
             // First take frames that arrived while the last batch was being
             // written, preserving their order.
             while batch.len() < batch_size {
@@ -398,7 +445,6 @@ impl ConnectionWriter {
                 }
                 let frame = pending.pop_front().expect("front exists");
                 if frame.is_empty() {
-                    pending_bytes -= frame.len();
                     continue;
                 }
                 pending_bytes -= frame.len();
@@ -422,6 +468,7 @@ impl ConnectionWriter {
                 }
                 batch_bytes = first.len();
                 batch.push(first);
+                fresh = pending.is_empty();
             }
             // Coalesce frames already queued, up to the batch caps, only when
             // no older frame is waiting in `pending` (order must be kept).
@@ -453,6 +500,51 @@ impl ConnectionWriter {
                         }
                     }
                 }
+                // Add a short linger so frames produced in the same tick
+                // leave together; skip it when a batch is already full or a
+                // backlog is waiting.
+                if fresh
+                    && !closed
+                    && batch.len() < batch_size
+                    && batch_bytes < WRITE_BATCH_BYTES
+                {
+                    let _linger = tuff_timings::timer!("net.linger");
+                    let deadline = tokio::time::Instant::now() + WRITE_LINGER;
+                    loop {
+                        let received = tokio::select! {
+                            received = rx.recv() => received,
+                            _ = tokio::time::sleep_until(deadline) => break,
+                        };
+                        match received {
+                            Some(frame) => {
+                                if frame.is_empty() {
+                                    continue;
+                                }
+                                if batch.len() >= batch_size
+                                    || batch_bytes + frame.len() > WRITE_BATCH_BYTES
+                                {
+                                    pending_bytes += frame.len();
+                                    pending.push_back(frame);
+                                    if pending_bytes + batch_bytes > limit {
+                                        return Pumped::Overflow(pending_bytes + batch_bytes);
+                                    }
+                                    break;
+                                }
+                                batch_bytes += frame.len();
+                                batch.push(frame);
+                                if batch.len() >= batch_size
+                                    || batch_bytes >= WRITE_BATCH_BYTES
+                                {
+                                    break;
+                                }
+                            }
+                            None => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             if batch.is_empty() {
                 return if closed {
@@ -464,8 +556,27 @@ impl ConnectionWriter {
             if pending_bytes + batch_bytes > limit {
                 return Pumped::Overflow(pending_bytes + batch_bytes);
             }
+            let wire = if let Some(source) = rewrap_from
+                && self.compression != Some(source)
             {
-                let mut write = std::pin::pin!(self.send_batch(&batch));
+                let _rewrap = tuff_timings::span!("net.reframe");
+                let mut wire = Vec::with_capacity(batch.len());
+                for frame in &batch {
+                    match tuff_wire::reframe_compression(frame, source, self.compression) {
+                        Ok(frame) => wire.push(frame),
+                        Err(err) => {
+                            log::error!("could not re-frame a clientbound packet: {err}");
+                            return Pumped::Failed;
+                        }
+                    }
+                }
+                Some(wire)
+            } else {
+                None
+            };
+            {
+                let frames: &[Bytes] = wire.as_deref().unwrap_or(&batch);
+                let mut write = std::pin::pin!(self.send_batch(frames));
                 loop {
                     tokio::select! {
                         result = &mut write => {
@@ -491,6 +602,9 @@ impl ConnectionWriter {
                     }
                 }
             }
+            if let Some(queue) = &queue {
+                queue.remove(batch_bytes);
+            }
         }
     }
 
@@ -498,6 +612,7 @@ impl ConnectionWriter {
         if frames.is_empty() {
             return Ok(());
         }
+        let _write = tuff_timings::timer!("net.write");
         self.trace_frames(frames);
         self.meter(frames);
         let Some(mut encryptor) = self.encryptor.take() else {
@@ -517,6 +632,7 @@ impl ConnectionWriter {
             return Ok(());
         };
         let total: usize = frames.iter().map(Bytes::len).sum();
+        let _encrypt = tuff_timings::timer!("net.encrypt");
         if total >= ENCRYPT_OFFLOAD_BYTES {
             let mut buffer = Vec::with_capacity(total);
             for frame in frames {
@@ -673,6 +789,60 @@ mod tests {
                 assert!(queued > limit && queued <= limit + 16 * chunk.len())
             }
             _ => panic!("expected overflow"),
+        }
+    }
+
+    #[tuff_core::watchdog]
+    #[tokio::test]
+    async fn play_frames_are_reframed_for_the_negotiated_threshold() {
+        for threshold in [None, Some(0), Some(256), Some(512), Some(4096)] {
+            let (mut server, mut client) = pair().await;
+            if let Some(threshold) = threshold {
+                server.enable_compression(threshold);
+                client.enable_compression(threshold);
+            }
+            let medium_data = vec![0x5Au8; 300];
+            let medium = play::CustomPayload {
+                channel: "tuff:test",
+                data: &medium_data,
+            };
+            let large_data = vec![0x3Cu8; 2000];
+            let large = play::CustomPayload {
+                channel: "tuff:test",
+                data: &large_data,
+            };
+            let frames = vec![
+                frame(&medium, Some(crate::world::COMPRESSION_THRESHOLD)),
+                frame(&large, Some(crate::world::COMPRESSION_THRESHOLD)),
+            ];
+            let expected = vec![
+                encode_packet(&medium).into_bytes(),
+                encode_packet(&large).into_bytes(),
+            ];
+            let (_, mut writer) = server.split();
+            let (outbound, mut rx, queue) = crate::net::outbound::Outbound::channel();
+            let queue_probe = queue.clone();
+            let pump = tokio::spawn(async move {
+                writer
+                    .pump_play_outbound_until(
+                        &mut rx,
+                        16,
+                        1024 * 1024,
+                        std::future::pending(),
+                        queue,
+                    )
+                    .await
+            });
+            for frame in frames {
+                outbound.send(frame).unwrap();
+            }
+            drop(outbound);
+            assert!(matches!(pump.await.unwrap(), Pumped::Drained));
+            assert_eq!(queue_probe.queued_bytes(), 0);
+            for expected in expected {
+                let payload = client.read_packet().await.unwrap().unwrap();
+                assert_eq!(payload, expected, "threshold {threshold:?}");
+            }
         }
     }
 

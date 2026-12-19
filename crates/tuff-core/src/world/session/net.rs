@@ -207,7 +207,11 @@ impl PlayerSession {
             return;
         }
         if self.net.keep_alive.is_some() {
-            log::info!("{} timed out: no keep-alive reply", self.profile.name);
+            log::info!(
+                "{} timed out: no keep-alive reply ({} outbound bytes still queued)",
+                self.profile.name,
+                self.conn.outbound.queued_bytes()
+            );
             self.kick(TextComponent::translate("disconnect.timeout", []));
             return;
         }

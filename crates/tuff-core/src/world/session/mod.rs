@@ -123,7 +123,7 @@ const SPRINTING_MODIFIER: play::AttributeModifierData<'static> = play::Attribute
 };
 
 pub const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
-pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Air gained back each tick out of water.
 pub const AIR_REFILL: i32 = 4;
 /// The air at which a submerged player takes drowning damage and gets a
@@ -163,12 +163,19 @@ pub const MIN_VIEW_DISTANCE: i32 = 2;
 /// players (to spawn, despawn, follow and look at) as far as the game's
 /// spawning and despawning distance.
 pub const PRESENCE_MARGIN: f64 = 3.0;
-/// Vanilla's chunk batch pacing: one unacknowledged batch until the client
-/// first answers, then up to ten.
+/// Vanilla's chunk batch pacing starts with one unacknowledged batch until
+/// the client first answers; keeping the cap low bounds in-flight chunk
+/// bursts on a slow connection.
 pub const INITIAL_UNACKED_BATCHES: u32 = 1;
-pub const MAX_UNACKED_BATCHES: u32 = 10;
+pub const MAX_UNACKED_BATCHES: u32 = 4;
 pub const INITIAL_CHUNKS_PER_TICK: f32 = 9.0;
+/// Vanilla's largest requested chunk batch; the per-player byte budget in
+/// [`CHUNK_BACKPRESSURE_BYTES`] caps how much actually leaves in one tick.
 pub const MAX_CHUNKS_PER_TICK: f32 = 64.0;
+/// New chunk batches are only queued while the player's outbound queue is
+/// below this many bytes, keeping chunk streaming from delaying keep-alives
+/// and gameplay packets or overflowing the cap for a slow reader.
+pub const CHUNK_BACKPRESSURE_BYTES: usize = 256 * 1024;
 /// Vanilla's creative drop throttle: each drop costs 20, one is regained per
 /// tick, and drops stop at 1480.
 pub const CREATIVE_DROP_COST: u32 = 20;
@@ -676,13 +683,14 @@ impl PlayerSession {
         id: PlayerId,
         profile: GameProfile,
         info: ClientInformation,
-        outbound: mpsc::UnboundedSender<Bytes>,
+        outbound: impl Into<crate::net::outbound::Outbound>,
         handle: PlayerHandle,
         events: mpsc::UnboundedReceiver<PlayerEvent>,
         packets: mpsc::Receiver<Serverbound>,
         permission: PermissionLevel,
         bedrock: bool,
     ) -> Self {
+        let outbound = outbound.into();
         let net = net::Net::new(&shared.live.network(), Instant::now());
         let clock = shared.clock.clone();
         let contents = shared.datapacks.contents();

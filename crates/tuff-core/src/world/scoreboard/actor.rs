@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -31,7 +30,7 @@ type Done = Box<dyn FnOnce() + Send>;
 
 enum Message {
     Run(Job),
-    Subscribe(mpsc::UnboundedSender<Bytes>),
+    Subscribe(crate::net::outbound::Outbound),
     Flush(oneshot::Sender<()>),
 }
 
@@ -179,8 +178,11 @@ impl ScoreboardHandle {
     }
 
     /// Sends a joining player the whole scoreboard, then every change.
-    pub async fn subscribe(&self, outbound: mpsc::UnboundedSender<Bytes>) {
-        let _ = self.inbox.send(Message::Subscribe(outbound)).await;
+    pub async fn subscribe(&self, outbound: impl Into<crate::net::outbound::Outbound>) {
+        let _ = self
+            .inbox
+            .send(Message::Subscribe(outbound.into()))
+            .await;
     }
 
     /// Resolves once every change so far is saved.
@@ -198,7 +200,7 @@ struct Actor {
     /// False when the saved board could not be read, so it is never
     /// overwritten.
     persist: bool,
-    subscribers: Vec<mpsc::UnboundedSender<Bytes>>,
+    subscribers: Vec<crate::net::outbound::Outbound>,
     last_save: Option<JoinHandle<()>>,
     criteria: watch::Sender<Arc<HashSet<Criterion>>>,
     teams: watch::Sender<Arc<Teams>>,

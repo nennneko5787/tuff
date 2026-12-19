@@ -1286,7 +1286,7 @@ impl World {
         brand: Option<String>,
         address: std::net::IpAddr,
         bedrock: bool,
-        outbound: mpsc::UnboundedSender<Bytes>,
+        outbound: crate::net::outbound::Outbound,
         phase: mpsc::UnboundedSender<messages::PhaseRequest>,
     ) -> io::Result<Result<Joined, TextComponent>> {
         let (reply, joined) = oneshot::channel();

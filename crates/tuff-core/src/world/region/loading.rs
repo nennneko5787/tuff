@@ -135,6 +135,7 @@ impl RegionActor {
         let _span = tuff_timings::span!("region.light_apply");
         let mut creatures = Vec::new();
         let mut settled = Vec::new();
+        let mut need_packet = HashSet::new();
         for change in changes {
             let Some(column) = self.columns.get_mut(&change.pos) else {
                 continue;
@@ -177,8 +178,11 @@ impl RegionActor {
             column.packet = None;
             column.chunk.set_light(Some(change.light));
             if !column.awaiting_packet.is_empty() {
-                self.request_packet(change.pos);
+                need_packet.insert(change.pos);
             }
+        }
+        for pos in need_packet {
+            self.request_packet(pos);
         }
         for pos in settled {
             self.request_neighbour_packets(pos);

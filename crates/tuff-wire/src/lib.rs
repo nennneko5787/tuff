@@ -705,6 +705,95 @@ impl PacketWriter {
     }
 }
 
+/// Rewrites a framed packet whose inner compression framing was chosen for
+/// `source_threshold` so it is valid for a connection whose negotiated
+/// compression is `target` (`None` = compression disabled).
+///
+/// The original frame is returned zero-copy whenever its framing is already
+/// valid for `target`. A packet compressed below `target` is expanded and
+/// sent uncompressed, which every client accepts.
+pub fn reframe_compression(
+    frame: &Bytes,
+    source_threshold: usize,
+    target: Option<usize>,
+) -> Result<Bytes> {
+    if target == Some(source_threshold) {
+        return Ok(frame.clone());
+    }
+    let buf = &frame[..];
+    let Some((packet_len, outer)) = peek_var_int(buf)? else {
+        return Err(BufferError::InvalidVarInt);
+    };
+    if packet_len < 0 {
+        return Err(BufferError::InvalidVarInt);
+    }
+    let packet_len = packet_len as usize;
+    let Some(total) = outer.checked_add(packet_len) else {
+        return Err(BufferError::PacketTooLarge(packet_len));
+    };
+    if total > buf.len() {
+        return Err(BufferError::InvalidVarInt);
+    }
+    let inner = &buf[outer..total];
+    let Some((data_length, dl_size)) = peek_var_int(inner)? else {
+        return Err(BufferError::InvalidVarInt);
+    };
+    if data_length < 0 {
+        return Err(BufferError::InvalidDataLength);
+    }
+    let data_length = data_length as usize;
+    if data_length == 0 {
+        // Uncompressed with a Data Length field: valid for every compressed
+        // connection, but not for one with compression disabled.
+        if target.is_some() {
+            return Ok(frame.clone());
+        }
+        return Ok(raw_frame(&inner[dl_size..]));
+    }
+    if data_length < source_threshold {
+        return Err(BufferError::InvalidDataLength);
+    }
+    if let Some(threshold) = target
+        && data_length >= threshold
+    {
+        return Ok(frame.clone());
+    }
+    if data_length > MAX_UNCOMPRESSED_SIZE {
+        return Err(BufferError::DecompressedSizeTooLarge(data_length));
+    }
+    let mut payload = vec![0u8; data_length];
+    let mut decoder = ZlibDecoder::new(&inner[dl_size..]);
+    decoder
+        .read_exact(&mut payload)
+        .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?;
+    let mut trailing = [0u8; 1];
+    if decoder
+        .read(&mut trailing)
+        .map_err(|e| BufferError::DecompressionFailed(e.to_string()))?
+        != 0
+    {
+        return Err(BufferError::DecompressedSizeMismatch);
+    }
+    if target.is_none() {
+        return Ok(raw_frame(&payload));
+    }
+    // target > source_threshold and the payload is below target: send it
+    // uncompressed with Data Length 0.
+    let packet_length = 1 + payload.len();
+    let mut framed = BytesMut::with_capacity(5 + packet_length);
+    write_var_int_to(&mut framed, packet_length as i32);
+    write_var_int_to(&mut framed, 0);
+    framed.put_slice(&payload);
+    Ok(framed.freeze())
+}
+
+fn raw_frame(payload: &[u8]) -> Bytes {
+    let mut framed = BytesMut::with_capacity(5 + payload.len());
+    write_var_int_to(&mut framed, payload.len() as i32);
+    framed.put_slice(payload);
+    framed.freeze()
+}
+
 /// Helper: encode a VarInt directly into a BytesMut.
 fn write_var_int_to(buf: &mut BytesMut, value: i32) {
     let mut val = value as u32;
@@ -1502,5 +1591,62 @@ mod tests {
 
         let payload = buf.try_split_packet().unwrap().unwrap();
         assert_eq!(&payload[..], &data[..]);
+    }
+
+    fn frame_at(payload: &[u8], threshold: usize) -> Bytes {
+        let mut w = PacketWriter::new();
+        w.write_bytes(payload);
+        w.finish_compressed(threshold).unwrap()
+    }
+
+    fn decode_with(frame: &Bytes, threshold: Option<usize>) -> Bytes {
+        let mut buf = Buffer::new();
+        if let Some(threshold) = threshold {
+            buf.set_compression_threshold(threshold);
+        }
+        buf.extend(frame).unwrap();
+        buf.try_split_packet().unwrap().unwrap()
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn reframe_to_higher_threshold_expands_only_the_middle_sizes() {
+        let source = 256;
+        for size in [10usize, 300, 2000] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let frame = frame_at(&payload, source);
+            let reframed = reframe_compression(&frame, source, Some(512)).unwrap();
+            assert_eq!(&decode_with(&reframed, Some(512))[..], &payload[..]);
+        }
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn reframe_to_disabled_compression_strips_the_compression_header() {
+        let source = 256;
+        for size in [10usize, 300, 2000] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let frame = frame_at(&payload, source);
+            let reframed = reframe_compression(&frame, source, None).unwrap();
+            assert_eq!(&decode_with(&reframed, None)[..], &payload[..]);
+        }
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn reframe_to_lower_threshold_keeps_frames_valid() {
+        let source = 256;
+        for size in [10usize, 100, 300, 2000] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let frame = frame_at(&payload, source);
+            for target in [0usize, 64, 128, 256, 300] {
+                let reframed = reframe_compression(&frame, source, Some(target)).unwrap();
+                assert_eq!(
+                    &decode_with(&reframed, Some(target))[..],
+                    &payload[..],
+                    "size {size} target {target}"
+                );
+            }
+        }
     }
 }

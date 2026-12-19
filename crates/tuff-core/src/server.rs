@@ -66,6 +66,12 @@ const PLAY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// crashed client left behind without a FIN.
 const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Unsend data the kernel may queue on a game socket. Keeping this small
+/// makes a saturated uplink apply backpressure to the writer (and so to
+/// chunk streaming) instead of hiding megabytes ahead of keep-alives and
+/// gameplay packets in a large socket send buffer.
+#[cfg(target_os = "linux")]
+const TCP_NOT_SENT_LOWAT: u32 = 128 * 1024;
 const STATUS_COMMAND_QUEUE: usize = 16;
 const CONTROL_COMMAND_QUEUE: usize = 8;
 /// Most queued frames the writer sends per socket write.
@@ -885,6 +891,28 @@ async fn handle_connection(
     if let Err(err) = socket2::SockRef::from(&socket).set_tcp_keepalive(&keepalive) {
         log::debug!("could not enable TCP keepalive: {err}");
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let lowat = TCP_NOT_SENT_LOWAT;
+        // SAFETY: `socket` owns a live socket and `lowat` is a valid u32
+        // option value of the size passed.
+        let set = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NOTSENT_LOWAT,
+                std::ptr::from_ref(&lowat).cast(),
+                std::mem::size_of::<u32>() as libc::socklen_t,
+            )
+        };
+        if set != 0 {
+            log::debug!(
+                "could not set TCP_NOTSENT_LOWAT: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
     let address = socket.peer_addr()?.ip();
     let list = context.list.borrow().clone();
     let Some(socket) = crate::net::legacy_ping::try_answer(socket, &list).await? else {
@@ -1419,7 +1447,8 @@ async fn play(
     loop {
         // A fresh channel per stay in the world, so nothing queued for an
         // earlier stay can reach the client after it leaves play.
-        let (outbound, mut outbound_rx) = mpsc::unbounded_channel::<Bytes>();
+        let (outbound, mut outbound_rx, outbound_queue) =
+            crate::net::outbound::Outbound::channel();
         let joined = match context
             .world
             .join(
@@ -1469,7 +1498,13 @@ async fn play(
                 let _ = stopped.await;
             };
             match writer
-                .pump_outbound_until(&mut outbound_rx, WRITE_BATCH, limit, stopped)
+                .pump_play_outbound_until(
+                    &mut outbound_rx,
+                    WRITE_BATCH,
+                    limit,
+                    stopped,
+                    outbound_queue,
+                )
                 .await
             {
                 Pumped::Stopped => return Some(writer),

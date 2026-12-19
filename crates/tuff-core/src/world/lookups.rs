@@ -185,6 +185,9 @@ pub(super) fn qualified_tag(tag: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Frames a play packet with [`COMPRESSION_THRESHOLD`]. The connection
+/// writer re-frames it when the player's connection negotiated another
+/// compression threshold.
 pub fn framed<P: Encode>(packet: &P) -> Bytes {
     frame(packet, Some(COMPRESSION_THRESHOLD))
 }

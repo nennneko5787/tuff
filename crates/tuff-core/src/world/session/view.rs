@@ -520,7 +520,33 @@ impl PlayerSession {
             );
             dx * dx + dz * dz
         });
-        let count = (self.view.batch_quota.floor() as usize).clamp(1, self.view.queue.len());
+        let planned = (self.view.batch_quota.floor() as usize).clamp(1, self.view.queue.len());
+        // Keep the wire queue shallow: a slow connection should pause chunk
+        // streaming rather than pile up megabytes ahead of gameplay packets
+        // and keep-alives. At least one chunk per batch is admitted so a
+        // single chunk larger than the budget still makes progress.
+        let mut budget = if self.fake.is_some() {
+            usize::MAX
+        } else {
+            CHUNK_BACKPRESSURE_BYTES.saturating_sub(self.conn.outbound.queued_bytes())
+        };
+        if self.fake.is_none() && budget == 0 {
+            return;
+        }
+        let mut count = 0usize;
+        for queued in self.view.queue.iter().take(planned) {
+            let size = queued.packet.len()
+                + queued.followups.iter().map(Bytes::len).sum::<usize>()
+                + 16;
+            if count > 0 && size > budget {
+                break;
+            }
+            budget = budget.saturating_sub(size);
+            count += 1;
+        }
+        if count == 0 {
+            return;
+        }
         self.send(&play::ChunkBatchStart);
         for _ in 0..count {
             let queued = self.view.queue.pop_front().unwrap();

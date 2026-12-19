@@ -327,7 +327,7 @@ impl Coordinator {
         brand: Option<String>,
         address: IpAddr,
         bedrock: bool,
-        outbound: mpsc::UnboundedSender<Bytes>,
+        outbound: Outbound,
     ) -> Result<Joined, TextComponent> {
         let user = NameAndId {
             uuid: profile.id,
@@ -388,6 +388,7 @@ impl Coordinator {
             ..Default::default()
         };
         let (outbound, outbound_rx) = mpsc::unbounded_channel();
+        let outbound = Outbound::untracked(outbound);
         let (observed, observed_rx) = watch::channel(Default::default());
         let (held, held_rx) = mpsc::unbounded_channel();
         let (actions, actions_rx) = mpsc::unbounded_channel();
@@ -440,7 +441,7 @@ impl Coordinator {
         info: crate::protocol::configuration::ClientInformation,
         brand: Option<String>,
         address: IpAddr,
-        outbound: mpsc::UnboundedSender<Bytes>,
+        outbound: Outbound,
         permission: PermissionLevel,
         bedrock: bool,
         fake: Option<(

@@ -2,7 +2,7 @@ use super::*;
 
 /// The channels this session is driven by and sends through.
 pub struct Conn {
-    pub outbound: mpsc::UnboundedSender<Bytes>,
+    pub outbound: crate::net::outbound::Outbound,
     pub handle: PlayerHandle,
     pub events: mpsc::UnboundedReceiver<PlayerEvent>,
     pub packets: mpsc::Receiver<Serverbound>,

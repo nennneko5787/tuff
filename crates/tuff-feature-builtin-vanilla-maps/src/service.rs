@@ -52,7 +52,7 @@ pub struct Hold {
     pub id: MapId,
     pub player: PlayerId,
     pub name: String,
-    pub outbound: mpsc::UnboundedSender<Bytes>,
+    pub outbound: tuff_core::net::outbound::Outbound,
     pub dimension: DimensionId,
     pub position: [f64; 3],
     pub yaw: f32,
@@ -367,7 +367,7 @@ struct Pending {
 }
 
 enum Sink {
-    Session(mpsc::UnboundedSender<Bytes>),
+    Session(tuff_core::net::outbound::Outbound),
     Player(PlayerHandle),
 }
 
