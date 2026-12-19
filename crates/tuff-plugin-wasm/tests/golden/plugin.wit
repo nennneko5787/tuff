@@ -2101,6 +2101,11 @@ interface host {
     /// when the plugin unloads.
     set-incoming-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
 
+    /// While enabled, damage between players on the same scoreboard team
+    /// deals no health damage but still lands with the hurt animation and
+    /// knockback. Cleared when the plugin unloads.
+    set-same-team-zero-damage-knockback: func(enabled: bool) -> result<_, world-error>;
+
     /// Makes dimension `key`, a key granted with `cap.dimension` (a grant
     /// may end in `*`, such as `game:arena_*`), with the dimension type,
     /// height, biomes and generator of the existing dimension `base`; the

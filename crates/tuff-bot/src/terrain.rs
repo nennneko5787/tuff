@@ -294,8 +294,7 @@ mod tests {
     fn mixed_biomes_decode_after_their_per_block_palette() {
         let air = Block::Air.default_state().id();
         let plains = tuff_world_model::chunk::plains();
-        let desert =
-            tuff_world_model::chunk::biome_id("minecraft:desert").expect("desert biome");
+        let desert = tuff_world_model::chunk::biome_id("minecraft:desert").expect("desert biome");
         let mut section = tuff_wire::PacketWriter::new();
         section.write_short(0);
         section.write_short(0);

@@ -355,8 +355,7 @@ impl Published {
             for (&player, &scale) in &owned.incoming_damage {
                 *published.incoming_damage.entry(player).or_insert(1.0) *= scale;
             }
-            published.same_team_zero_damage_knockback |=
-                owned.same_team_zero_damage_knockback;
+            published.same_team_zero_damage_knockback |= owned.same_team_zero_damage_knockback;
         }
         published
     }

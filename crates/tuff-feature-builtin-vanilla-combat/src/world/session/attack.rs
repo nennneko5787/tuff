@@ -1038,11 +1038,7 @@ impl CombatExt for PlayerSession {
         }
         let by_living = source.attacker.is_some();
         let by_player = source.attacker.as_ref().is_some_and(Culprit::is_player);
-        let mut amount = if knockback_only {
-            0.0
-        } else {
-            amount.max(0.0)
-        };
+        let mut amount = if knockback_only { 0.0 } else { amount.max(0.0) };
         if !knockback_only && combat::scales_with_difficulty(kind, by_living, by_player) {
             amount = combat::scale_for_difficulty(amount, self.shared.difficulty());
         }

@@ -227,7 +227,11 @@ pub trait SessionHooks: Send + Sync {
 
     /// Whether a hit from `source` scaled to zero health damage should still
     /// land with the hurt animation and knockback.
-    fn player_hurt_keeps_knockback(&self, _session: &PlayerSession, _source: &DamageSource) -> bool {
+    fn player_hurt_keeps_knockback(
+        &self,
+        _session: &PlayerSession,
+        _source: &DamageSource,
+    ) -> bool {
         false
     }
 

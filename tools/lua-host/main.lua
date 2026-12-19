@@ -69,6 +69,10 @@ local teleport_token = 0
 -- teleport is actually waiting, so idle servers do no Lua timer work.
 local poll_scheduled = false
 local schedule_pending_poll
+-- One-shot poll chain for stale war base cleanup; it only runs while a war
+-- is active.
+local war_check_scheduled = false
+local schedule_war_check
 -- "team|entry" -> true while a destroyed base is waiting for its blocks to
 -- be cleared next tick.
 local destroying = {}
@@ -380,7 +384,11 @@ local function open_base_menu(player, entries, menu_id, title, action)
 end
 
 local function refresh_displays()
-    displays.refresh(war.is_active())
+    local war_active = war.is_active()
+    displays.refresh(war_active)
+    if war_active then
+        schedule_war_check()
+    end
 end
 
 local function end_war(finished, winner)
@@ -935,49 +943,58 @@ end)
 
 -- Upkeep: an explosion or other non-player change can remove a war base's
 -- bed without a player break event, so check every warring team's bases once
--- a second and remove stale entries.
-tuff.every(20, function()
-    local wars = war.all()
-    if #wars == 0 then
+-- a second while a war is active and remove stale entries.
+schedule_war_check = function()
+    if war_check_scheduled then
         return
     end
-    local checked = {}
-    local removed = {}
-    for i = 1, #wars do
-        local teams = { wars[i].team1, wars[i].team2 }
-        for j = 1, 2 do
-            local team_name = teams[j]
-            if not checked[team_name] then
-                checked[team_name] = true
-                local entries = bases.entries(team_name)
-                for k = 1, #entries do
-                    local dim, x, y, z = bases.parse(entries[k])
-                    if dim ~= nil then
-                        local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
-                        if state == nil or not is_bed_state(state) then
-                            local owner = bases.remove_at(dim, x, y, z)
-                            if owner ~= nil then
-                                sync_team_spawn(owner)
-                                removed[#removed + 1] = owner
+    war_check_scheduled = true
+    tuff.after(20, function()
+        war_check_scheduled = false
+        local wars = war.all()
+        if #wars == 0 then
+            return
+        end
+        local checked = {}
+        local removed = {}
+        for i = 1, #wars do
+            local teams = { wars[i].team1, wars[i].team2 }
+            for j = 1, 2 do
+                local team_name = teams[j]
+                if not checked[team_name] then
+                    checked[team_name] = true
+                    local entries = bases.entries(team_name)
+                    for k = 1, #entries do
+                        local dim, x, y, z = bases.parse(entries[k])
+                        if dim ~= nil then
+                            local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
+                            if state == nil or not is_bed_state(state) then
+                                local owner = bases.remove_at(dim, x, y, z)
+                                if owner ~= nil then
+                                    sync_team_spawn(owner)
+                                    removed[#removed + 1] = owner
+                                end
                             end
                         end
                     end
                 end
             end
         end
-    end
-    if #removed == 0 then
-        return
-    end
-    local reported = {}
-    for i = 1, #removed do
-        local owner = removed[i]
-        if not reported[owner] then
-            reported[owner] = true
-            broadcast_base_destroyed(owner, nil)
+        if #removed > 0 then
+            local reported = {}
+            for i = 1, #removed do
+                local owner = removed[i]
+                if not reported[owner] then
+                    reported[owner] = true
+                    broadcast_base_destroyed(owner, nil)
+                end
+            end
         end
-    end
-end)
+        if war.is_active() then
+            schedule_war_check()
+        end
+    end)
+end
 
 -- Commands.
 tuff.command("bases", function(ctx)
