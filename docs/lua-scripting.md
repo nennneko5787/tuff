@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.1 as
+SDK for production plugins. This page describes `lua-host` 0.10.2 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -181,8 +181,9 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.teams.by_name(name)` | The `Team` object for that name, or `nil`. |
 | `tuff.block_get(location)` | The block state string at `location` (`{x,y,z,dimension}`), or `nil`. |
 | `tuff.block_set(location, state[, updates])` | Set a block; `updates` defaults to `true`. |
-| `tuff.spawn_entity(dimension, kind, x, y, z[, snbt])` | Spawn an entity such as `minecraft:block_display` with optional SNBT data; returns its uuid string, or `nil` when refused. |
+| `tuff.spawn_entity(dimension, kind, x, y, z[, snbt])` | Spawn an entity such as `minecraft:block_display` with optional SNBT data; returns its uuid string, or `nil` when refused. An entity whose SNBT has `TuffViewerTeams:["team", ...]` is only shown to members of those scoreboard teams. |
 | `tuff.remove_entity(uuid)` | Remove a non-player entity; returns `true` when accepted. |
+| `tuff.merge_entity(uuid, snbt)` | Merge an SNBT compound into a non-player entity's data; returns `true` when accepted. |
 | `tuff.discord.notify(title, message[, color])` | Post an embed to the Discord plugin (`discord-srv`) through `tuff-discord:api/webhook`; `color` is an RGB number. Returns `true` when queued, or `false` when no Discord plugin/provider or `cross-plugin` grant is missing. |
 | `tuff.command(name, handler)` | Register a slash command `/name`. The handler gets `{ name, args, player }`. |
 | `tuff.on(event, handler)` | Register the handler for an event. |
@@ -441,9 +442,9 @@ The host declares structured content in code (using the SDK recipe builders,
 without data pack JSON; it needs the `content` grant for the `lua-host` and
 `minecraft` namespaces):
 
-- A shaped recipe, `lua-host:team_base`: eight diamonds around a white bed
+- A shaped recipe, `lua-host:team_base`: eight diamonds around any bed
   (`DDD` / `DBD` / `DDD`, where `D` is `minecraft:diamond` and `B` is
-  `minecraft:white_bed`) makes **Team Base**, a white bed carrying a
+  `#minecraft:beds`) makes **Team Base**, a white bed carrying a
   `custom_data` marker (`lua_host_team_base`) so scripts can recognize it
   before placement.
 
@@ -452,24 +453,32 @@ every client language without a resource-pack text override: the vanilla
 yellow broadcast is sent by default, and `ctx:set_message(value)` in
 `join`/`leave` replaces it once (or `ctx:set_message(nil)` suppresses it).
 
-The bundled scripts (`main.lua`, `bases.lua`, `war.lua`, `util.lua`) implement
-the team base and war game mode using vanilla scoreboard teams
-(`/team create|join|leave|list|modify`) and `player.team`:
+The bundled scripts (`main.lua`, `bases.lua`, `war.lua`, `displays.lua`,
+`util.lua`) implement the team base and war game mode using vanilla
+scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
 
 - `join`/`leave` replace the announcement with
   `<gray>[<green>+<gray>] <name>` / `<gray>[<red>-<gray>] <name>`.
 - A placed Team Base becomes a team base and respawn point; ordinary beds are
-  cleared from respawn points on sleep. Outside a war, breaking a base picks
-  up both bed halves and returns a Team Base so it can be placed again.
-- On respawn a menu lets the player choose one of the team's bases, teleports
-  there, and grants one minute of invisibility and incoming invulnerability
-  (damage scale 0) with outgoing damage scaled to 1/10; attacking clears the
-  invisibility and invulnerability.
+  cleared from respawn points on sleep, and Team Base beds cannot be slept in.
+  Every base has a glowing bed display and a `Team Base N` hologram showing
+  its health (`100` hits); outside a war only the owning team sees them, and
+  during a war every player sees base glow while the hologram stays team-only.
+  Bases take 100 hits to destroy; the ordinary bed break is always cancelled
+  so only the Team Base item drops and can be placed again after the war.
+- On respawn a menu lets the player choose one of the team's bases (paginated
+  when there are many), teleports there, and grants one minute of invisibility
+  and incoming invulnerability (damage scale 0) with outgoing damage scaled to
+  1/10; attacking clears the invisibility and invulnerability.
+- `/base` opens a paginated base teleport menu, `/base tp <n>` teleports
+  directly, `/base list` lists bases with health and `/base cancel` cancels.
+  The teleport waits three seconds; moving or attacking during the wait
+  cancels it.
 - `/war <team1> <team2>` (also `/war start ...`, OP permission
   `lua-host.war`) starts a war, `/war stop` ends it and `/war status` reports
-  it. During war opposing bases glow with `minecraft:block_display` entities,
-  new bases cannot be placed and friendly bases cannot be broken; destroying
-  all of an opponent's bases wins. `/bases` lists the player's team bases.
+  it. During war new bases cannot be placed, the owning team cannot break its
+  own base, every other player can damage bases, and destroying all of an
+  opponent's bases wins. `/bases` lists the player's team bases.
 - When a Discord plugin (`discord-srv`) is loaded and configured, war start,
   base destruction and war end (winner and loser / victory and defeat)
   notifications are also posted as Discord embeds through

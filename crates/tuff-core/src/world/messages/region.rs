@@ -45,6 +45,8 @@ pub struct Track {
     /// A spectating player, visible only to other spectators.
     pub spectator: bool,
     pub shape: Option<Shape>,
+    /// Scoreboard teams that may see the entity; `None` for everyone.
+    pub viewer_teams: Option<std::sync::Arc<[String]>>,
 }
 
 #[derive(Debug, Clone)]

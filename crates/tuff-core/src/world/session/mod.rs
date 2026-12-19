@@ -1449,6 +1449,9 @@ impl PlayerSession {
         self.tick_gliding().await;
         self.tick_camera().await;
         self.run_session_tick_hooks(hooks::SessionTick::Late).await;
+        // Team membership can change while standing still; re-evaluate
+        // per-team entity visibility every tick.
+        self.follow_entities();
         if !self.is_dead() {
             self.publish(
                 self.hooks_want_reports()

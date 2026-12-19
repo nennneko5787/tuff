@@ -270,6 +270,7 @@ impl TrackedEntity {
             player: None,
             spectator: false,
             shape: self.entity.track_shape(),
+            viewer_teams: base.viewer_teams.clone(),
         }
     }
 

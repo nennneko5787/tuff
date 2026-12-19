@@ -159,6 +159,7 @@ async fn show(client: &mut Client, victim: &crate::world::messages::EntitySnapsh
             player: None,
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }))
         .await;
 }
@@ -285,6 +286,7 @@ async fn attack_filters_cancel_pvp_attacks_found_in_the_player_index() {
             player: Some(handle),
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }))
         .await;
     assert_eq!(

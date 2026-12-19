@@ -144,6 +144,7 @@ impl PlayerSession {
             player: Some(player.clone()),
             spectator: false,
             shape: None,
+            viewer_teams: None,
         };
         let mut out = Vec::new();
         let tick = self.tick;

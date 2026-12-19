@@ -8,6 +8,7 @@
 //! tombstones remembering the sequence of recently removed entities.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bytes::Bytes;
 
@@ -41,6 +42,8 @@ pub struct ViewArea<'a> {
     pub position: [f64; 3],
     /// `entity-broadcast-range-percentage`.
     pub range_percent: i32,
+    /// The viewer's scoreboard team, if any.
+    pub team: Option<String>,
 }
 
 impl ViewArea<'_> {
@@ -48,6 +51,16 @@ impl ViewArea<'_> {
         self.subscribed.contains(&chunk)
             && chunk.is_tracked_from(self.center, self.view_distance)
             && (!spectator || self.spectator)
+    }
+
+    fn allows(&self, teams: &Option<Arc<[String]>>) -> bool {
+        match teams {
+            None => true,
+            Some(teams) => self
+                .team
+                .as_deref()
+                .is_some_and(|team| teams.iter().any(|allowed| allowed == team)),
+        }
     }
 
     /// Whether an entity at `position` with a tracking `range` (blocks)
@@ -91,6 +104,7 @@ struct Seen {
     update: Packets,
     player: Option<PlayerHandle>,
     spectator: bool,
+    viewer_teams: Option<Arc<[String]>>,
     spawned: bool,
     /// The latest Debug Entity Value packet per feed, replayed on spawn.
     debug: Vec<(u8, Bytes)>,
@@ -105,6 +119,8 @@ pub struct EntityView {
     tombstones: HashMap<i32, (u64, u64)>,
     /// The viewer's section at the last refresh.
     viewer_section: Option<[i32; 3]>,
+    /// The viewer's team at the last visibility check.
+    viewer_team: Option<String>,
 }
 
 impl EntityView {
@@ -152,7 +168,9 @@ impl EntityView {
             Some(seen) if seen.section == section => seen.in_range,
             _ => area.in_range(track.position, track.range),
         };
-        let visible = in_range && area.shows(track.chunk, track.spectator);
+        let visible = in_range
+            && area.shows(track.chunk, track.spectator)
+            && area.allows(&track.viewer_teams);
         let was_spawned = seen.is_some_and(|s| s.spawned);
         let follows = seen.is_some_and(|s| s.synced && s.seq + 1 == track.seq);
         let mut synced = visible;
@@ -203,6 +221,7 @@ impl EntityView {
                 update: track.update,
                 player: track.player,
                 spectator: track.spectator,
+                viewer_teams: track.viewer_teams,
                 spawned: visible,
                 debug,
                 synced,
@@ -246,9 +265,10 @@ impl EntityView {
         }
     }
 
-    /// Re-evaluates what is in range once the viewer enters another section.
+    /// Re-evaluates what is in range once the viewer enters another section
+    /// or changes team.
     pub fn follow(&mut self, area: &ViewArea, tick: u64, out: &mut Vec<Bytes>) {
-        if self.viewer_section != Some(section_of(area.position)) {
+        if self.viewer_section != Some(section_of(area.position)) || self.viewer_team != area.team {
             self.refresh(area, tick, out);
         }
     }
@@ -256,6 +276,7 @@ impl EntityView {
     /// Re-evaluates everything after the player's own view changed.
     pub fn refresh(&mut self, area: &ViewArea, tick: u64, out: &mut Vec<Bytes>) {
         self.viewer_section = Some(section_of(area.position));
+        self.viewer_team = area.team.clone();
         let mut removed = Vec::new();
         let gone: Vec<i32> = self
             .seen
@@ -268,7 +289,9 @@ impl EntityView {
         }
         for (id, seen) in &mut self.seen {
             seen.in_range = area.in_range(seen.position, seen.range);
-            let visible = seen.in_range && area.shows(seen.chunk, seen.spectator);
+            let visible = seen.in_range
+                && area.shows(seen.chunk, seen.spectator)
+                && area.allows(&seen.viewer_teams);
             if visible && !seen.spawned {
                 out.extend(seen.spawn.iter().cloned());
                 out.extend(seen.update.iter().cloned());
@@ -397,6 +420,7 @@ mod tests {
             player: None,
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }
     }
 
@@ -415,6 +439,7 @@ mod tests {
             spectator: false,
             position: [8.0, 64.0, 8.0],
             range_percent: 100,
+            team: None,
         }
     }
 
@@ -631,6 +656,7 @@ mod tests {
             spectator: false,
             position: [24.0, 64.0, 8.0],
             range_percent: 100,
+            team: None,
         };
         view.refresh(&moved, 0, &mut out);
         assert_eq!(names(&out), [&b"spawn"[..], b"update"]);
@@ -677,6 +703,40 @@ mod tests {
         out.clear();
         view.track(spectating(3), &area(&subscribed), 0, false, &mut out);
         assert_eq!(names(&out), [&b"remove"[..]]);
+    }
+
+    #[tuff_core::watchdog]
+    #[test]
+    fn audience_teams_are_shown_only_to_their_members() {
+        let subscribed: ChunkSet = ChunkPos::new(0, 0).view(2).into_iter().collect();
+        let red = ViewArea {
+            team: Some("red".into()),
+            ..area(&subscribed)
+        };
+        let blue = ViewArea {
+            team: Some("blue".into()),
+            ..area(&subscribed)
+        };
+        let mut view = EntityView::default();
+        let mut out = Vec::new();
+        let mut limited = track(1, ChunkPos::new(0, 0), 1);
+        limited.viewer_teams = Some(Arc::from(["red".to_string()]));
+        view.track(limited.clone(), &blue, 0, false, &mut out);
+        assert!(out.is_empty());
+        assert!(!view.is_visible(1));
+        out.clear();
+        let mut next = limited;
+        next.seq = 2;
+        view.track(next, &red, 0, false, &mut out);
+        assert_eq!(names(&out), [&b"spawn"[..], b"update"]);
+        out.clear();
+        view.follow(&red, 1, &mut out);
+        assert!(out.is_empty());
+        view.follow(&blue, 2, &mut out);
+        assert_eq!(names(&out), [&b"remove"[..]]);
+        out.clear();
+        view.follow(&red, 3, &mut out);
+        assert_eq!(names(&out), [&b"spawn"[..], b"update"]);
     }
 
     #[tuff_core::watchdog]

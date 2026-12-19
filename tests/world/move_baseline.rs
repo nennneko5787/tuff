@@ -274,6 +274,7 @@ async fn show(w: &mut Walker, kind: EntityType, dx: f64, entity: i32) {
             player: None,
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }))
         .await;
 }

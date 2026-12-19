@@ -43,15 +43,18 @@ If the plugin was already loaded when you granted, run
 
 The scripts implement a team base and war game mode with the vanilla
 scoreboard teams (`/team create|join|...`) and a player's team via
-`player.team`: eight diamonds around a white bed craft a Team Base, placing
-it records a base and team respawn point (outside war a base can be broken
-to recover the Team Base item and placed again), respawning offers a base
-menu with one minute of invisibility/invulnerability and 1/10 damage until
-attacking, and an operator starts a war with `/war <team1> <team2>` (enemy
-bases glow, new bases and friendly-base breaks are blocked, and destroying
-all enemy bases wins). With `discord-srv` loaded and configured, war start,
-base destruction and victory/defeat results are also posted to Discord via
-the plugin notification interface.
+`player.team`: eight diamonds around any bed craft a Team Base, placing it
+records a base and team respawn point (a base has 100 HP, shows a glowing
+bed display and `Team Base N` hologram with its HP, and cannot be slept in),
+respawning offers a paginated base menu with one minute of
+invisibility/invulnerability and 1/10 damage until attacking, `/base` offers
+a paginated base teleport menu or `/base tp <n>` with a 3-second warmup
+cancelled by moving or attacking, and an operator starts a war with
+`/war <team1> <team2>` (base glow visible to everyone during war, new bases
+blocked, the owning team cannot break its own base while everyone else can
+damage bases, and destroying all enemy bases wins). With `discord-srv`
+loaded and configured, war start, base destruction and victory/defeat
+results are also posted to Discord via the plugin notification interface.
 
 > Prototype: the API is not stable and does not expose the rest of the plugin
 > ABI. Slash commands (`tuff.command`), permissions checks, held-item reads,

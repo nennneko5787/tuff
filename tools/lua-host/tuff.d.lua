@@ -131,6 +131,7 @@
 ---@field block_set fun(location: Location, state: string, updates?: boolean): boolean
 ---@field spawn_entity fun(dimension: string, kind: string, x: number, y: number, z: number, snbt?: string): string|nil
 ---@field remove_entity fun(uuid: string): boolean
+---@field merge_entity fun(uuid: string, snbt: string): boolean
 ---@field command fun(name: string, handler: fun(ctx: CommandContext)): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil

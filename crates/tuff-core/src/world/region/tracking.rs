@@ -101,6 +101,7 @@ impl RegionActor {
                     player: Some(presence.handle.clone()),
                     spectator: presence.spectator,
                     shape: None,
+                    viewer_teams: None,
                 }));
             }
         }
@@ -224,6 +225,7 @@ impl RegionActor {
             player: Some(update.handle.clone()),
             spectator: update.spectator,
             shape: None,
+            viewer_teams: None,
         };
         let mut sent = HashSet::new();
         for chunk in [Some(update.chunk), previous_home].into_iter().flatten() {

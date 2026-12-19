@@ -27,6 +27,7 @@
 //!                                   -- spawn an entity; returns its uuid string
 //!                                   --   or nil (needs world-write)
 //!   tuff.remove_entity(uuid)        -- remove a non-player entity
+//!   tuff.merge_entity(uuid, snbt)   -- merge an SNBT compound into an entity
 //!   tuff.discord.notify(title, message[, color])
 //!                                   -- post an embed through the loaded
 //!                                   --   discord-srv plugin (needs cross-plugin);
@@ -53,8 +54,8 @@
 //! only `item` is required, and `slot` defaults to the item's array index
 //! minus one (0 is the top-left slot).
 //!
-//! The module declares one structured recipe (eight diamonds around a
-//! white bed make a Team Base) without data pack JSON. Scripts get
+//! The module declares one structured recipe (eight diamonds around any
+//! bed make a Team Base) without data pack JSON. Scripts get
 //! `join`/`leave` before the vanilla yellow announcement is sent:
 //! `ctx:set_message(text)` replaces it, and `ctx:set_message(nil)`
 //! suppresses it. Without a handler, or without calling `set_message`,
@@ -1161,6 +1162,17 @@ fn install_tuff(ctx: Context) {
     tuff.set(ctx, "remove_entity", Value::from(remove_entity_cb))
         .ok();
 
+    let merge_entity_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+        let uuid_text = pop_string(&mut stack);
+        let snbt = pop_string(&mut stack);
+        let merged =
+            Uuid::parse(&uuid_text).is_some_and(|uuid| EntityRef(uuid).merge(&snbt).is_ok());
+        stack.push_back(Value::Boolean(merged));
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "merge_entity", Value::from(merge_entity_cb))
+        .ok();
+
     let players = Table::new(&ctx);
     let player_by_name_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let name = pop_string(&mut stack);
@@ -2103,7 +2115,7 @@ impl Plugin for LuaHost {
                 RecipeResult::new("minecraft:white_bed", 1).components(TEAM_BASE_COMPONENTS),
             )
             .key('D', "minecraft:diamond")
-            .key('B', "minecraft:white_bed")
+            .key('B', "#minecraft:beds")
             .category("building")
             .group("lua-host"),
         )
@@ -2122,7 +2134,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.1",
+    version: "0.10.2",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),
@@ -2131,7 +2143,10 @@ plugin!(LuaHost {
             "Messages, items, menus and gameplay changes for scripts"
         ),
         player_read("all", "Reads players, teams and held items for scripts"),
-        world_write("all", "Spawns and removes glow displays for scripts"),
+        world_write(
+            "all",
+            "Spawns, updates and removes display entities for scripts"
+        ),
         content("lua-host, minecraft", "Team Base recipe"),
     ],
     requests: ["cap.cross-plugin = all -- notifies the Discord plugin about war events",],
@@ -2149,6 +2164,7 @@ mod tests {
             ("bases.lua", include_str!("../bases.lua")),
             ("beds.lua", include_str!("../beds.lua")),
             ("war.lua", include_str!("../war.lua")),
+            ("displays.lua", include_str!("../displays.lua")),
             ("tuff.d.lua", include_str!("../tuff.d.lua")),
         ];
         for (name, source) in sources {

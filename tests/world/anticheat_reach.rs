@@ -106,6 +106,7 @@ async fn show_zombie(w: &mut Walker, seq: u64, dx: f64) {
             player: None,
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }))
         .await;
 }

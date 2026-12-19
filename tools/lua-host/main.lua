@@ -3,31 +3,41 @@
 -- Teams are vanilla scoreboard teams (`/team create|join|leave|list` and
 -- `/team modify`). `player.team` gives a player's Team object.
 --
--- Crafting: eight diamonds around a white bed makes a Team Base. Placing it
+-- Crafting: eight diamonds around any bed make a Team Base. Placing it
 -- as a team member records the bed as a base and makes it that team's
--- respawn point. Ordinary beds do not become respawn points. Outside a war
--- a base can be broken to recover the Team Base and place it again.
+-- respawn point. Ordinary beds do not become respawn points and Team Base
+-- beds cannot be slept in. Every base has 100 HP and team-visible glow
+-- and hologram displays; breaking a base yields only the Team Base item.
 --
 -- Respawning: one minute of invisibility and invulnerability and 1/10
 -- outgoing damage are granted; attacking removes the invisibility and
--- invulnerability. The player also picks a team base from a menu and is
--- teleported there.
+-- invulnerability. The player also picks a team base from a paginated menu
+-- and is teleported there. `/base` offers a paginated base teleport menu
+-- and `/base tp <n>` starts a 3-second warmup, cancelled by moving or
+-- attacking.
 --
 -- War: `/war <team1> <team2>` (or `/war start <team1> <team2>`, OP only)
--- starts a war. Enemy bases glow with block display entities, new bases
--- cannot be placed, friendly bases cannot be broken, and destroying all of
--- the opponent's bases wins. `/war stop` ends a war early; `/war status`
--- shows it.
+-- starts a war. Base glow is visible to everyone during war, new bases
+-- cannot be placed, a team cannot break its own base while everyone else
+-- can damage bases, and destroying all of the opponent's bases wins.
+-- `/war stop` ends a war early; `/war status` shows it.
 
 local util = require("util")
 local bases = require("bases")
 local war = require("war")
+local displays = require("displays")
 
 local BASE_MENU = "team-base-respawn"
+local BASE_TP_MENU = "team-base-teleport"
+local BASE_PAGE_SIZE = 45
+local NAV_PREV = 45
+local NAV_INFO = 49
+local NAV_NEXT = 53
 local BASE_MARKER = "lua_host_team_base"
 local WAR_NODE = "lua-host.war"
 local RESPAWN_TICKS = 1200
 local RESPAWN_OUTGOING = 0.1
+local BASE_TP_TICKS = 60
 local WAR_START_COLOR = 0xE67E22
 local WAR_VICTORY_COLOR = 0x57F287
 local WAR_END_COLOR = 0x747F8D
@@ -39,8 +49,14 @@ local buff_token = 0
 -- uuid -> true after a right click with the Team Base item, consumed by the
 -- following block_place event.
 local pending_base = {}
--- uuid -> array of base entries shown in their open respawn menu.
-local respawn_menus = {}
+-- uuid -> paginated base menu state (menu, choices, page, pages, action).
+local menu_states = {}
+-- uuid -> pending delayed base teleport.
+local pending_teleports = {}
+local teleport_token = 0
+-- "team|entry" -> true while a destroyed base is waiting for its blocks to
+-- be cleared next tick.
+local destroying = {}
 
 local function mm(text)
     return { text = text, minimessage = true }
@@ -113,6 +129,34 @@ local function other_team(current, team)
         return current.team1
     end
     return nil
+end
+
+local function parse_positive_index(text)
+    if text == nil or text == "" then
+        return nil
+    end
+    local value = 0
+    for i = 1, string.len(text) do
+        local ch = string.sub(text, i, i)
+        if ch < "0" or ch > "9" then
+            return nil
+        end
+        local digit = nil
+        for d = 1, 10 do
+            if ch == string.sub("0123456789", d, d) then
+                digit = d - 1
+                break
+            end
+        end
+        if digit == nil then
+            return nil
+        end
+        value = value * 10 + digit
+    end
+    if value < 1 then
+        return nil
+    end
+    return value
 end
 
 local function latest_base_location(team_name)
@@ -190,40 +234,110 @@ local function apply_respawn_buff(player)
     end)
 end
 
-local function open_base_menu(player, entries)
-    local choices = {}
+local function open_base_page(player, state, page)
+    local choices = state.choices
+    local pages = math.ceil(#choices / BASE_PAGE_SIZE)
+    if pages < 1 then
+        pages = 1
+    end
+    if page < 1 then
+        page = 1
+    elseif page > pages then
+        page = pages
+    end
+    state.page = page
+    state.pages = pages
+    local first = (page - 1) * BASE_PAGE_SIZE + 1
+    local last = first + BASE_PAGE_SIZE - 1
+    if last > #choices then
+        last = #choices
+    end
     local items = {}
-    for i = 1, #entries do
-        local dim, x, y, z = bases.parse(entries[i])
+    for i = first, last do
+        local entry = choices[i]
+        local dim, x, y, z = bases.parse(entry)
         if dim ~= nil then
-            local slot = #items
-            choices[#choices + 1] = entries[i]
+            local slot = i - first
+            local hp = bases.hp_get(entry)
             items[#items + 1] = {
                 item = "minecraft:white_bed",
                 count = 1,
-                name = "Team Base " .. #items,
-                lore = { dim, "x=" .. x .. " y=" .. y .. " z=" .. z },
+                name = "Team Base " .. i,
+                lore = {
+                    dim,
+                    "x=" .. x .. " y=" .. y .. " z=" .. z,
+                    "HP: " .. hp .. "/" .. bases.max_hp(),
+                },
                 slot = slot,
             }
         end
     end
-    if #items == 0 then
-        respawn_menus[player.uuid] = nil
+    local rows = math.ceil((last - first + 1) / 9)
+    if rows < 1 then
+        rows = 1
+    end
+    if pages > 1 then
+        rows = 6
+        items[#items + 1] = {
+            item = "minecraft:arrow",
+            count = 1,
+            name = "前のページ",
+            lore = { "Page " .. page .. "/" .. pages },
+            slot = NAV_PREV,
+        }
+        items[#items + 1] = {
+            item = "minecraft:paper",
+            count = 1,
+            name = "Page " .. page .. "/" .. pages,
+            slot = NAV_INFO,
+        }
+        items[#items + 1] = {
+            item = "minecraft:arrow",
+            count = 1,
+            name = "次のページ",
+            lore = { "Page " .. page .. "/" .. pages },
+            slot = NAV_NEXT,
+        }
+    end
+    menu_states[player.uuid] = state
+    local title = state.title
+    if pages > 1 then
+        title = title .. " (" .. page .. "/" .. pages .. ")"
+    end
+    player:open_menu(state.menu, rows, title, items)
+end
+
+local function open_base_menu(player, entries, menu_id, title, action)
+    local valid = {}
+    for i = 1, #entries do
+        local dim = bases.parse(entries[i])
+        if dim ~= nil then
+            valid[#valid + 1] = entries[i]
+        end
+    end
+    if #valid == 0 then
+        menu_states[player.uuid] = nil
         tell(player, "<gray>チームに基地がありません。")
         return
     end
-    local rows = math.ceil(#items / 9)
-    if rows > 6 then
-        rows = 6
+    local state = {
+        menu = menu_id,
+        title = title,
+        action = action,
+        choices = valid,
+        page = 1,
+        pages = 1,
+    }
+    open_base_page(player, state, 1)
+end
+
+local function refresh_displays()
+    local current = war.current()
+    if current ~= nil then
+        displays.refresh(current.team1, current.team2)
+    else
+        displays.refresh(nil, nil)
     end
-    local capped = {}
-    for i = 1, #items do
-        if i <= rows * 9 then
-            capped[#capped + 1] = items[i]
-        end
-    end
-    respawn_menus[player.uuid] = choices
-    player:open_menu(BASE_MENU, rows, "リスポーン基地を選択", capped)
 end
 
 local function finish_war(winner)
@@ -254,6 +368,110 @@ local function finish_war(winner)
         broadcast("<gray>戦争が終了しました。")
         notify_discord("戦争終了", "戦争が終了しました。", WAR_END_COLOR)
     end
+    refresh_displays()
+end
+
+local function cancel_pending_teleport(uuid, message)
+    if pending_teleports[uuid] == nil then
+        return false
+    end
+    pending_teleports[uuid] = nil
+    if message ~= nil then
+        local online = tuff.players.by_uuid(uuid)
+        if online ~= nil then
+            tell(online, message)
+        end
+    end
+    return true
+end
+
+local function start_base_teleport(player, entry)
+    local dim, x, y, z = bases.parse(entry)
+    if dim == nil then
+        return
+    end
+    local loc = player:get_location()
+    if loc == nil then
+        tell(player, "<red>現在位置を取得できませんでした。")
+        return
+    end
+    teleport_token = teleport_token + 1
+    local token = teleport_token
+    local uuid = player.uuid
+    pending_teleports[uuid] = {
+        token = token,
+        entry = entry,
+        dimension = dim,
+        x = x,
+        y = y,
+        z = z,
+        start_dimension = loc.dimension,
+        start_x = loc.x,
+        start_y = loc.y,
+        start_z = loc.z,
+    }
+    tell(player, "<yellow>3秒後に基地へ移動します。移動または攻撃するとキャンセルされます。")
+    tuff.after(BASE_TP_TICKS, function()
+        local pending = pending_teleports[uuid]
+        if pending == nil or pending.token ~= token then
+            return
+        end
+        pending_teleports[uuid] = nil
+        local online = tuff.players.by_uuid(uuid)
+        if online == nil then
+            return
+        end
+        local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
+        if state == nil or not is_bed_state(state) then
+            bases.remove_at(dim, x, y, z)
+            refresh_displays()
+            tell(online, "<red>その基地はもう存在しません。")
+            return
+        end
+        online:teleport({ dimension = dim, x = x + 0.5, y = y + 1.0, z = z + 0.5 })
+        tell(online, "<green>基地へ移動しました。")
+    end)
+end
+
+local function check_pending_teleports()
+    local cancelled = {}
+    for uuid, pending in pairs(pending_teleports) do
+        local online = tuff.players.by_uuid(uuid)
+        if online == nil then
+            cancelled[#cancelled + 1] = uuid
+        else
+            local loc = online:get_location()
+            local moved = loc == nil or loc.dimension ~= pending.start_dimension
+                or math.abs(loc.x - pending.start_x) > 0.15
+                or math.abs(loc.y - pending.start_y) > 0.15
+                or math.abs(loc.z - pending.start_z) > 0.15
+            if moved then
+                cancelled[#cancelled + 1] = uuid
+                tell(online, "<red>移動したため基地への移動をキャンセルしました。")
+            end
+        end
+    end
+    for i = 1, #cancelled do
+        pending_teleports[cancelled[i]] = nil
+    end
+end
+
+local function broadcast_base_destroyed(owner, breaker_team)
+    local message = "チーム " .. owner .. " の基地が破壊されました。"
+    if breaker_team ~= nil and breaker_team ~= owner then
+        message = "チーム " .. breaker_team .. " がチーム " .. owner .. " の基地を破壊しました。"
+    end
+    broadcast("<red>" .. message)
+    local current = war.current()
+    if current ~= nil then
+        notify_discord("基地破壊", message, WAR_BASE_COLOR)
+        local enemy = other_team(current, owner)
+        if enemy ~= nil and bases.count(owner) == 0 then
+            finish_war(enemy)
+            return
+        end
+    end
+    refresh_displays()
 end
 
 -- Join / leave messages and spawn points.
@@ -269,9 +487,11 @@ tuff.on("leave", function(ctx)
     ctx:set_message(mm("<gray>[<red>-<gray>] " .. ctx.name))
     local player = ctx.player
     if player ~= nil then
-        pending_base[player.uuid] = nil
-        respawn_menus[player.uuid] = nil
-        buffs[player.uuid] = nil
+        local uuid = player.uuid
+        pending_base[uuid] = nil
+        menu_states[uuid] = nil
+        pending_teleports[uuid] = nil
+        buffs[uuid] = nil
         player:set_outgoing_damage_scale(1.0)
         player:set_incoming_damage_scale(1.0)
     end
@@ -280,6 +500,7 @@ end)
 tuff.on("death", function(ctx)
     local player = ctx.player
     if player ~= nil then
+        pending_teleports[player.uuid] = nil
         reset_buff(player)
     end
 end)
@@ -303,22 +524,36 @@ tuff.on("respawn", function(ctx)
         tell(player, "<gray>チームに基地がありません。")
         return
     end
-    open_base_menu(player, entries)
+    open_base_menu(player, entries, BASE_MENU, "リスポーン基地を選択", "respawn")
 end)
 
 tuff.on("menu_click", function(ctx)
-    if ctx.menu ~= BASE_MENU then
-        return
-    end
     local player = ctx.player
     if player == nil then
         return
     end
-    local choices = respawn_menus[player.uuid]
-    local entry = nil
-    if choices ~= nil then
-        entry = choices[ctx.slot + 1]
+    local state = menu_states[player.uuid]
+    if state == nil or ctx.menu ~= state.menu then
+        return
     end
+    local slot = ctx.slot
+    if state.pages > 1 then
+        if slot == NAV_PREV then
+            if state.page > 1 then
+                open_base_page(player, state, state.page - 1)
+            end
+            return
+        elseif slot == NAV_NEXT then
+            if state.page < state.pages then
+                open_base_page(player, state, state.page + 1)
+            end
+            return
+        elseif slot == NAV_INFO then
+            return
+        end
+    end
+    local index = (state.page - 1) * BASE_PAGE_SIZE + slot + 1
+    local entry = state.choices[index]
     if entry == nil then
         return
     end
@@ -326,24 +561,33 @@ tuff.on("menu_click", function(ctx)
     if dim == nil then
         return
     end
-    local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
-    if state == nil or not is_bed_state(state) then
+    local block = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
+    if block == nil or not is_bed_state(block) then
         bases.remove_at(dim, x, y, z)
         player:close_menu()
-        respawn_menus[player.uuid] = nil
+        menu_states[player.uuid] = nil
+        refresh_displays()
         tell(player, "<red>その基地はもう存在しません。")
         return
     end
     player:close_menu()
-    respawn_menus[player.uuid] = nil
-    player:set_respawn_point({ dimension = dim, x = x, y = y, z = z })
-    player:teleport({ dimension = dim, x = x + 0.5, y = y + 1.0, z = z + 0.5 })
-    tell(player, "<green>基地へリスポーンしました。")
+    menu_states[player.uuid] = nil
+    if state.action == "respawn" then
+        player:set_respawn_point({ dimension = dim, x = x, y = y, z = z })
+        player:teleport({ dimension = dim, x = x + 0.5, y = y + 1.0, z = z + 0.5 })
+        tell(player, "<green>基地へリスポーンしました。")
+    else
+        start_base_teleport(player, entry)
+    end
 end)
 
 tuff.on("menu_close", function(ctx)
-    if ctx.menu == BASE_MENU and ctx.player ~= nil then
-        respawn_menus[ctx.player.uuid] = nil
+    if ctx.player == nil then
+        return
+    end
+    local state = menu_states[ctx.player.uuid]
+    if state ~= nil and state.menu == ctx.menu then
+        menu_states[ctx.player.uuid] = nil
     end
 end)
 
@@ -356,6 +600,7 @@ tuff.on("player_attack", function(ctx)
         return
     end
     local uuid = player.uuid
+    cancel_pending_teleport(uuid, "<red>攻撃したため基地への移動をキャンセルしました。")
     if buffs[uuid] == nil then
         return
     end
@@ -374,6 +619,10 @@ tuff.on("player_attack", function(ctx)
     tell(player, "<gray>攻撃したため透明化と無敵が解除されました。")
 end)
 
+tuff.every(2, function()
+    check_pending_teleports()
+end)
+
 -- Base placement: the right-click pre-event checks the held item before the
 -- bed is placed; the following block_place records its foot.
 tuff.on("block_place_pre", function(ctx)
@@ -382,6 +631,14 @@ tuff.on("block_place_pre", function(ctx)
         return
     end
     pending_base[player.uuid] = nil
+    if is_bed_state(ctx.state) then
+        local loc = ctx.location
+        if loc ~= nil and bases.owner_at(loc.dimension, loc.x, loc.y, loc.z) ~= nil then
+            ctx:cancel()
+            tell(player, "<red>チーム基地では眠れません。")
+            return
+        end
+    end
     local held = player:held_item()
     if not is_base_item(held) then
         return
@@ -420,10 +677,12 @@ tuff.on("block_place", function(ctx)
     bases.add(team.name, loc.dimension, loc.x, loc.y, loc.z)
     tell(player, "<green>チーム基地を設置しました。")
     sync_team_spawn(team.name)
+    refresh_displays()
 end)
 
--- Base breaking: friendly bases are protected during war; any broken base
--- is removed and may end a war.
+-- Base breaking: bases take 100 hits. During a war the owning team cannot
+-- break its own base, while everyone else may attack any base. The ordinary
+-- bed break is always cancelled so only the Team Base item drops.
 tuff.on("block_break_pre", function(ctx)
     local player = ctx.player
     if player == nil then
@@ -437,28 +696,43 @@ tuff.on("block_break_pre", function(ctx)
     if owner == nil then
         return
     end
-    if war.is_active() then
-        if player.team ~= nil and player.team.name == owner then
-            ctx:cancel()
-            tell(player, "<red>戦争中は味方の基地を破壊できません。")
-        end
+    local mine = player.team ~= nil and player.team.name == owner
+    if mine and war.is_active() then
+        ctx:cancel()
+        tell(player, "<red>戦争中は味方の基地を破壊できません。")
         return
     end
-    -- Outside a war a base can be picked up and placed again: cancel the
-    -- ordinary break, remove both bed halves next tick and return a Team Base.
     ctx:cancel()
     local dim = loc.dimension
     local x = loc.x
     local y = loc.y
     local z = loc.z
+    local hit_owner, entry, hp = bases.hit_at(dim, x, y, z, 1)
+    if hit_owner == nil then
+        return
+    end
+    local key = hit_owner .. "|" .. entry
+    if hp > 0 then
+        displays.update_hp(hit_owner, entry)
+        player:action_bar(mm("<yellow>チーム <white>" .. hit_owner .. "</white> の基地 HP: <white>"
+            .. hp .. "/" .. bases.max_hp() .. "</white>"))
+        return
+    end
+    if destroying[key] then
+        return
+    end
+    destroying[key] = true
+    displays.update_hp(hit_owner, entry)
     local ox, oy, oz = other_bed_half(ctx.state, x, y, z)
     local uuid = player.uuid
+    local breaker_team = nil
+    if player.team ~= nil then
+        breaker_team = player.team.name
+    end
+    tell(player, "<yellow>チーム <white>" .. hit_owner .. "</white> の基地を破壊しました。")
     tuff.after(1, function()
-        local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
-        if state == nil or not is_bed_state(state) then
-            return
-        end
-        local base_owner, entry = bases.remove_at(dim, x, y, z)
+        destroying[key] = nil
+        local base_owner = bases.remove_at(dim, x, y, z)
         if base_owner == nil then
             return
         end
@@ -466,7 +740,6 @@ tuff.on("block_break_pre", function(ctx)
         if ox ~= nil then
             tuff.block_set({ dimension = dim, x = ox, y = oy, z = oz }, "minecraft:air")
         end
-        war.remove_display(base_owner, entry)
         sync_team_spawn(base_owner)
         local online = tuff.players.by_uuid(uuid)
         if online ~= nil then
@@ -478,7 +751,7 @@ tuff.on("block_break_pre", function(ctx)
             )
             tell(online, "<green>基地を回収しました。もう一度設置できます。")
         end
-        broadcast("<red>チーム <white>" .. base_owner .. "</white> の基地が破壊されました。")
+        broadcast_base_destroyed(base_owner, breaker_team)
     end)
 end)
 
@@ -487,28 +760,16 @@ tuff.on("block_break", function(ctx)
         return
     end
     local loc = ctx.location
-    local owner, entry = bases.remove_at(loc.dimension, loc.x, loc.y, loc.z)
+    local owner = bases.remove_at(loc.dimension, loc.x, loc.y, loc.z)
     if owner == nil then
         return
     end
-    war.remove_display(owner, entry)
     sync_team_spawn(owner)
     local breaker_team = nil
     if ctx.player ~= nil and ctx.player.team ~= nil then
         breaker_team = ctx.player.team.name
     end
-    local message = "チーム " .. owner .. " の基地が破壊されました。"
-    if breaker_team ~= nil and breaker_team ~= owner then
-        message = "チーム " .. breaker_team .. " がチーム " .. owner .. " の基地を破壊しました。"
-    end
-    broadcast("<red>" .. message)
-    local current = war.current()
-    if current ~= nil then
-        notify_discord("基地破壊", message, WAR_BASE_COLOR)
-        if other_team(current, owner) ~= nil and bases.count(owner) == 0 then
-            finish_war(other_team(current, owner))
-        end
-    end
+    broadcast_base_destroyed(owner, breaker_team)
 end)
 
 -- Normal beds (and other teams' base beds) must not become spawn points.
@@ -548,16 +809,16 @@ end)
 
 -- Lifecycle: remove stale glow displays on unload and restore them on enable.
 tuff.on("enable", function(ctx)
-    war.resume()
+    refresh_displays()
 end)
 
 tuff.on("unload", function(ctx)
-    war.cleanup_displays()
+    displays.cleanup()
 end)
 
--- War upkeep: an explosion or other non-player change can remove a bed
--- without a player block_break event, so check the registered bases once a
--- second and recreate missing displays.
+-- Upkeep: an explosion or other non-player change can remove a war base's
+-- bed without a player break event, so check the warring teams once a second,
+-- remove stale entries and refresh their displays.
 tuff.every(20, function()
     local current = war.current()
     if current == nil then
@@ -574,8 +835,7 @@ tuff.every(20, function()
                 local state = tuff.block_get({ dimension = dim, x = x, y = y, z = z })
                 if state == nil or not is_bed_state(state) then
                     local owner, removed = bases.remove_at(dim, x, y, z)
-                    if removed ~= nil then
-                        war.remove_display(owner, removed)
+                    if owner ~= nil and removed ~= nil then
                         sync_team_spawn(owner)
                         local message = "チーム " .. owner .. " の基地が破壊されました。"
                         broadcast("<red>" .. message)
@@ -586,11 +846,11 @@ tuff.every(20, function()
             end
         end
     end
-    local after = war.current()
-    if after == nil then
+    if not removed_any then
         return
     end
-    if removed_any then
+    local after = war.current()
+    if after ~= nil then
         local a = bases.count(after.team1)
         local b = bases.count(after.team2)
         if a == 0 and b > 0 then
@@ -604,7 +864,7 @@ tuff.every(20, function()
             return
         end
     end
-    war.spawn_missing()
+    refresh_displays()
 end)
 
 -- Commands.
@@ -626,9 +886,63 @@ tuff.command("bases", function(ctx)
     for i = 1, #entries do
         local dim, x, y, z = bases.parse(entries[i])
         if dim ~= nil then
-            tell(player, "<gray>" .. i .. ". <white>" .. dim .. " " .. x .. " " .. y .. " " .. z)
+            tell(player, "<gray>" .. i .. ". <white>" .. dim .. " " .. x .. " " .. y .. " " .. z
+                .. " <gray>HP: " .. bases.hp_get(entries[i]) .. "/" .. bases.max_hp())
         end
     end
+end)
+
+-- `/base` opens a paginated base selection menu and `/base tp <n>` starts
+-- the three-second teleport warmup directly. Moving or attacking during
+-- the warmup cancels it.
+tuff.command("base", function(ctx)
+    local player = ctx.player
+    if player == nil then
+        return
+    end
+    local team = player.team
+    if team == nil then
+        tell(player, "<red>チームに所属していません。")
+        return
+    end
+    local entries = bases.entries(team.name)
+    if #entries == 0 then
+        tell(player, "<gray>チームに基地はありません。")
+        return
+    end
+    local words = util.words(ctx.args)
+    if #words == 0 then
+        open_base_menu(player, entries, BASE_TP_MENU, "移動する基地を選択", "teleport")
+        return
+    end
+    local first = words[1]
+    if first == "cancel" then
+        if not cancel_pending_teleport(player.uuid, "<gray>基地への移動をキャンセルしました。") then
+            tell(player, "<gray>移動待ちの基地はありません。")
+        end
+        return
+    end
+    if first == "list" then
+        for i = 1, #entries do
+            local dim, x, y, z = bases.parse(entries[i])
+            if dim ~= nil then
+                tell(player, "<gray>" .. i .. ". <white>" .. dim .. " " .. x .. " " .. y .. " " .. z
+                    .. " <gray>HP: " .. bases.hp_get(entries[i]) .. "/" .. bases.max_hp())
+            end
+        end
+        return
+    end
+    local index = nil
+    if first == "tp" or first == "go" then
+        index = parse_positive_index(words[2])
+    else
+        index = parse_positive_index(first)
+    end
+    if index == nil or index > #entries then
+        tell(player, "<gray>使い方: /base | /base tp <番号> | /base list | /base cancel")
+        return
+    end
+    start_base_teleport(player, entries[index])
 end)
 
 tuff.command("war", function(ctx)
@@ -695,13 +1009,14 @@ tuff.command("war", function(ctx)
         return
     end
     war.start(team1, team2)
+    refresh_displays()
     broadcast("<gold>戦争開始！ <white>" .. team1 .. "</white> vs <white>" .. team2 .. "</white>")
     notify_discord(
         "戦争開始",
         "チーム " .. team1 .. " vs チーム " .. team2 .. " の戦争が開始されました。",
         WAR_START_COLOR
     )
-    reply("<gray>相手の基地が赤く光ります。相手の基地をすべて破壊すると勝利です。")
+    reply("<gray>基地が光ります。相手の基地をすべて破壊すると勝利です。")
 end)
 
 tuff.log("info", "lua-host team base & war game mode loaded")

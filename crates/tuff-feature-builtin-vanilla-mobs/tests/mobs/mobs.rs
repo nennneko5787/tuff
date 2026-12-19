@@ -239,6 +239,7 @@ async fn a_walking_mob_reaches_viewers_as_relative_moves() {
         spectator: false,
         position: player,
         range_percent: 100,
+        team: None,
     };
     let mut first = ClientMirror::new(events);
     let mut late = None;

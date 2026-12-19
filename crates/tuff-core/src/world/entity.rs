@@ -11,6 +11,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use rand::rngs::StdRng;
@@ -91,6 +92,8 @@ pub struct EntityBase {
     pub ticks_frozen: i32,
     pub has_visual_fire: bool,
     pub tags: Vec<String>,
+    /// Scoreboard teams that may see this entity; `None` for everyone.
+    pub viewer_teams: Option<Arc<[String]>>,
     /// Saved riders this server does not understand (non-player entities
     /// nested inside a vehicle's own `Passengers`): kept as saved, not
     /// resolved into live riders.
@@ -263,6 +266,7 @@ impl EntityBase {
             ticks_frozen: 0,
             has_visual_fire: false,
             tags: Vec::new(),
+            viewer_teams: None,
             passengers: Vec::new(),
             riders: Vec::new(),
             offline_riders: Vec::new(),
@@ -319,6 +323,21 @@ impl EntityBase {
                 .collect::<Option<Vec<_>>>()
         })
         .unwrap_or_default();
+        base.viewer_teams = take(nbt, "TuffViewerTeams", |tag| {
+            let list = tag.as_list()?;
+            if list.len() > 64 {
+                return None;
+            }
+            let mut teams = Vec::with_capacity(list.len());
+            for item in list {
+                let text = item.as_str()?;
+                if text.is_empty() || text.len() > 64 {
+                    return None;
+                }
+                teams.push(text.to_owned());
+            }
+            Some(Arc::<[String]>::from(teams))
+        });
         let passengers = take(nbt, "Passengers", |tag| {
             tag.as_list()?
                 .iter()
@@ -379,6 +398,10 @@ impl EntityBase {
         if !self.tags.is_empty() {
             let tags = self.tags.iter().map(|t| Tag::from(t.as_str())).collect();
             out.insert("Tags", Tag::List(tags));
+        }
+        if let Some(teams) = &self.viewer_teams {
+            let teams = teams.iter().map(|team| Tag::String(team.clone())).collect();
+            out.insert("TuffViewerTeams", Tag::List(teams));
         }
     }
 

@@ -121,6 +121,7 @@ impl CarriedDisplay {
             player: None,
             spectator: false,
             shape: None,
+            viewer_teams: None,
         }
     }
 }

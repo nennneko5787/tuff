@@ -192,7 +192,7 @@ pub const MAX_GUARD_OPS: usize = 1024;
 pub const MAX_TELEPORTS: usize = 64;
 
 /// Entity spawns, removals and edits one call may queue, each.
-pub const MAX_ENTITY_OPS: usize = 64;
+pub const MAX_ENTITY_OPS: usize = 2048;
 
 /// Entities one smooth move or state read may name.
 pub const MAX_ENTITY_GLIDES: usize = 64;

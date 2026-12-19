@@ -197,6 +197,33 @@ fn live_riders_are_saved_as_offline_passenger_markers() {
 
 #[tuff_core::watchdog]
 #[test]
+fn viewer_teams_load_and_save() {
+    let mut nbt = Compound::new();
+    nbt.insert("Pos", Tag::List([0.0, 0.0, 0.0].map(Tag::Double).to_vec()));
+    nbt.insert(
+        "TuffViewerTeams",
+        Tag::List(vec![Tag::String("red".into()), Tag::String("blue".into())]),
+    );
+    let base = EntityBase::load(EntityType::Pig, 1, &mut nbt).expect("loads");
+    let teams: Vec<&str> = base
+        .viewer_teams
+        .as_deref()
+        .expect("teams")
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(teams, ["red", "blue"]);
+    assert!(nbt.get("TuffViewerTeams").is_none());
+    let mut saved = Compound::new();
+    base.save(&mut saved);
+    assert_eq!(
+        saved.get("TuffViewerTeams").and_then(Tag::as_list),
+        Some(&[Tag::String("red".into()), Tag::String("blue".into())][..])
+    );
+}
+
+#[tuff_core::watchdog]
+#[test]
 fn glowing_effect_sets_the_glowing_flag_without_saving_the_tag() {
     let mut base = EntityBase::new(EntityType::Pig, 1, 1, [0.0; 3], [0.0; 3]);
     base.glowing_effect = true;

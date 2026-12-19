@@ -230,6 +230,10 @@ impl PlayerSession {
     }
 
     pub fn area(&self) -> ViewArea<'_> {
+        let teams = self.shared.scoreboard.teams();
+        let team = teams
+            .team_of(crate::world::scoreboard::Member::Player(&self.profile.name))
+            .map(|team| team.name.clone());
         ViewArea {
             center: self.view.center,
             view_distance: self.view.view_distance,
@@ -237,6 +241,7 @@ impl PlayerSession {
             spectator: self.mode.game_mode == GameMode::Spectator,
             position: self.pose.position,
             range_percent: self.shared.live.broadcast_range_percent(),
+            team,
         }
     }
 

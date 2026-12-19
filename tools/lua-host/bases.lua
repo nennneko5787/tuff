@@ -5,6 +5,9 @@
 
 local util = require("util")
 
+-- Base health in hits; a base is destroyed when it reaches zero.
+local MAX_HP = 100
+
 local M = {}
 
 local function key(name)
@@ -13,6 +16,14 @@ end
 
 local function owner_key(dim, x, y, z)
     return "base:" .. dim .. ":" .. x .. ":" .. y .. ":" .. z
+end
+
+local function hp_key(dim, x, y, z)
+    return "base:hp:" .. dim .. ":" .. x .. ":" .. y .. ":" .. z
+end
+
+function M.max_hp()
+    return MAX_HP
 end
 
 -- The raw "dim,x,y,z" entries for a team.
@@ -48,6 +59,7 @@ function M.add(name, dim, x, y, z)
     kept[#kept + 1] = want
     util.set(key(name), util.join(kept, ";"))
     util.set(owner_key(dim, x, y, z), name)
+    util.set(hp_key(dim, x, y, z), nil)
 end
 
 -- Parses one entry into dim, x, y, z, or nil when malformed.
@@ -88,6 +100,19 @@ function M.owner_at(dim, x, y, z)
     return nil
 end
 
+local function find_entry(name, dim, x, y, z)
+    local entries = M.entries(name)
+    for i = 1, #entries do
+        local e = entries[i]
+        local edim, bx, by, bz = M.parse(e)
+        if edim ~= nil and edim == dim
+            and math.abs(bx - x) <= 1 and math.abs(by - y) <= 1 and math.abs(bz - z) <= 1 then
+            return e
+        end
+    end
+    return nil
+end
+
 local function remove_from(name, dim, x, y, z)
     local entries = M.entries(name)
     local kept = {}
@@ -101,6 +126,7 @@ local function remove_from(name, dim, x, y, z)
                 keep = false
                 removed = e
                 util.set(owner_key(edim, bx, by, bz), nil)
+                util.set(hp_key(edim, bx, by, bz), nil)
             end
         end
         if keep then
@@ -113,6 +139,50 @@ local function remove_from(name, dim, x, y, z)
         util.set(key(name), util.join(kept, ";"))
     end
     return removed
+end
+
+-- Remaining health of a base entry; a newly placed base has full health.
+function M.hp_get(entry)
+    local dim, x, y, z = M.parse(entry)
+    if dim == nil then
+        return MAX_HP
+    end
+    local value = util.get(hp_key(dim, x, y, z))
+    if value == "" then
+        return MAX_HP
+    end
+    return value + 0
+end
+
+function M.hp_set(entry, hp)
+    local dim, x, y, z = M.parse(entry)
+    if dim == nil then
+        return
+    end
+    if hp >= MAX_HP then
+        util.set(hp_key(dim, x, y, z), nil)
+    else
+        util.set(hp_key(dim, x, y, z), "" .. hp)
+    end
+end
+
+-- Reduces the health of the base touched at (dim, x, y, z) by `amount`.
+-- Returns owner, entry and remaining health (0 when destroyed), or nil.
+function M.hit_at(dim, x, y, z, amount)
+    local owner = M.owner_at(dim, x, y, z)
+    if owner == nil then
+        return nil
+    end
+    local entry = find_entry(owner, dim, x, y, z)
+    if entry == nil then
+        return nil
+    end
+    local hp = M.hp_get(entry) - (amount or 1)
+    if hp < 0 then
+        hp = 0
+    end
+    M.hp_set(entry, hp)
+    return owner, entry, hp
 end
 
 -- Removes a base touched at (dim, x, y, z), looking up the owning team from
