@@ -43,9 +43,11 @@ If the plugin was already loaded when you granted, run
 
 The scripts implement a team base and war game mode with the vanilla
 scoreboard teams (`/team create|join|...`) and a player's team via
-`player.team`: eight diamonds around any bed craft a Team Base, placing it
-records a base and team respawn point (a base has 100 HP, shows a glowing
-bed display and `Team Base N` hologram with its HP, and cannot be slept in),
+`player.team`: eight diamonds around any bed craft a color-matched Team Base,
+placing it records a base and team respawn point (a base has 100 HP, shows a
+glowing bed display matching the bed color and `Team Base N` hologram with its
+HP, cannot be slept in, and breaking it returns the same colored Team Base
+item),
 respawning offers a paginated base menu with one minute of
 invisibility/invulnerability and 1/10 damage until attacking, `/base` offers
 a paginated base teleport menu or `/base tp <n>` with a 3-second warmup

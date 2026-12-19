@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.3 as
+SDK for production plugins. This page describes `lua-host` 0.10.4 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -442,11 +442,12 @@ The host declares structured content in code (using the SDK recipe builders,
 without data pack JSON; it needs the `content` grant for the `lua-host` and
 `minecraft` namespaces):
 
-- A shaped recipe, `lua-host:team_base`: eight diamonds around any bed
-  (`DDD` / `DBD` / `DDD`, where `D` is `minecraft:diamond` and `B` is
-  `#minecraft:beds`) makes **Team Base**, a white bed carrying a
+- Shaped recipes for every bed color (`lua-host:team_base` for white and
+  `lua-host:team_base_<color>` for the 16 colors): eight diamonds around a
+  bed (`DDD` / `DBD` / `DDD`, where `D` is `minecraft:diamond` and `B` is
+  that color's bed) make **Team Base** in the same bed color, carrying a
   `custom_data` marker (`lua_host_team_base`) so scripts can recognize it
-  before placement.
+  before placement. Placement, recovery and the base menu keep that color.
 
 Join and leave announcements are handled on the server, so scripts work in
 every client language without a resource-pack text override: the vanilla

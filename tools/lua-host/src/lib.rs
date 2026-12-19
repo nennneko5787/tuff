@@ -89,10 +89,31 @@ use piccolo::{
 use tuff_plugin_sdk::files;
 use tuff_plugin_sdk::prelude::*;
 
-/// The data components of the Team Base item: a vanilla white bed carrying
-/// a `custom_data` marker scripts can recognize when it is placed.
+/// The data components of a Team Base item: a vanilla bed (in the color used
+/// to craft it) carrying a `custom_data` marker scripts can recognize when it
+/// is placed.
 const TEAM_BASE_COMPONENTS: &str =
     r#"{"minecraft:custom_data":{"lua_host_team_base":1b},"minecraft:item_name":"Team Base"}"#;
+
+/// Bed colors that each have a Team Base recipe returning that color's bed.
+const TEAM_BASE_COLORS: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
 
 // piccolo -> rand -> getrandom needs a random source on wasm32; the plugin
 // sandbox has no browser JS, so provide a small deterministic one.
@@ -2201,18 +2222,27 @@ impl Plugin for LuaHost {
         Ok(())
     }
 
-    fn content(content: ContentBuilder) -> ContentBuilder {
-        content.shaped_recipe(
-            ShapedRecipe::new(
-                "lua-host:team_base",
-                &["DDD", "DBD", "DDD"],
-                RecipeResult::new("minecraft:white_bed", 1).components(TEAM_BASE_COMPONENTS),
-            )
-            .key('D', "minecraft:diamond")
-            .key('B', "#minecraft:beds")
-            .category("building")
-            .group("lua-host"),
-        )
+    fn content(mut content: ContentBuilder) -> ContentBuilder {
+        for color in TEAM_BASE_COLORS {
+            let bed = format!("minecraft:{color}_bed");
+            let id = if color == "white" {
+                "lua-host:team_base".to_owned()
+            } else {
+                format!("lua-host:team_base_{color}")
+            };
+            content = content.shaped_recipe(
+                ShapedRecipe::new(
+                    &id,
+                    &["DDD", "DBD", "DDD"],
+                    RecipeResult::new(&bed, 1).components(TEAM_BASE_COMPONENTS),
+                )
+                .key('D', "minecraft:diamond")
+                .key('B', &bed)
+                .category("building")
+                .group("lua-host"),
+            );
+        }
+        content
     }
 
     fn enable() {
@@ -2228,7 +2258,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.3",
+    version: "0.10.4",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),

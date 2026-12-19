@@ -22,6 +22,10 @@ local function hp_key(dim, x, y, z)
     return "base:hp:" .. dim .. ":" .. x .. ":" .. y .. ":" .. z
 end
 
+local function bed_key(dim, x, y, z)
+    return "base:bed:" .. dim .. ":" .. x .. ":" .. y .. ":" .. z
+end
+
 function M.max_hp()
     return MAX_HP
 end
@@ -127,6 +131,7 @@ local function remove_from(name, dim, x, y, z)
                 removed = e
                 util.set(owner_key(edim, bx, by, bz), nil)
                 util.set(hp_key(edim, bx, by, bz), nil)
+                util.set(bed_key(edim, bx, by, bz), nil)
             end
         end
         if keep then
@@ -183,6 +188,24 @@ function M.hit_at(dim, x, y, z, amount)
     end
     M.hp_set(entry, hp)
     return owner, entry, hp
+end
+
+-- Remembers the bed item id (its color) of a base, so recovery and menus
+-- return the same colored bed that was crafted.
+function M.bed_set(dim, x, y, z, item)
+    util.set(bed_key(dim, x, y, z), item)
+end
+
+function M.bed_get(entry)
+    local dim, x, y, z = M.parse(entry)
+    if dim == nil then
+        return "minecraft:white_bed"
+    end
+    local value = util.get(bed_key(dim, x, y, z))
+    if value == "" then
+        return "minecraft:white_bed"
+    end
+    return value
 end
 
 -- Restores health to the base touched at (dim, x, y, z), capped at the

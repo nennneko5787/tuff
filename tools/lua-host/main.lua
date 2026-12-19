@@ -118,6 +118,18 @@ local function is_bed_state(state)
     return state ~= nil and util.contains(state, "_bed[")
 end
 
+-- The item id of a bed block state; bed blocks and items share their id.
+local function bed_item_from_state(state)
+    if state == nil then
+        return "minecraft:white_bed"
+    end
+    local name = util.split(state, "[")[1]
+    if name == nil or name == "" then
+        return "minecraft:white_bed"
+    end
+    return name
+end
+
 -- The position of the other half of the bed at (x, y, z), from its state.
 local function other_bed_half(state, x, y, z)
     local dx, dz = 0, 0
@@ -281,7 +293,7 @@ local function open_base_page(player, state, page)
             local slot = i - first
             local hp = bases.hp_get(entry)
             items[#items + 1] = {
-                item = "minecraft:white_bed",
+                item = bases.bed_get(entry),
                 count = 1,
                 name = "Team Base " .. i,
                 lore = {
@@ -720,6 +732,7 @@ tuff.on("block_place", function(ctx)
     end
     local loc = ctx.location
     bases.add(team.name, loc.dimension, loc.x, loc.y, loc.z)
+    bases.bed_set(loc.dimension, loc.x, loc.y, loc.z, bed_item_from_state(ctx.state))
     tell(player, "<green>チーム基地を設置しました。")
     sync_team_spawn(team.name)
     refresh_displays()
@@ -769,6 +782,7 @@ tuff.on("block_break_pre", function(ctx)
     destroying[key] = true
     displays.update_hp(hit_owner, entry)
     local ox, oy, oz = other_bed_half(ctx.state, x, y, z)
+    local bed_item = bed_item_from_state(ctx.state)
     local uuid = player.uuid
     local breaker_team = nil
     if player.team ~= nil then
@@ -789,7 +803,7 @@ tuff.on("block_break_pre", function(ctx)
         local online = tuff.players.by_uuid(uuid)
         if online ~= nil then
             online:give_tagged(
-                "minecraft:white_bed",
+                bed_item,
                 1,
                 "{lua_host_team_base:1b}",
                 "Team Base"
