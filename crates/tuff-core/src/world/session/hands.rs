@@ -75,7 +75,8 @@ impl PlayerSession {
             PlayerActionStatus::StartDestroyBlock if creative => {
                 let tool = self.inventory.hand(false);
                 if tool.is_none_or(ItemStack::can_destroy_blocks_in_creative) {
-                    self.break_block(position, sequence, BreakMode::Creative)
+                    let face = Face::from_id(i32::from(face)).unwrap_or(Face::Up);
+                    self.break_block(position, sequence, face, BreakMode::Creative)
                         .await;
                 } else {
                     self.resend(position, sequence).await;
@@ -89,7 +90,8 @@ impl PlayerSession {
                     eye: self.eye(),
                     miner: self.miner(),
                 };
-                self.break_block(position, sequence, mode).await;
+                let face = Face::from_id(i32::from(face)).unwrap_or(Face::Up);
+                self.break_block(position, sequence, face, mode).await;
             }
             PlayerActionStatus::StopDestroyBlock if !creative => match mined_ticks {
                 Some(ticks) => {
@@ -98,7 +100,8 @@ impl PlayerSession {
                         eye: self.eye(),
                         miner: self.miner(),
                     };
-                    self.break_block(position, sequence, mode).await;
+                    let face = Face::from_id(i32::from(face)).unwrap_or(Face::Up);
+                    self.break_block(position, sequence, face, mode).await;
                 }
                 None => self.resend(position, sequence).await,
             },
@@ -174,7 +177,13 @@ impl PlayerSession {
         )
     }
 
-    pub async fn break_block(&mut self, position: BlockPos, sequence: i32, mode: BreakMode) {
+    pub async fn break_block(
+        &mut self,
+        position: BlockPos,
+        sequence: i32,
+        face: Face,
+        mode: BreakMode,
+    ) {
         match self.region_of(position) {
             Some(handle) if self.may_destroy(position) => {
                 let player = self.conn.handle.clone();
@@ -182,7 +191,38 @@ impl PlayerSession {
                     .inventory
                     .hand(false)
                     .map(tuff_item::item::ItemSnapshot::of);
-                let request = if self.mode.abilities.may_build {
+                let may_build = self.mode.abilities.may_build;
+                if self.wants_block_break_check() {
+                    let (reply, answer) = oneshot::channel();
+                    let checked = handle
+                        .request(RegionRequest::CheckBreak {
+                            player: player.clone(),
+                            pos: position,
+                            tool: tool.clone(),
+                            mode,
+                            restricted: !may_build,
+                            reply,
+                        })
+                        .await;
+                    let state = if checked {
+                        answer.await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    if let Some(state) = state
+                        && !self.allows_block_break_hooks(position, face, state).await
+                    {
+                        let _ = handle
+                            .request(RegionRequest::DestroyAborted {
+                                player: self.conn.handle.id,
+                                pos: position,
+                            })
+                            .await;
+                        self.resend(position, sequence).await;
+                        return;
+                    }
+                }
+                let request = if may_build {
                     RegionRequest::Break {
                         player,
                         pos: position,

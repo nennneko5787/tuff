@@ -671,9 +671,9 @@ impl RegionActor {
 
     fn on_request(&mut self, request: RegionRequest) {
         let player = match &request {
-            RegionRequest::Break { player, .. } | RegionRequest::BreakRestricted { player, .. } => {
-                Some(player.id)
-            }
+            RegionRequest::Break { player, .. }
+            | RegionRequest::BreakRestricted { player, .. }
+            | RegionRequest::CheckBreak { player, .. } => Some(player.id),
             RegionRequest::Place(place) | RegionRequest::PlaceOnWater(place) => {
                 Some(place.player.id)
             }
@@ -822,6 +822,17 @@ impl RegionActor {
             }
             RegionRequest::BlockAt { pos, reply } => {
                 let _ = reply.send(self.block(pos).filter(|_| self.owns(pos)));
+            }
+            RegionRequest::CheckBreak {
+                player,
+                pos,
+                tool,
+                mode,
+                restricted,
+                reply,
+            } => {
+                let checked = self.break_check(player.id, pos, tool.as_deref(), mode, restricted);
+                let _ = reply.send(checked);
             }
             RegionRequest::DebugStickSet { pos, state } => {
                 if self.owns(pos) && self.block(pos).is_some() {

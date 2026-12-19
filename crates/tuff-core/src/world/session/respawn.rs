@@ -286,7 +286,7 @@ impl PlayerSession {
         if bed.dimension != self.dimension || self.sleep.sleeping.is_some() || self.is_dead() {
             return;
         }
-        if bed.set_spawn {
+        if bed.set_spawn && self.allows_bed_spawn_hooks(bed.pos) {
             let key = self.dimension().key.clone();
             let same = self.mode.respawn.as_ref().is_some_and(|respawn| {
                 respawn.dimension == key && respawn.pos == [bed.pos.x, bed.pos.y, bed.pos.z]

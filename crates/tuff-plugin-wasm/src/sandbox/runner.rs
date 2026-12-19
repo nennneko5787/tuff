@@ -238,6 +238,7 @@ impl Sandbox {
             event,
             Event::LeftClick(_)
                 | Event::RightClick(_)
+                | Event::BlockBreakFinish(_)
                 | Event::Chat(_)
                 | Event::Command(_)
                 | Event::Join(_)

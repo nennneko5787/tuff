@@ -176,7 +176,7 @@ impl State {
             DisplayOp::Title {
                 title, subtitle, ..
             } => long(title) || long(subtitle),
-            DisplayOp::ActionBar(_, text) => long(text),
+            DisplayOp::ActionBar(_, text, _) => long(text),
             DisplayOp::Payload { data, .. } => data.len() > abi::MAX_PAYLOAD_BYTES,
             DisplayOp::Sidebar(Some((title, lines))) => {
                 if lines.len() > abi::MAX_SIDEBAR_LINES {

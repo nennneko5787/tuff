@@ -14,8 +14,9 @@ use tuff_core::world::inventory::Inventory;
 use tuff_core::world::region_api::{BlockAction, PlayerBlockAction, RegionHooks, RegionWorld};
 use tuff_core::world::session::PlayerSession;
 use tuff_core::world::session::hooks::{
-    AnnouncementFuture, PacketInterceptor, SessionHooks, Verdict,
+    AnnouncementFuture, DecisionFuture, PacketInterceptor, SessionHooks, Verdict,
 };
+use tuff_vanilla_data::BlockState;
 use tuff_world_model::{BlockPos as WorldBlockPos, Face};
 
 use std::sync::Arc;
@@ -335,6 +336,45 @@ impl SessionHooks for Sessions {
         );
     }
 
+    fn wants_block_break_check(&self, session: &PlayerSession) -> bool {
+        session
+            .shared
+            .services
+            .get::<WasmHost>()
+            .is_some_and(|host| host.listens(EventKinds::BLOCK_BREAK_FINISH))
+    }
+
+    fn allows_block_break<'a>(
+        &'a self,
+        session: &'a PlayerSession,
+        pos: WorldBlockPos,
+        face: Face,
+        state: BlockState,
+    ) -> DecisionFuture<'a> {
+        Box::pin(async move {
+            let shared = session.shared.clone();
+            let Some(host) = shared.services.get::<WasmHost>() else {
+                return true;
+            };
+            let who = player(session);
+            let click = Click {
+                player: who.to_wit(),
+                pos: BlockPos {
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                },
+                dimension: session.shared.dimensions.get(session.dimension).key.clone(),
+                face: direction(face),
+                state: state.to_string(),
+            };
+            let timeout = event_timeout(session);
+            host.decide_event(Event::BlockBreakFinish(click), Some(who), timeout)
+                .await
+                != Some(true)
+        })
+    }
+
     fn advancement_completed(&self, session: &PlayerSession, completion: &Completion<'_>) {
         let Some(host) = session.shared.services.get::<WasmHost>() else {
             return;
@@ -493,150 +533,151 @@ impl PacketInterceptor for Clicks {
         session: &'a mut PlayerSession,
         packet: &'a Serverbound,
     ) -> Pin<Box<dyn Future<Output = Verdict> + Send + 'a>> {
-        Box::pin(async move {
-            let (kind, position, face, sequence) = match packet {
-                Serverbound::PlayerAction {
-                    status: PlayerActionStatus::StartDestroyBlock,
-                    position,
-                    face,
-                    sequence,
-                } => (
-                    ClickKind::Left,
-                    *position,
-                    Face::from_id(i32::from(*face)).unwrap_or(Face::Up),
-                    *sequence,
-                ),
-                Serverbound::UseItemOn {
-                    hand: 0,
-                    position,
-                    face,
-                    sequence,
-                    ..
-                } => (ClickKind::Right, *position, *face, *sequence),
-                _ => return Verdict::Allow,
-            };
-            let shared = session.shared.clone();
-            let Some(host) = shared.services.get::<WasmHost>() else {
-                return Verdict::Allow;
-            };
-            let wanted = match kind {
-                ClickKind::Left => EventKinds::LEFT_CLICK,
-                ClickKind::Right | ClickKind::Air => EventKinds::RIGHT_CLICK,
-            };
-            if !host.listens(wanted) {
-                return Verdict::Allow;
-            }
-            let held = session.inventory.slots()
-                [Inventory::hotbar_slot(session.inventory.selected())]
-            .as_ref()
-            .map(tuff_item::item::ItemSnapshot::of);
-            let dimension_id = session.dimension;
-            let state = crate::world::read(shared.clone(), dimension_id, vec![position])
-                .await
-                .pop()
-                .flatten();
-            let who = player(session);
-            let dimension = session.shared.dimensions.get(session.dimension).key.clone();
-            let state_text = state.as_ref().map(ToString::to_string).unwrap_or_default();
-            let tags: Vec<String> = held
-                .as_ref()
-                .and_then(|held| {
-                    held.components
-                        .other
-                        .get("minecraft:custom_data")
-                        .and_then(|data| data.as_compound())
-                })
-                .map(|data| data.keys().map(str::to_owned).collect())
-                .unwrap_or_default();
-            let query = ClickQuery {
-                kind,
-                item: held.as_ref().map(|held| held.item().name().to_owned()),
-                tags,
-                block: state.as_ref().map(|state| state.block().name().to_owned()),
-                uuid: session.profile.id,
-                level: session.mode.permission,
-                dimension: dimension.clone(),
-                position: session.pose.position,
-            };
-            let make_click = || Click {
-                player: who.to_wit(),
-                pos: BlockPos {
-                    x: position.x,
-                    y: position.y,
-                    z: position.z,
-                },
-                dimension: dimension.clone(),
-                face: direction(face),
-                state: state_text.clone(),
-            };
-            let timeout = event_timeout(session);
-            let decided = host
-                .decide_click(
-                    match kind {
-                        ClickKind::Left => Event::LeftClick(make_click()),
-                        ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
-                    },
-                    Some(who.clone()),
-                    query,
-                    timeout,
-                )
-                .await;
-            if decided == Some(true) {
-                if let Some(state) = state.as_ref() {
-                    session.send(&play::BlockUpdate {
-                        position,
-                        state: state.id(),
-                    });
-                }
-                session.send(&play::BlockChangedAck(sequence));
-                return Verdict::Cancel;
-            }
-            let Some(held) = held else {
-                return Verdict::Allow;
-            };
-            let blocks = host.matching_clicks(
-                kind,
-                held.item().name(),
-                |tag| {
-                    held.components
-                        .other
-                        .get("minecraft:custom_data")
-                        .and_then(|data| data.as_compound())
-                        .is_some_and(|data| data.get(tag).is_some())
-                },
-                |scope| scope.applies_to_player(session),
-            );
-            if blocks.is_empty() {
-                return Verdict::Allow;
-            }
-            let matched = blocks.iter().any(|wanted| match wanted {
-                None => true,
-                Some(wanted) => state
-                    .as_ref()
-                    .is_some_and(|state| crate::portal::same_block(state.block().name(), wanted)),
-            });
-            if !matched {
-                return Verdict::Allow;
-            }
-            if decided.is_none() {
-                host.event(
-                    match kind {
-                        ClickKind::Left => Event::LeftClick(make_click()),
-                        ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
-                    },
-                    Some(who.clone()),
-                );
-            }
-            if let Some(state) = state.as_ref() {
-                session.send(&play::BlockUpdate {
-                    position,
-                    state: state.id(),
-                });
-            }
-            session.send(&play::BlockChangedAck(sequence));
-            Verdict::Cancel
-        })
+        Box::pin(async move { click(session, packet).await })
     }
+}
+
+async fn click(session: &mut PlayerSession, packet: &Serverbound) -> Verdict {
+    let (kind, position, face, sequence) = match packet {
+        Serverbound::PlayerAction {
+            status: PlayerActionStatus::StartDestroyBlock,
+            position,
+            face,
+            sequence,
+        } => (
+            ClickKind::Left,
+            *position,
+            Face::from_id(i32::from(*face)).unwrap_or(Face::Up),
+            *sequence,
+        ),
+        Serverbound::UseItemOn {
+            hand: 0,
+            position,
+            face,
+            sequence,
+            ..
+        } => (ClickKind::Right, *position, *face, *sequence),
+        _ => return Verdict::Allow,
+    };
+    let shared = session.shared.clone();
+    let Some(host) = shared.services.get::<WasmHost>() else {
+        return Verdict::Allow;
+    };
+    let wanted = match kind {
+        ClickKind::Left => EventKinds::LEFT_CLICK,
+        ClickKind::Right | ClickKind::Air => EventKinds::RIGHT_CLICK,
+    };
+    if !host.listens(wanted) {
+        return Verdict::Allow;
+    }
+    let held = session.inventory.slots()[Inventory::hotbar_slot(session.inventory.selected())]
+        .as_ref()
+        .map(tuff_item::item::ItemSnapshot::of);
+    let dimension_id = session.dimension;
+    let state = crate::world::read(shared.clone(), dimension_id, vec![position])
+        .await
+        .pop()
+        .flatten();
+    let who = player(session);
+    let dimension = session.shared.dimensions.get(session.dimension).key.clone();
+    let state_text = state.as_ref().map(ToString::to_string).unwrap_or_default();
+    let tags: Vec<String> = held
+        .as_ref()
+        .and_then(|held| {
+            held.components
+                .other
+                .get("minecraft:custom_data")
+                .and_then(|data| data.as_compound())
+        })
+        .map(|data| data.keys().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let query = ClickQuery {
+        kind,
+        item: held.as_ref().map(|held| held.item().name().to_owned()),
+        tags,
+        block: state.as_ref().map(|state| state.block().name().to_owned()),
+        uuid: session.profile.id,
+        level: session.mode.permission,
+        dimension: dimension.clone(),
+        position: session.pose.position,
+    };
+    let make_click = || Click {
+        player: who.to_wit(),
+        pos: BlockPos {
+            x: position.x,
+            y: position.y,
+            z: position.z,
+        },
+        dimension: dimension.clone(),
+        face: direction(face),
+        state: state_text.clone(),
+    };
+    let timeout = event_timeout(session);
+    let decided = host
+        .decide_click(
+            match kind {
+                ClickKind::Left => Event::LeftClick(make_click()),
+                ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
+            },
+            Some(who.clone()),
+            query,
+            timeout,
+        )
+        .await;
+    if decided == Some(true) {
+        if let Some(state) = state.as_ref() {
+            session.send(&play::BlockUpdate {
+                position,
+                state: state.id(),
+            });
+        }
+        session.send(&play::BlockChangedAck(sequence));
+        return Verdict::Cancel;
+    }
+    let Some(held) = held else {
+        return Verdict::Allow;
+    };
+    let blocks = host.matching_clicks(
+        kind,
+        held.item().name(),
+        |tag| {
+            held.components
+                .other
+                .get("minecraft:custom_data")
+                .and_then(|data| data.as_compound())
+                .is_some_and(|data| data.get(tag).is_some())
+        },
+        |scope| scope.applies_to_player(session),
+    );
+    if blocks.is_empty() {
+        return Verdict::Allow;
+    }
+    let matched = blocks.iter().any(|wanted| match wanted {
+        None => true,
+        Some(wanted) => state
+            .as_ref()
+            .is_some_and(|state| crate::portal::same_block(state.block().name(), wanted)),
+    });
+    if !matched {
+        return Verdict::Allow;
+    }
+    if decided.is_none() {
+        host.event(
+            match kind {
+                ClickKind::Left => Event::LeftClick(make_click()),
+                ClickKind::Right | ClickKind::Air => Event::RightClick(make_click()),
+            },
+            Some(who.clone()),
+        );
+    }
+    if let Some(state) = state.as_ref() {
+        session.send(&play::BlockUpdate {
+            position,
+            state: state.id(),
+        });
+    }
+    session.send(&play::BlockChangedAck(sequence));
+    Verdict::Cancel
 }
 
 pub const LOGIN_TIMEOUT_MS: i64 = 2000;

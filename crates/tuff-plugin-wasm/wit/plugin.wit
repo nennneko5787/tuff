@@ -516,6 +516,10 @@ interface types {
         /// display), after its criteria were met and before its rewards and
         /// chat announcement are handed out.
         advancement-completed,
+        /// A player finished breaking a block (or broke instantly in
+        /// creative), before the server removes it. A listener may cancel
+        /// it with `cancel-event` to keep the block.
+        block-break-finish,
     }
 
     enum direction {
@@ -626,10 +630,10 @@ interface types {
     }
 
     /// An event. Most are reports after the fact and cannot be cancelled.
-    /// `left-click`, `right-click`, `chat`, `command`, `join` and `leave`
-    /// happen before the server acts, and a listener may call `cancel-event`
-    /// while handling one. Cancelling `join`/`leave` suppresses only the
-    /// vanilla yellow join/leave announcement.
+    /// `left-click`, `right-click`, `chat`, `command`, `join`, `leave` and
+    /// `block-break-finish` happen before the server acts, and a listener may
+    /// call `cancel-event` while handling one. Cancelling `join`/`leave`
+    /// suppresses only the vanilla yellow join/leave announcement.
     variant event {
         join(player),
         leave(player),
@@ -687,6 +691,11 @@ interface types {
         command(chat-message),
         /// A player completed an advancement with a display.
         advancement-completed(advancement),
+        /// The player finished breaking the block at `pos` (after the client
+        /// completed mining, or at once in creative), before the server
+        /// removes it. A listener may cancel it with `cancel-event` to keep
+        /// the block.
+        block-break-finish(click),
     }
 
     variant register-error {
@@ -1500,11 +1509,13 @@ interface types {
         hunger-loss,
         /// Refuses `/tp` moves; `dimension` is where the player is going.
         teleport,
+        /// Refuses setting the player's respawn point with a bed.
+        bed-spawn,
     }
 
     /// Which player state changes the server refuses without running guest
-    /// code. Every field that is set must match; matches are still
-    /// reported as `game-mode-change` or `hunger-change` events.
+    /// code. Every field that is set must match; matched game mode, hunger
+    /// and teleport changes are still reported as state events.
     record state-filter {
         kind: state-kind,
         /// Only this player; none for any.
@@ -1746,10 +1757,16 @@ interface host {
     /// codes style them, as in messages); times are in ticks. Either text
     /// may be empty.
     show-title: func(player: uuid, title: title-spec) -> result<_, host-error>;
+    /// Queues a title and subtitle made of MiniMessage markup for an
+    /// online player; times are in ticks. Either text may be empty.
+    show-title-minimessage: func(player: uuid, title: title-spec) -> result<_, host-error>;
     /// Queues clearing and resetting a player's title.
     clear-title: func(player: uuid) -> result<_, host-error>;
-    /// Queues action bar text for an online player.
+    /// Queues action bar text for an online player (legacy `\u{a7}` codes
+    /// style it, as in messages).
     action-bar: func(player: uuid, text: string) -> result<_, host-error>;
+    /// Queues MiniMessage markup as action bar text for an online player.
+    action-bar-minimessage: func(player: uuid, text: string) -> result<_, host-error>;
     /// Shows the plugin's own sidebar to everyone (one shared objective
     /// per plugin, replacing its last one): `title` and up to 15 `lines`,
     /// the first on top, without numbers. Another plugin's or a command's

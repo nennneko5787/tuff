@@ -270,6 +270,13 @@ struct AdvancementCompleted {
         return ev->tag == TUFF_PLUGIN_TYPES_EVENT_ADVANCEMENT_COMPLETED ? &ev->val.advancement_completed : nullptr;
     }
 };
+struct BlockBreakFinish {
+    using payload = raw::tuff_plugin_types_click_t;
+    static constexpr raw::tuff_event_kinds_t kind = TUFF_PLUGIN_TYPES_EVENT_KINDS_BLOCK_BREAK_FINISH;
+    static const payload *get(const raw::tuff_event_t *ev) {
+        return ev->tag == TUFF_PLUGIN_TYPES_EVENT_BLOCK_BREAK_FINISH ? &ev->val.block_break_finish : nullptr;
+    }
+};
 } // namespace ev
 
 // Payload fields that event filters read.

@@ -14,10 +14,14 @@
 //!                                   --   gets a context table with native Lua
 //!                                   --   values (strings, numbers, booleans, nil,
 //!                                   --   Location, Player tables). chat, command,
-//!                                   --   join, leave and the pre-events may call
+//!                                   --   join, leave, the pre-events and
+//!                                   --   block_break_finish may call
 //!                                   --   `ctx:cancel()`; join/leave also offer
 //!                                   --   `ctx:set_message(text|nil)` to replace or
 //!                                   --   suppress the vanilla yellow announcement.
+//!   tuff.intercept_state(kind)      -- registration-time refusal of a player
+//!                                   --   state change: "game_mode", "hunger_loss",
+//!                                   --   "teleport" or "bed_spawn"
 //!   tuff.players.online()           -- every online player object
 //!   tuff.players.by_name(name)      -- an online player object, or nil
 //!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
@@ -195,18 +199,6 @@ fn text_value<'gc>(ctx: Context<'gc>, value: Value<'gc>) -> (String, bool) {
 /// and whether it is MiniMessage.
 fn pop_text<'gc>(ctx: Context<'gc>, stack: &mut Stack<'gc, '_>) -> (String, bool) {
     text_value(ctx, stack.pop_front())
-}
-
-/// Pops a text argument and returns a legacy string: a plain string as-is,
-/// or a MiniMessage table parsed to legacy formatting (for titles, action
-/// bars and other places without a native MiniMessage call).
-fn pop_message<'gc>(ctx: Context<'gc>, stack: &mut Stack<'gc, '_>) -> String {
-    let (text, mini) = pop_text(ctx, stack);
-    if mini {
-        tuff_plugin_sdk::world::minimessage_parse(&text).unwrap_or(text)
-    } else {
-        text
-    }
 }
 
 /// Pops a `{ x, y, z, dimension }` location table as block coordinates.
@@ -411,16 +403,19 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
 
     let title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
-        let text = pop_message(ctx, &mut stack);
+        let (text, mini) = pop_text(ctx, &mut stack);
         if let Value::Table(self_table) = self_value {
             if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
             {
-                Player {
+                let player = Player {
                     uuid,
                     name: String::new(),
+                };
+                if mini {
+                    player.show_title_minimessage(&Title::new(Span::new(text))).ok();
+                } else {
+                    player.title(Span::new(&text)).ok();
                 }
-                .title(Span::new(&text))
-                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -429,16 +424,19 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
 
     let action_bar_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
-        let text = pop_message(ctx, &mut stack);
+        let (text, mini) = pop_text(ctx, &mut stack);
         if let Value::Table(self_table) = self_value {
             if let Some(uuid) = table_string(ctx, &self_table, "uuid").and_then(|u| Uuid::parse(&u))
             {
-                Player {
+                let player = Player {
                     uuid,
                     name: String::new(),
+                };
+                if mini {
+                    player.action_bar_minimessage(&text).ok();
+                } else {
+                    player.action_bar(Span::new(&text)).ok();
                 }
-                .action_bar(Span::new(&text))
-                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -641,8 +639,8 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
 
     let show_title_cb = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
         let self_value = stack.pop_front();
-        let title = pop_message(ctx, &mut stack);
-        let subtitle = pop_message(ctx, &mut stack);
+        let (title, title_mini) = pop_text(ctx, &mut stack);
+        let (subtitle, subtitle_mini) = pop_text(ctx, &mut stack);
         let fade_in = pop_opt_u32(&mut stack);
         let stay = pop_opt_u32(&mut stack);
         let fade_out = pop_opt_u32(&mut stack);
@@ -656,12 +654,15 @@ fn player_table<'gc>(ctx: Context<'gc>, name: &str, uuid: &str) -> Table<'gc> {
                 if let (Some(fade_in), Some(stay), Some(fade_out)) = (fade_in, stay, fade_out) {
                     spec = spec.times(fade_in, stay, fade_out);
                 }
-                Player {
+                let player = Player {
                     uuid,
                     name: String::new(),
+                };
+                if title_mini || subtitle_mini {
+                    player.show_title_minimessage(&spec).ok();
+                } else {
+                    player.show_title(&spec).ok();
                 }
-                .show_title(&spec)
-                .ok();
             }
         }
         Ok(CallbackReturn::Return)
@@ -1115,6 +1116,24 @@ fn install_tuff(ctx: Context) {
         Ok(CallbackReturn::Return)
     });
     tuff.set(ctx, "broadcast", Value::from(broadcast_cb)).ok();
+
+    let intercept_state_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+        let kind = pop_string(&mut stack);
+        let state_kind = match kind.as_str() {
+            "game_mode" | "game-mode" => Some(tuff_plugin_sdk::StateKind::GameMode),
+            "hunger_loss" | "hunger-loss" => Some(tuff_plugin_sdk::StateKind::HungerLoss),
+            "teleport" => Some(tuff_plugin_sdk::StateKind::Teleport),
+            "bed_spawn" | "bed-spawn" => Some(tuff_plugin_sdk::StateKind::BedSpawn),
+            _ => None,
+        };
+        let accepted = state_kind.is_some_and(|kind| {
+            tuff_plugin_sdk::events::intercept_state(kind, None, "", "").is_ok()
+        });
+        stack.push_back(Value::Boolean(accepted));
+        Ok(CallbackReturn::Return)
+    });
+    tuff.set(ctx, "intercept_state", Value::from(intercept_state_cb))
+        .ok();
 
     let discord = Table::new(&ctx);
     let discord_notify_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
@@ -2149,6 +2168,28 @@ impl Plugin for LuaHost {
                 );
             });
         })?;
+        on::<ev::BlockBreakFinish>(|click| {
+            let fields = [
+                ("state", Field::Str(click.state.clone())),
+                ("face", Field::Str(format!("{:?}", click.face))),
+            ];
+            let who = player_fields(&click.player);
+            let location = Some((
+                click.dimension.as_str(),
+                click.pos.x as f64,
+                click.pos.y as f64,
+                click.pos.z as f64,
+            ));
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "block_break_finish",
+                    &fields,
+                    Some((&who.0, &who.1)),
+                    location,
+                );
+            });
+        })?;
         on::<ev::RightClick>(|click| {
             let fields = [
                 ("state", Field::Str(click.state.clone())),
@@ -2258,7 +2299,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.4",
+    version: "0.10.5",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),

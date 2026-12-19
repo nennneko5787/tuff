@@ -40,5 +40,6 @@ pub fn kind_of(event: &Event) -> EventKinds {
         Event::BedSleep(_) => EventKinds::BED_SLEEP,
         Event::Command(_) => EventKinds::COMMAND,
         Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
+        Event::BlockBreakFinish(_) => EventKinds::BLOCK_BREAK_FINISH,
     }
 }

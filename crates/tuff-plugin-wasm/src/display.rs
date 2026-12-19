@@ -34,7 +34,15 @@ pub async fn apply(shared: &Arc<Shared>, plugin: &str, ops: Vec<DisplayOp>) {
                 title,
                 subtitle,
                 times: [fade_in, stay, fade_out],
+                minimessage,
             } => {
+                let parse = |value: String| {
+                    if minimessage {
+                        tuff_core::minimessage::parse(&value)
+                    } else {
+                        text(value)
+                    }
+                };
                 let clamp = |ticks: u32| i32::try_from(ticks).unwrap_or(i32::MAX);
                 for action in [
                     TitleAction::Times {
@@ -42,8 +50,8 @@ pub async fn apply(shared: &Arc<Shared>, plugin: &str, ops: Vec<DisplayOp>) {
                         stay: clamp(stay),
                         fade_out: clamp(fade_out),
                     },
-                    TitleAction::Subtitle(text(subtitle)),
-                    TitleAction::Title(text(title)),
+                    TitleAction::Subtitle(parse(subtitle)),
+                    TitleAction::Title(parse(title)),
                 ] {
                     title_action(shared, player, action).await;
                 }
@@ -67,8 +75,13 @@ pub async fn apply(shared: &Arc<Shared>, plugin: &str, ops: Vec<DisplayOp>) {
                     })
                     .await;
             }
-            DisplayOp::ActionBar(player, message) => {
-                title_action(shared, player, TitleAction::ActionBar(text(message))).await;
+            DisplayOp::ActionBar(player, message, minimessage) => {
+                let message = if minimessage {
+                    tuff_core::minimessage::parse(&message)
+                } else {
+                    text(message)
+                };
+                title_action(shared, player, TitleAction::ActionBar(message)).await;
             }
             DisplayOp::Sidebar(sidebar) => {
                 let name = objective_name(plugin);

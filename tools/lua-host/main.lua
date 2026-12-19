@@ -5,9 +5,15 @@
 --
 -- Crafting: eight diamonds around any bed make a Team Base. Placing it
 -- as a team member records the bed as a base and makes it that team's
--- respawn point. Ordinary beds do not become respawn points and Team Base
--- beds cannot be slept in. Every base has 100 HP and team-visible glow
--- and hologram displays; breaking a base yields only the Team Base item.
+-- respawn point. No bed sets a respawn point and Team Base beds cannot be
+-- slept in. Every base has 100 HP and team-visible glow and hologram
+-- displays; breaking a base yields only the Team Base item.
+--
+-- Base breaking completes only when the server would actually remove the
+-- bed (`block_break_finish`): outside war only the owning team may break its
+-- own base immediately; during war the owning team is protected and every
+-- other player deals one HP per completed break. All base breaks are
+-- cancelled so the bed never drops and the colored Team Base item returns.
 --
 -- Respawning: one minute of invisibility and invulnerability and 1/10
 -- outgoing damage are granted; attacking removes the invisibility and
@@ -26,6 +32,10 @@ local util = require("util")
 local bases = require("bases")
 local war = require("war")
 local displays = require("displays")
+
+-- Beds never set the player's respawn point; Team Base respawn points are
+-- managed by this script instead.
+tuff.intercept_state("bed_spawn")
 
 local BASE_MENU = "team-base-respawn"
 local BASE_TP_MENU = "team-base-teleport"
@@ -738,57 +748,24 @@ tuff.on("block_place", function(ctx)
     refresh_displays()
 end)
 
--- Base breaking: bases take 100 hits. During a war the owning team cannot
--- break its own base, while everyone else may attack any base. The ordinary
--- bed break is always cancelled so only the Team Base item drops.
-tuff.on("block_break_pre", function(ctx)
-    local player = ctx.player
-    if player == nil then
-        return
-    end
-    if not is_bed_state(ctx.state) then
-        return
-    end
-    local loc = ctx.location
-    local owner = bases.owner_at(loc.dimension, loc.x, loc.y, loc.z)
-    if owner == nil then
-        return
-    end
-    local mine = player.team ~= nil and player.team.name == owner
-    if mine and war.is_active() then
-        ctx:cancel()
-        tell(player, "<red>戦争中は味方の基地を破壊できません。")
-        return
-    end
-    ctx:cancel()
-    local dim = loc.dimension
-    local x = loc.x
-    local y = loc.y
-    local z = loc.z
-    local hit_owner, entry, hp = bases.hit_at(dim, x, y, z, 1)
-    if hit_owner == nil then
-        return
-    end
-    local key = hit_owner .. "|" .. entry
-    if hp > 0 then
-        displays.update_hp(hit_owner, entry)
-        player:action_bar(mm("<yellow>チーム <white>" .. hit_owner .. "</white> の基地 HP: <white>"
-            .. hp .. "/" .. bases.max_hp() .. "</white>"))
-        return
-    end
+-- Removes a destroyed base: clears both bed halves, returns the colored
+-- Team Base item to the breaker and announces the destruction.
+local function destroy_base(breaker, owner, entry, dim, x, y, z, state)
+    local key = owner .. "|" .. entry
     if destroying[key] then
         return
     end
     destroying[key] = true
-    displays.update_hp(hit_owner, entry)
-    local ox, oy, oz = other_bed_half(ctx.state, x, y, z)
-    local bed_item = bed_item_from_state(ctx.state)
-    local uuid = player.uuid
+    local ox, oy, oz = other_bed_half(state, x, y, z)
+    local bed_item = bases.bed_get(entry)
+    local breaker_uuid = nil
     local breaker_team = nil
-    if player.team ~= nil then
-        breaker_team = player.team.name
+    if breaker ~= nil then
+        breaker_uuid = breaker.uuid
+        if breaker.team ~= nil then
+            breaker_team = breaker.team.name
+        end
     end
-    tell(player, "<yellow>チーム <white>" .. hit_owner .. "</white> の基地を破壊しました。")
     tuff.after(1, function()
         destroying[key] = nil
         local base_owner = bases.remove_at(dim, x, y, z)
@@ -800,18 +777,79 @@ tuff.on("block_break_pre", function(ctx)
             tuff.block_set({ dimension = dim, x = ox, y = oy, z = oz }, "minecraft:air")
         end
         sync_team_spawn(base_owner)
-        local online = tuff.players.by_uuid(uuid)
-        if online ~= nil then
-            online:give_tagged(
-                bed_item,
-                1,
-                "{lua_host_team_base:1b}",
-                "Team Base"
-            )
-            tell(online, "<green>基地を回収しました。もう一度設置できます。")
+        if breaker_uuid ~= nil then
+            local online = tuff.players.by_uuid(breaker_uuid)
+            if online ~= nil then
+                online:give_tagged(
+                    bed_item,
+                    1,
+                    "{lua_host_team_base:1b}",
+                    "Team Base"
+                )
+                tell(online, "<green>基地を回収しました。もう一度設置できます。")
+            end
         end
         broadcast_base_destroyed(base_owner, breaker_team)
     end)
+end
+
+-- Base breaking finishes only when the server would actually remove the
+-- bed. Outside war, only the owning team may break its own base, taking it
+-- down and recovering the Team Base item immediately; during war the owning
+-- team is protected and everyone else takes one HP per completed break.
+-- Every base break is cancelled here so the bed never drops and the world
+-- change is handled explicitly (including at zero HP).
+tuff.on("block_break_finish", function(ctx)
+    local player = ctx.player
+    if player == nil then
+        return
+    end
+    if not is_bed_state(ctx.state) then
+        return
+    end
+    local loc = ctx.location
+    if loc == nil then
+        return
+    end
+    local dim = loc.dimension
+    local x = loc.x
+    local y = loc.y
+    local z = loc.z
+    local owner, entry = bases.entry_at(dim, x, y, z)
+    if owner == nil or entry == nil then
+        return
+    end
+    local mine = player.team ~= nil and player.team.name == owner
+    local war_active = war.is_active()
+    ctx:cancel()
+    if destroying[owner .. "|" .. entry] then
+        return
+    end
+    if not war_active then
+        if not mine then
+            tell(player, "<red>戦争中でないため、他チームの基地は破壊できません。")
+            return
+        end
+        destroy_base(player, owner, entry, dim, x, y, z, ctx.state)
+        return
+    end
+    if mine then
+        tell(player, "<red>戦争中は味方の基地を破壊できません。")
+        return
+    end
+    local hit_owner, hit_entry, hp = bases.hit_at(dim, x, y, z, 1)
+    if hit_owner == nil then
+        return
+    end
+    if hp > 0 then
+        displays.update_hp(hit_owner, hit_entry)
+        player:action_bar(mm("<yellow>チーム <white>" .. hit_owner .. "</white> の基地 HP: <white>"
+            .. hp .. "/" .. bases.max_hp() .. "</white>"))
+        return
+    end
+    displays.update_hp(hit_owner, hit_entry)
+    tell(player, "<yellow>チーム <white>" .. hit_owner .. "</white> の基地を破壊しました。")
+    destroy_base(player, hit_owner, hit_entry, dim, x, y, z, ctx.state)
 end)
 
 tuff.on("block_break", function(ctx)

@@ -577,6 +577,56 @@ impl RegionActor {
         }
     }
 
+    /// Whether `player`'s break of `pos` with `tool` and `mode` would
+    /// actually remove the block now; `Some(state)` when it would.
+    pub(super) fn break_check(
+        &mut self,
+        player: PlayerId,
+        pos: BlockPos,
+        tool: Option<&tuff_item::item::ItemPicture>,
+        mode: BreakMode,
+        restricted: bool,
+    ) -> Option<BlockState> {
+        let state = self.block(pos)?;
+        let unbreakable =
+            UNBREAKABLE.contains(&state.block()) && !matches!(mode, BreakMode::Creative);
+        if !self.owns(pos) || is_air(state) || unbreakable {
+            return None;
+        }
+        if restricted
+            && !tool.is_some_and(|tool| {
+                self.adventure_allows(&tool.components, "minecraft:can_break", pos)
+            })
+        {
+            return None;
+        }
+        if !self.allows_block_action(player, pos, state, BlockAction::Broke) {
+            return None;
+        }
+        match mode {
+            BreakMode::Start { eye, miner } => {
+                let submerged = player::eye_in_water(eye, |pos| self.block(pos));
+                let hardness = state.destroy_speed();
+                let progress =
+                    player::destroy_progress_at(state, hardness, tool, &miner, submerged);
+                if progress < 1.0 {
+                    return None;
+                }
+            }
+            BreakMode::Verified { ticks, eye, miner } => {
+                let submerged = player::eye_in_water(eye, |pos| self.block(pos));
+                let hardness = state.destroy_speed();
+                let progress =
+                    player::destroy_progress_at(state, hardness, tool, &miner, submerged);
+                if progress * (ticks as f32 + 1.0) < MIN_FINISHED_PROGRESS {
+                    return None;
+                }
+            }
+            BreakMode::Creative | BreakMode::Finish => {}
+        }
+        Some(state)
+    }
+
     pub(super) fn break_block(
         &mut self,
         player: PlayerHandle,

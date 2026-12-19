@@ -274,6 +274,49 @@ interface types {
         json: string,
     }
 
+    /// The result of a structured crafting recipe.
+    record recipe-output {
+        /// The result item id, a vanilla item or a custom item from the same content.
+        id: string,
+        /// Stack size, 1 to 99.
+        count: u8,
+        /// Data components as an SNBT compound keyed by component id; empty for none.
+        components: string,
+    }
+
+    record recipe-key {
+        /// One-character pattern symbol.
+        symbol: string,
+        /// An item id, a custom item id, or `#tag`.
+        ingredient: string,
+    }
+
+    record shaped-recipe {
+        /// Rows of the pattern; spaces are empty cells. At most 3x3.
+        pattern: list<string>,
+        key: list<recipe-key>,
+    }
+
+    record shapeless-recipe {
+        /// One to nine ingredients, each an item id, custom item id, or `#tag`.
+        ingredients: list<string>,
+    }
+
+    variant recipe-kind {
+        shaped(shaped-recipe),
+        shapeless(shapeless-recipe),
+    }
+
+    /// A shaped or shapeless crafting recipe declared in code, without data pack JSON.
+    record crafting-recipe {
+        id: string,
+        kind: recipe-kind,
+        output: recipe-output,
+        /// `building`, `equipment`, `redstone`, or misc when none.
+        category: option<string>,
+        group: option<string>,
+    }
+
     /// Everything a plugin adds at startup. Every id (and asset
     /// namespace) must be in a namespace the owner granted with
     /// `cap.content`.
@@ -284,6 +327,9 @@ interface types {
         /// Recipes as data pack JSON. Shaped and shapeless crafting
         /// recipes may name custom item ids as ingredients and result.
         recipes: list<data-file>,
+        /// Shaped and shapeless crafting recipes built in code; their
+        /// ingredients and result may name custom item ids too.
+        crafting-recipes: list<crafting-recipe>,
         /// Advancements as data pack JSON; `rewards.recipes` unlocks
         /// recipes in the recipe book.
         advancements: list<data-file>,
@@ -396,8 +442,17 @@ interface types {
     }
 
     flags event-kinds {
+        /// A player joined, after they entered the world and before the
+        /// vanilla yellow join announcement. A listener may cancel it with
+        /// `cancel-event` to suppress that announcement; broadcast its own
+        /// message to replace it.
         join,
+        /// A player left, before the vanilla yellow leave announcement. A
+        /// listener may cancel it with `cancel-event` to suppress that
+        /// announcement; broadcast its own message to replace it.
         leave,
+        /// A chat message, before it is sent. A listener may cancel it with
+        /// `cancel-event`.
         chat,
         block-break,
         block-place,
@@ -452,6 +507,19 @@ interface types {
         payload,
         /// One of the plugin's own fakes was hurt (see `fake-damage`).
         fake-hurt,
+        /// A player fell asleep in a bed.
+        bed-sleep,
+        /// A command before it runs. A listener may cancel it with
+        /// `cancel-event`.
+        command,
+        /// A player completed an advancement (an achievement or goal with a
+        /// display), after its criteria were met and before its rewards and
+        /// chat announcement are handed out.
+        advancement-completed,
+        /// A player finished breaking a block (or broke instantly in
+        /// creative), before the server removes it. A listener may cancel
+        /// it with `cancel-event` to keep the block.
+        block-break-finish,
     }
 
     enum direction {
@@ -477,8 +545,31 @@ interface types {
         state: string,
     }
 
-    /// A click a filter matched and the server cancelled; `state` is the
-    /// block as the client sees it, empty if it was not loaded.
+    /// A player fell asleep in the bed at `pos`.
+    record bed-sleep {
+        player: player,
+        pos: block-pos,
+        dimension: string,
+    }
+
+    /// A player completed an advancement with a display.
+    record advancement {
+        player: player,
+        /// The advancement id, like `minecraft:story/mine_wood`.
+        id: string,
+        /// The displayed title as plain text.
+        title: string,
+        /// The displayed description as plain text.
+        description: string,
+        /// The frame: `task`, `goal` or `challenge`.
+        frame: string,
+    }
+
+    /// A click a player is making: starting to break a block, or using the
+    /// held item on one. `state` is the block as the client sees it, empty
+    /// if it was not loaded. A listener may cancel the action with
+    /// `cancel-event`; a matching `click-filter` cancels it without guest
+    /// code.
     record click {
         player: player,
         pos: block-pos,
@@ -538,8 +629,11 @@ interface types {
         dimension: string,
     }
 
-    /// Something that happened, after the fact: no event can cancel what
-    /// it reports.
+    /// An event. Most are reports after the fact and cannot be cancelled.
+    /// `left-click`, `right-click`, `chat`, `command`, `join`, `leave` and
+    /// `block-break-finish` happen before the server acts, and a listener may
+    /// call `cancel-event` while handling one. Cancelling `join`/`leave`
+    /// suppresses only the vanilla yellow join/leave announcement.
     variant event {
         join(player),
         leave(player),
@@ -589,6 +683,19 @@ interface types {
         /// One of the plugin's own fakes was hurt, or died of it; heard
         /// by the plugin that owns the fake and no other.
         fake-hurt(fake-damage),
+        /// A player fell asleep in a bed.
+        bed-sleep(bed-sleep),
+        /// A command line (without its slash) a player ran, before it
+        /// runs. `message` is the whole line, arguments included. A
+        /// listener may cancel it with `cancel-event`.
+        command(chat-message),
+        /// A player completed an advancement with a display.
+        advancement-completed(advancement),
+        /// The player finished breaking the block at `pos` (after the client
+        /// completed mining, or at once in creative), before the server
+        /// removes it. A listener may cancel it with `cancel-event` to keep
+        /// the block.
+        block-break-finish(click),
     }
 
     variant register-error {
@@ -1402,11 +1509,13 @@ interface types {
         hunger-loss,
         /// Refuses `/tp` moves; `dimension` is where the player is going.
         teleport,
+        /// Refuses setting the player's respawn point with a bed.
+        bed-spawn,
     }
 
     /// Which player state changes the server refuses without running guest
-    /// code. Every field that is set must match; matches are still
-    /// reported as `game-mode-change` or `hunger-change` events.
+    /// code. Every field that is set must match; matched game mode, hunger
+    /// and teleport changes are still reported as state events.
     record state-filter {
         kind: state-kind,
         /// Only this player; none for any.
@@ -1608,6 +1717,26 @@ interface host {
     /// the player. Only valid while handling that event.
     refuse-login: func(reason: string) -> result<_, host-error>;
 
+    /// Cancels the action a cancelable event reports: a block break or use
+    /// of the held item (`left-click`/`right-click`), a chat message or
+    /// command (`chat`/`command`), or the vanilla yellow join/leave
+    /// announcement (`join`/`leave`). Only valid while handling that event.
+    /// An action is cancelled when any listener asks.
+    cancel-event: func() -> result<_, host-error>;
+
+    /// Replaces the vanilla yellow join or leave announcement with plain
+    /// text. Only valid while handling a `join` or `leave` event, where it
+    /// also suppresses the vanilla line. Calling it again replaces the
+    /// message; `suppress-announcement` removes the announcement.
+    set-announcement: func(message: string) -> result<_, host-error>;
+    /// Replaces the vanilla yellow join or leave announcement with
+    /// MiniMessage markup. Only valid while handling a `join` or `leave`
+    /// event, where it also suppresses the vanilla line.
+    set-announcement-minimessage: func(text: string) -> result<_, host-error>;
+    /// Suppresses the vanilla yellow join or leave announcement. Only valid
+    /// while handling a `join` or `leave` event.
+    suppress-announcement: func() -> result<_, host-error>;
+
     /// Messages the player the current call acts for.
     @since(version = 0.1.0)
     reply: func(message: string) -> result<_, host-error>;
@@ -1618,17 +1747,26 @@ interface host {
     /// and hover events: at most 32 spans, each text, hover, insertion
     /// and click value at most 256 bytes. Counts against the message limit.
     tell-rich: func(player: uuid, spans: list<rich-span>) -> result<_, host-error>;
+    /// Messages an online player with MiniMessage markup.
     tell-minimessage: func(player: uuid, text: string) -> result<_, host-error>;
+    /// Broadcasts MiniMessage markup to everyone.
     broadcast-minimessage: func(text: string) -> result<_, host-error>;
+    /// Parses MiniMessage markup into a text component JSON string.
     minimessage-parse: func(text: string) -> result<string, string>;
     /// Queues a title and subtitle for an online player (legacy `\u{a7}`
     /// codes style them, as in messages); times are in ticks. Either text
     /// may be empty.
     show-title: func(player: uuid, title: title-spec) -> result<_, host-error>;
+    /// Queues a title and subtitle made of MiniMessage markup for an
+    /// online player; times are in ticks. Either text may be empty.
+    show-title-minimessage: func(player: uuid, title: title-spec) -> result<_, host-error>;
     /// Queues clearing and resetting a player's title.
     clear-title: func(player: uuid) -> result<_, host-error>;
-    /// Queues action bar text for an online player.
+    /// Queues action bar text for an online player (legacy `\u{a7}` codes
+    /// style it, as in messages).
     action-bar: func(player: uuid, text: string) -> result<_, host-error>;
+    /// Queues MiniMessage markup as action bar text for an online player.
+    action-bar-minimessage: func(player: uuid, text: string) -> result<_, host-error>;
     /// Shows the plugin's own sidebar to everyone (one shared objective
     /// per plugin, replacing its last one): `title` and up to 15 `lines`,
     /// the first on top, without numbers. Another plugin's or a command's
@@ -1643,6 +1781,15 @@ interface host {
     /// `team-remove` or unload.
     team-set: func(name: string, team: team-spec) -> result<_, host-error>;
     team-remove: func(name: string) -> result<_, host-error>;
+    /// The scoreboard team a player is on, or none when not on one.
+    @since(version = 0.1.0)
+    team-of: func(player: uuid) -> result<option<string>, world-error>;
+    /// The player names on scoreboard team `name`; empty when it has none.
+    @since(version = 0.1.0)
+    team-members: func(name: string) -> result<list<string>, world-error>;
+    /// Every scoreboard team name.
+    @since(version = 0.1.0)
+    teams-list: func() -> result<list<string>, world-error>;
     /// Declares that this plugin serves `interface` with these method keys
     /// (register phase; at most 32 interfaces; several plugins may provide
     /// one interface).
@@ -1664,6 +1811,7 @@ interface host {
 
     /// The player the current call acts for.
     acting-player: func() -> option<player>;
+    /// Looks up an online player by exact name.
     player-by-name: func(name: string) -> option<player>;
     acting-location: func() -> option<location>;
     /// Whether the acting player holds `node`; none without one.
@@ -1675,6 +1823,10 @@ interface host {
     /// Every occupied slot of the acting player with components, as of the
     /// start of the call; none when the call does not know it.
     acting-inventory-snbt: func() -> option<list<snbt-slot>>;
+
+    /// The selected hotbar stack of the acting player as SNBT
+    /// (`{id, count, components}`); none when the call does not know it.
+    acting-held-item-snbt: func() -> option<string>;
 
     /// The live value of a declared setting; none for an undeclared key.
     @since(version = 0.1.0)
@@ -1937,6 +2089,17 @@ interface host {
     /// Queues setting a player's respawn point, forced as `/spawnpoint`
     /// does, in `dimension`.
     set-respawn-point: func(player: uuid, dimension: string, pos: block-pos, rotation: rotation) -> result<_, world-error>;
+    /// Queues clearing a player's respawn point, as if no bed or spawn
+    /// point had been set.
+    clear-respawn-point: func(player: uuid) -> result<_, world-error>;
+    /// Queues scaling all damage `player` deals (mob and player victims,
+    /// melee and projectiles) by `scale`; 0 cancels it, 1 restores normal.
+    /// Bounded like a damage filter scale and cleared when the plugin unloads.
+    set-outgoing-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
+    /// Queues scaling all damage `player` takes by `scale`; 0 cancels hits
+    /// entirely (no knockback or hurt animation), 1 restores normal. Cleared
+    /// when the plugin unloads.
+    set-incoming-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
 
     /// Makes dimension `key`, a key granted with `cap.dimension` (a grant
     /// may end in `*`, such as `game:arena_*`), with the dimension type,

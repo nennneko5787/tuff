@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.4 as
+SDK for production plugins. This page describes `lua-host` 0.10.5 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -174,6 +174,7 @@ A chat message argument is `string | MessageTable`: a plain string, or
 |---|---|
 | `tuff.log(level, message)` | Write to the server log. Levels: `"info"`, `"warn"`, `"error"`, `"debug"`; anything else is `info`. |
 | `tuff.broadcast(text)` | Send a message to every player. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
+| `tuff.intercept_state(kind)` | Registration-time: refuse a player state change without running Lua handlers each time. `kind` is `"game_mode"`, `"hunger_loss"`, `"teleport"` or `"bed_spawn"` (beds never set respawn points). Returns `true` when accepted. |
 | `tuff.players.online()` | Every online player as a `Player[]`. |
 | `tuff.players.by_name(name)` | An online player object, or `nil`. The name must match exactly. |
 | `tuff.players.by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
@@ -209,9 +210,10 @@ The handler receives one context table. Player events put a player object in
 | `command` | `name`, `command` (without its slash), `message` (the same line); call `ctx:cancel()` to refuse it | yes |
 | `join` | `name`; runs before the vanilla yellow announcement; call `ctx:set_message(value)` to replace it or `ctx:set_message(nil)` to suppress it | yes |
 | `leave` | `name`; runs before the vanilla yellow announcement; call `ctx:set_message(value)` to replace it or `ctx:set_message(nil)` to suppress it | yes |
-| `block_break` | `location`, `state` | usually, but may be `nil` |
+| `block_break` | `location`, `state` (after the block is removed) | usually, but may be `nil` |
 | `block_place` | `location`, `state` | usually, but may be `nil` |
-| `block_break_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the break | yes |
+| `block_break_pre` | `location`, `state`, `face`; left-click start; call `ctx:cancel()` to refuse the click | yes |
+| `block_break_finish` | `location`, `state`, `face`; fires only when the break would actually remove the block; call `ctx:cancel()` to keep it | yes |
 | `block_place_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the use/placement | yes |
 | `bed_sleep` | `location` | yes |
 | `respawn` | `location` | yes |
@@ -248,8 +250,8 @@ fields.
 `drag`.
 
 Handlers observe events and cannot change them, except `chat`, `command`,
-`join`, `leave`, `block_break_pre` and `block_place_pre`, which run before the
-server acts and may call `ctx:cancel()`. Any one handler can cancel the
+`join`, `leave`, `block_break_pre`, `block_break_finish` and `block_place_pre`,
+which run before the server acts and may call `ctx:cancel()`. Any one handler can cancel the
 action. For `join`/`leave`, `ctx:set_message(value)` is the dedicated
 Spigot-like setter: it replaces the vanilla yellow announcement with `value`
 (a plain string or MessageTable) in one call, while `ctx:set_message(nil)`
@@ -430,9 +432,8 @@ end)
 `tell`, `broadcast`, `action_bar`, `title`, `show_title` and the join/leave
 `ctx:set_message` take a plain string, or a table `{ text = "...", minimessage = true }`
 (also `mini = true`, or a `minimessage`/`mini` string) to parse MiniMessage
-markup such as `<green>` and `<gray>`. For titles and action bars the markup is
-converted to legacy formatting; `tell`/`broadcast`/`set_message` use the native
-MiniMessage path. Menu titles and
+markup such as `<green>` and `<gray>`. All of them, including titles and
+action bars, use the native MiniMessage path. Menu titles and
 item names are plain text: MiniMessage tags appear literally, while legacy `§`
 formatting codes render. There is no `tuff.minimessage_parse`.
 
@@ -460,16 +461,21 @@ scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
 
 - `join`/`leave` replace the announcement with
   `<gray>[<green>+<gray>] <name>` / `<gray>[<red>-<gray>] <name>`.
-- A placed Team Base becomes a team base and respawn point; ordinary beds are
-  cleared from respawn points on sleep, and Team Base beds cannot be slept in.
+- A placed Team Base becomes a team base and respawn point. No bed can set the
+  player's respawn point, and Team Base beds cannot be slept in; ordinary beds
+  can still be slept in.
   Every base has a glowing bed display and a `Team Base N` hologram showing
   its health as a green/gray block bar (`100` hits). The owning team can
   right-click the base with an item to restore HP (consuming one):
   a diamond restores 5, an emerald restores 10, and a gold ingot restores 1.
-  Outside a war only the owning team sees them, and
+  Outside a war only the owning team sees the hologram, and
   during a war every player sees base glow while the hologram stays team-only.
-  Bases take 100 hits to destroy; the ordinary bed break is always cancelled
-  so only the Team Base item drops and can be placed again after the war.
+  Outside a war only the owning team can break its own base, which breaks
+  immediately and returns the colored Team Base item; other teams are refused.
+  During a war the owning team cannot break its own base, every other player
+  can damage bases by one HP per completed break, and a base at zero HP breaks
+  and returns its Team Base item. Base breaks are completed through
+  `block_break_finish` and always cancelled so the bed itself never drops.
 - On respawn a menu lets the player choose one of the team's bases (paginated
   when there are many), teleports there, and grants one minute of invisibility
   and incoming invulnerability (damage scale 0) with outgoing damage scaled to
@@ -530,8 +536,8 @@ the server log; use `tuff.log`.
 - Online players and teams are available through `tuff.players.online()`,
   `tuff.teams.*` and `player.team`; the acting player's held stack is available
   only during callbacks that know it (such as `block_place_pre`).
-- Cancelable events are `chat`, `command`, `join`, `leave`, `block_break_pre`
-  and `block_place_pre`; every other event observes, and no event can change
+- Cancelable events are `chat`, `command`, `join`, `leave`, `block_break_pre`,
+  `block_break_finish` and `block_place_pre`; every other event observes, and no event can change
   its action directly. Gameplay values can be changed through the host calls
   above (damage scales, effects, spawn points, inventory and entities).
 - No asynchronous work; timers are the only deferral.
@@ -548,7 +554,7 @@ the server log; use `tuff.log`.
 | Nothing happens | `files`, `player-write`, `player-read`, `world-write` and `content` grants, the script directory `plugins/lua-host/files/`, a root `main.lua`, and the server log. |
 | `lua-host: main.lua error: ...` | Any `.lua` file under the directory can have the syntax error, even one nothing requires. |
 | `module not found` | The module is a `.lua` file, `require` uses its base name without the suffix, and the names are unique. |
-| MiniMessage tags show up literally | Use a message table `{ text = "...", minimessage = true }` with `tell`/`broadcast`/`action_bar`/`title`; titles and action bars convert to legacy formatting, menus are plain text. |
+| MiniMessage tags show up literally | Use a message table `{ text = "...", minimessage = true }` with `tell`/`broadcast`/`action_bar`/`title`; menus are plain text. |
 | `ctx:tell` is nil | The context is not a player. Use `ctx.player:tell`. |
 | A chat handler stopped working | A later `tuff.on("chat", ...)` replaced it. |
 | A menu will not open | Check the grants, item id, count, lore count and text length. |

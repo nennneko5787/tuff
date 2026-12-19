@@ -282,9 +282,10 @@ pub enum DisplayOp {
         title: String,
         subtitle: String,
         times: [u32; 3],
+        minimessage: bool,
     },
     ClearTitle(u128),
-    ActionBar(u128, String),
+    ActionBar(u128, String, bool),
     Payload {
         player: u128,
         channel: String,
@@ -1127,12 +1128,28 @@ impl Imports for State {
         State::host_clear_title(self, player)
     }
 
+    fn host_show_title_minimessage(
+        &mut self,
+        player: Uuid,
+        title: TitleSpec,
+    ) -> value::Result<Result<(), HostError>> {
+        State::host_show_title_minimessage(self, player, title)
+    }
+
     fn host_action_bar(
         &mut self,
         player: Uuid,
         text: &str,
     ) -> value::Result<Result<(), HostError>> {
         State::host_action_bar(self, player, text)
+    }
+
+    fn host_action_bar_minimessage(
+        &mut self,
+        player: Uuid,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        State::host_action_bar_minimessage(self, player, text)
     }
 
     fn host_sidebar_set(

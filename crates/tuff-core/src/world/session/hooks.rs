@@ -19,7 +19,8 @@ use crate::protocol::play::Serverbound;
 use crate::world::contact::PortalContact;
 use crate::world::menu::MenuKind;
 use crate::world::messages::PlayerEvent;
-use tuff_world_model::BlockPos;
+use tuff_vanilla_data::BlockState;
+use tuff_world_model::{BlockPos, Face};
 
 /// What an async hook returns.
 pub type HookFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -28,11 +29,18 @@ pub type HookFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// returns: `false` suppresses that announcement.
 pub type AnnouncementFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
+/// A hook deciding whether to allow an action: `false` refuses it.
+pub type DecisionFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 fn done<'a>() -> HookFuture<'a> {
     Box::pin(async {})
 }
 
 fn announce<'a>() -> AnnouncementFuture<'a> {
+    Box::pin(async { true })
+}
+
+fn decide<'a>() -> DecisionFuture<'a> {
     Box::pin(async { true })
 }
 
@@ -250,6 +258,31 @@ pub trait SessionHooks: Send + Sync {
 
     /// The player fell asleep in the bed at `pos`.
     fn bed_slept(&self, _session: &PlayerSession, _pos: BlockPos) {}
+
+    /// Whether the player may set their respawn point with the bed at
+    /// `pos`; any hook saying no leaves the spawn point unchanged.
+    fn allows_bed_spawn(&self, _session: &PlayerSession, _pos: BlockPos) -> bool {
+        true
+    }
+
+    /// Whether [`Self::allows_block_break`] wants to inspect actual block
+    /// breaks. When no hook wants it, sessions skip the extra region check.
+    fn wants_block_break_check(&self, _session: &PlayerSession) -> bool {
+        false
+    }
+
+    /// A survival or creative player is about to finish breaking the block
+    /// `state` at `pos`, and the server would remove it; any hook saying no
+    /// keeps the block. Only called for breaks that would otherwise happen.
+    fn allows_block_break<'a>(
+        &'a self,
+        _session: &'a PlayerSession,
+        _pos: BlockPos,
+        _face: Face,
+        _state: BlockState,
+    ) -> DecisionFuture<'a> {
+        decide()
+    }
 
     /// The player completed the displayed advancement `completion`.
     fn advancement_completed(
@@ -496,6 +529,35 @@ impl PlayerSession {
         for hook in self.shared.session_hooks.iter() {
             hook.bed_slept(self, pos);
         }
+    }
+
+    pub fn allows_bed_spawn_hooks(&self, pos: BlockPos) -> bool {
+        self.shared
+            .session_hooks
+            .iter()
+            .all(|hook| hook.allows_bed_spawn(self, pos))
+    }
+
+    pub fn wants_block_break_check(&self) -> bool {
+        self.shared
+            .session_hooks
+            .iter()
+            .any(|hook| hook.wants_block_break_check(self))
+    }
+
+    pub async fn allows_block_break_hooks(
+        &self,
+        pos: BlockPos,
+        face: Face,
+        state: BlockState,
+    ) -> bool {
+        let hooks = self.shared.session_hooks.clone();
+        for hook in hooks.iter() {
+            if !hook.allows_block_break(self, pos, face, state).await {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn advancement_completed_hooks(

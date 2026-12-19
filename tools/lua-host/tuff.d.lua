@@ -141,6 +141,7 @@
 ---@field remove_entity fun(uuid: string): boolean
 ---@field merge_entity fun(uuid: string, snbt: string): boolean
 ---@field command fun(name: string, handler: fun(ctx: CommandContext), suggest?: fun(ctx: CommandSuggestContext): string[]): boolean
+---@field intercept_state fun(kind: "game_mode"|"hunger_loss"|"teleport"|"bed_spawn"): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil
 ---@field store Store

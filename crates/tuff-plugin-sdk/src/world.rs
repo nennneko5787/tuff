@@ -432,9 +432,15 @@ pub trait PlayerExt {
 
     fn show_title(&self, title: &Title) -> Result<(), crate::HostError>;
 
+    /// Shows a title with MiniMessage markup in its title and subtitle.
+    fn show_title_minimessage(&self, title: &Title) -> Result<(), crate::HostError>;
+
     fn clear_title(&self) -> Result<(), crate::HostError>;
 
     fn action_bar(&self, text: impl Into<Span>) -> Result<(), crate::HostError>;
+
+    /// Shows action bar text parsed as MiniMessage markup.
+    fn action_bar_minimessage(&self, text: &str) -> Result<(), crate::HostError>;
 
     /// Meets `criterion` (every one when `None`) of a `cap.content` advancement.
     fn grant_advancement(
@@ -654,12 +660,30 @@ impl PlayerExt for Player {
         .map_err(Into::into)
     }
 
+    fn show_title_minimessage(&self, t: &Title) -> Result<(), crate::HostError> {
+        host::show_title_minimessage(
+            self.uuid,
+            &crate::types::TitleSpec {
+                title: t.title.to_string(),
+                subtitle: t.subtitle.to_string(),
+                fade_in: t.fade_in,
+                stay: t.stay,
+                fade_out: t.fade_out,
+            },
+        )
+        .map_err(Into::into)
+    }
+
     fn clear_title(&self) -> Result<(), crate::HostError> {
         host::clear_title(self.uuid).map_err(Into::into)
     }
 
     fn action_bar(&self, text: impl Into<Span>) -> Result<(), crate::HostError> {
         host::action_bar(self.uuid, &text.into().to_string()).map_err(Into::into)
+    }
+
+    fn action_bar_minimessage(&self, text: &str) -> Result<(), crate::HostError> {
+        host::action_bar_minimessage(self.uuid, text).map_err(Into::into)
     }
 
     fn grant_advancement(

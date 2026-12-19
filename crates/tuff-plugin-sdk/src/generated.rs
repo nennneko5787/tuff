@@ -119,6 +119,9 @@ pub mod ev {
 
     /// `advancement-completed` events, carrying a [`crate::types::Advancement`].
     pub struct AdvancementCompleted;
+
+    /// `block-break-finish` events, carrying a [`crate::types::Click`].
+    pub struct BlockBreakFinish;
 }
 
 impl Case for ev::Join {
@@ -565,6 +568,18 @@ impl Case for ev::AdvancementCompleted {
     }
 }
 
+impl Case for ev::BlockBreakFinish {
+    const KIND: EventKinds = EventKinds::BLOCK_BREAK_FINISH;
+    type Payload = types::Click;
+
+    fn get(event: &Event) -> Option<&types::Click> {
+        match event {
+            Event::BlockBreakFinish(payload) => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 /// The kind flag of `event`.
 pub fn kind(event: &Event) -> EventKinds {
     match event {
@@ -605,6 +620,7 @@ pub fn kind(event: &Event) -> EventKinds {
         Event::BedSleep(_) => EventKinds::BED_SLEEP,
         Event::Command(_) => EventKinds::COMMAND,
         Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
+        Event::BlockBreakFinish(_) => EventKinds::BLOCK_BREAK_FINISH,
     }
 }
 

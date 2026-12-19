@@ -171,15 +171,24 @@ function M.hp_set(entry, hp)
     end
 end
 
+-- The team and raw entry of the base touched at (dim, x, y, z), or nil.
+function M.entry_at(dim, x, y, z)
+    local owner = M.owner_at(dim, x, y, z)
+    if owner == nil then
+        return nil, nil
+    end
+    local found = find_entry(owner, dim, x, y, z)
+    if found == nil then
+        return nil, nil
+    end
+    return owner, found
+end
+
 -- Reduces the health of the base touched at (dim, x, y, z) by `amount`.
 -- Returns owner, entry and remaining health (0 when destroyed), or nil.
 function M.hit_at(dim, x, y, z, amount)
-    local owner = M.owner_at(dim, x, y, z)
+    local owner, entry = M.entry_at(dim, x, y, z)
     if owner == nil then
-        return nil
-    end
-    local entry = find_entry(owner, dim, x, y, z)
-    if entry == nil then
         return nil
     end
     local hp = M.hp_get(entry) - (amount or 1)

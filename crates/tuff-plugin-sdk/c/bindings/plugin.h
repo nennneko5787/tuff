@@ -1047,6 +1047,10 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 // display), after its criteria were met and before its rewards and
 // chat announcement are handed out.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_ADVANCEMENT_COMPLETED (1ULL << 36)
+// A player finished breaking a block (or broke instantly in
+// creative), before the server removes it. A listener may cancel
+// it with `cancel-event` to keep the block.
+#define TUFF_PLUGIN_TYPES_EVENT_KINDS_BLOCK_BREAK_FINISH (1ULL << 37)
 
 typedef uint8_t tuff_plugin_types_direction_t;
 
@@ -2104,10 +2108,12 @@ typedef uint8_t tuff_plugin_types_state_kind_t;
 #define TUFF_PLUGIN_TYPES_STATE_KIND_HUNGER_LOSS 1
 // Refuses `/tp` moves; `dimension` is where the player is going.
 #define TUFF_PLUGIN_TYPES_STATE_KIND_TELEPORT 2
+// Refuses setting the player's respawn point with a bed.
+#define TUFF_PLUGIN_TYPES_STATE_KIND_BED_SPAWN 3
 
 // Which player state changes the server refuses without running guest
-// code. Every field that is set must match; matches are still
-// reported as `game-mode-change` or `hunger-change` events.
+// code. Every field that is set must match; matched game mode, hunger
+// and teleport changes are still reported as state events.
 typedef struct tuff_plugin_types_state_filter_t {
   tuff_plugin_types_state_kind_t   kind;
   // Only this player; none for any.
@@ -2211,10 +2217,10 @@ typedef struct tuff_plugin_types_explosion_t {
 } tuff_plugin_types_explosion_t;
 
 // An event. Most are reports after the fact and cannot be cancelled.
-// `left-click`, `right-click`, `chat`, `command`, `join` and `leave`
-// happen before the server acts, and a listener may call `cancel-event`
-// while handling one. Cancelling `join`/`leave` suppresses only the
-// vanilla yellow join/leave announcement.
+// `left-click`, `right-click`, `chat`, `command`, `join`, `leave` and
+// `block-break-finish` happen before the server acts, and a listener may
+// call `cancel-event` while handling one. Cancelling `join`/`leave`
+// suppresses only the vanilla yellow join/leave announcement.
 typedef struct tuff_plugin_types_event_t {
   uint8_t tag;
   union {
@@ -2255,6 +2261,7 @@ typedef struct tuff_plugin_types_event_t {
     tuff_plugin_types_bed_sleep_t     bed_sleep;
     tuff_plugin_types_chat_message_t     command;
     tuff_plugin_types_advancement_t     advancement_completed;
+    tuff_plugin_types_click_t     block_break_finish;
   } val;
 } tuff_plugin_types_event_t;
 
@@ -2314,6 +2321,11 @@ typedef struct tuff_plugin_types_event_t {
 #define TUFF_PLUGIN_TYPES_EVENT_COMMAND 35
 // A player completed an advancement with a display.
 #define TUFF_PLUGIN_TYPES_EVENT_ADVANCEMENT_COMPLETED 36
+// The player finished breaking the block at `pos` (after the client
+// completed mining, or at once in creative), before the server
+// removes it. A listener may cancel it with `cancel-event` to keep
+// the block.
+#define TUFF_PLUGIN_TYPES_EVENT_BLOCK_BREAK_FINISH 37
 
 // A box in which the server stops changes that no player makes.
 // Each flag says whether that kind of change is allowed.
@@ -3048,10 +3060,16 @@ extern bool tuff_plugin_host_minimessage_parse(plugin_string_t *text, plugin_str
 // codes style them, as in messages); times are in ticks. Either text
 // may be empty.
 extern bool tuff_plugin_host_show_title(tuff_plugin_host_uuid_t *player, tuff_plugin_host_title_spec_t *title, tuff_plugin_host_host_error_t *err);
+// Queues a title and subtitle made of MiniMessage markup for an
+// online player; times are in ticks. Either text may be empty.
+extern bool tuff_plugin_host_show_title_minimessage(tuff_plugin_host_uuid_t *player, tuff_plugin_host_title_spec_t *title, tuff_plugin_host_host_error_t *err);
 // Queues clearing and resetting a player's title.
 extern bool tuff_plugin_host_clear_title(tuff_plugin_host_uuid_t *player, tuff_plugin_host_host_error_t *err);
-// Queues action bar text for an online player.
+// Queues action bar text for an online player (legacy `\u{a7}` codes
+// style it, as in messages).
 extern bool tuff_plugin_host_action_bar(tuff_plugin_host_uuid_t *player, plugin_string_t *text, tuff_plugin_host_host_error_t *err);
+// Queues MiniMessage markup as action bar text for an online player.
+extern bool tuff_plugin_host_action_bar_minimessage(tuff_plugin_host_uuid_t *player, plugin_string_t *text, tuff_plugin_host_host_error_t *err);
 // Shows the plugin's own sidebar to everyone (one shared objective
 // per plugin, replacing its last one): `title` and up to 15 `lines`,
 // the first on top, without numbers. Another plugin's or a command's

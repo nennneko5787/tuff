@@ -250,6 +250,9 @@ pub enum Event {
     /// A player completed a displayed advancement; the payload is
     /// `"id title description frame"`.
     AdvancementCompleted,
+    /// A player finished breaking a block, before the server removes it;
+    /// the payload is `"x y z dimension face state"`.
+    BlockBreakFinish,
 }
 
 fn uuid_hex(uuid: wit::Uuid) -> String {
@@ -432,6 +435,7 @@ pub fn payload(event: wit::Event) -> (Event, String) {
             Event::AdvancementCompleted,
             format!("{} {} {} {}", a.id, a.title, a.description, a.frame),
         ),
+        wit::Event::BlockBreakFinish(c) => (Event::BlockBreakFinish, click(c)),
         wit::Event::Payload(m) => (
             Event::Payload,
             format!(
@@ -765,6 +769,7 @@ pub enum StateKind {
     GameMode,
     HungerLoss,
     Teleport,
+    BedSpawn,
 }
 
 pub(crate) fn state_filter(
@@ -779,6 +784,7 @@ pub(crate) fn state_filter(
             StateKind::GameMode => wit::StateKind::GameMode,
             StateKind::HungerLoss => wit::StateKind::HungerLoss,
             StateKind::Teleport => wit::StateKind::Teleport,
+            StateKind::BedSpawn => wit::StateKind::BedSpawn,
         },
         player,
         dimension: some(dimension),

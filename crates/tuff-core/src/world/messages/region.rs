@@ -383,6 +383,17 @@ pub enum RegionRequest {
         pos: BlockPos,
         reply: oneshot::Sender<Option<BlockState>>,
     },
+    /// Whether `player`'s break of `pos` with `tool` and `mode` would
+    /// actually remove the block now; answers its state when it would.
+    CheckBreak {
+        player: PlayerHandle,
+        pos: BlockPos,
+        tool: Option<tuff_item::item::ItemSnapshot>,
+        mode: BreakMode,
+        /// Whether the break goes through the adventure `can_break` rule.
+        restricted: bool,
+        reply: oneshot::Sender<Option<BlockState>>,
+    },
     /// A debug stick cycled the block at `pos` to `state`.
     DebugStickSet {
         pos: BlockPos,

@@ -369,11 +369,29 @@ impl State {
         player: Uuid,
         title: TitleSpec,
     ) -> value::Result<Result<(), HostError>> {
+        self.queue_title(player, title, false)
+    }
+
+    pub(in crate::sandbox) fn host_show_title_minimessage(
+        &mut self,
+        player: Uuid,
+        title: TitleSpec,
+    ) -> value::Result<Result<(), HostError>> {
+        self.queue_title(player, title, true)
+    }
+
+    fn queue_title(
+        &mut self,
+        player: Uuid,
+        title: TitleSpec,
+        minimessage: bool,
+    ) -> value::Result<Result<(), HostError>> {
         Ok(self.queue_display(DisplayOp::Title {
             player: uuid_of(player),
             title: title.title,
             subtitle: title.subtitle,
             times: [title.fade_in, title.stay, title.fade_out],
+            minimessage,
         }))
     }
 
@@ -389,7 +407,19 @@ impl State {
         player: Uuid,
         text: &str,
     ) -> value::Result<Result<(), HostError>> {
-        Ok(self.queue_display(DisplayOp::ActionBar(uuid_of(player), text.to_owned())))
+        Ok(self.queue_display(DisplayOp::ActionBar(
+            uuid_of(player),
+            text.to_owned(),
+            false,
+        )))
+    }
+
+    pub(in crate::sandbox) fn host_action_bar_minimessage(
+        &mut self,
+        player: Uuid,
+        text: &str,
+    ) -> value::Result<Result<(), HostError>> {
+        Ok(self.queue_display(DisplayOp::ActionBar(uuid_of(player), text.to_owned(), true)))
     }
 
     pub(in crate::sandbox) fn host_sidebar_set(

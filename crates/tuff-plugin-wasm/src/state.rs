@@ -1,12 +1,14 @@
-//! Player state events (respawn, sneak, game mode, hunger, dimension) and
-//! the state filters (`intercept-state`) that refuse game mode changes and
-//! food losses without running guest code.
+//! Player state events (respawn, sneak, game mode, hunger, dimension, bed
+//! spawn) and the state filters (`intercept-state`) that refuse game mode
+//! changes, food losses, teleports and bed respawn-point changes without
+//! running guest code.
 
 use std::collections::HashSet;
 
 use tuff_core::protocol::play::GameMode;
 use tuff_core::world::session::PlayerSession;
 use tuff_core::world::session::hooks::{HookFuture, SessionHooks, SessionTick};
+use tuff_world_model::BlockPos;
 
 use crate::bridge::player;
 use crate::host::WasmHost;
@@ -161,6 +163,10 @@ impl SessionHooks for States {
                 cancelled,
             })
         });
+    }
+
+    fn allows_bed_spawn(&self, session: &PlayerSession, _pos: BlockPos) -> bool {
+        !refused(session, StateKind::BedSpawn, None)
     }
 
     fn respawned(&self, session: &PlayerSession) {

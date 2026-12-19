@@ -103,11 +103,17 @@ extern void __wasm_import_tuff_plugin_host_minimessage_parse(uint8_t *, size_t, 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("show-title")))
 extern void __wasm_import_tuff_plugin_host_show_title(int64_t, int64_t, uint8_t *, size_t, uint8_t *, size_t, int32_t, int32_t, int32_t, uint8_t *);
 
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("show-title-minimessage")))
+extern void __wasm_import_tuff_plugin_host_show_title_minimessage(int64_t, int64_t, uint8_t *, size_t, uint8_t *, size_t, int32_t, int32_t, int32_t, uint8_t *);
+
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("clear-title")))
 extern void __wasm_import_tuff_plugin_host_clear_title(int64_t, int64_t, uint8_t *);
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("action-bar")))
 extern void __wasm_import_tuff_plugin_host_action_bar(int64_t, int64_t, uint8_t *, size_t, uint8_t *);
+
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("action-bar-minimessage")))
+extern void __wasm_import_tuff_plugin_host_action_bar_minimessage(int64_t, int64_t, uint8_t *, size_t, uint8_t *);
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("sidebar-set")))
 extern void __wasm_import_tuff_plugin_host_sidebar_set(uint8_t *, size_t, uint8_t *, size_t, uint8_t *);
@@ -2523,6 +2529,10 @@ void tuff_plugin_types_event_free(tuff_plugin_types_event_t *ptr) {
     }
     case 36: {
       tuff_plugin_types_advancement_free(&ptr->val.advancement_completed);
+      break;
+    }
+    case 37: {
+      tuff_plugin_types_click_free(&ptr->val.block_break_finish);
       break;
     }
   }
@@ -5035,6 +5045,64 @@ bool tuff_plugin_host_show_title(tuff_plugin_host_uuid_t *player, tuff_plugin_ho
   }
 }
 
+bool tuff_plugin_host_show_title_minimessage(tuff_plugin_host_uuid_t *player, tuff_plugin_host_title_spec_t *title, tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_show_title_minimessage((int64_t) ((*player).high), (int64_t) ((*player).low), (uint8_t *) ((*title).title).ptr, ((*title).title).len, (uint8_t *) ((*title).subtitle).ptr, ((*title).subtitle).len, (int32_t) ((*title).fade_in), (int32_t) ((*title).stay), (int32_t) ((*title).fade_out), ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
 bool tuff_plugin_host_clear_title(tuff_plugin_host_uuid_t *player, tuff_plugin_host_host_error_t *err) {
   __attribute__((__aligned__(sizeof(void*))))
   uint8_t ret_area[(4*sizeof(void*))];
@@ -5098,6 +5166,64 @@ bool tuff_plugin_host_action_bar(tuff_plugin_host_uuid_t *player, plugin_string_
   uint8_t ret_area[(4*sizeof(void*))];
   uint8_t *ptr = (uint8_t *) &ret_area;
   __wasm_import_tuff_plugin_host_action_bar((int64_t) ((*player).high), (int64_t) ((*player).low), (uint8_t *) (*text).ptr, (*text).len, ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_action_bar_minimessage(tuff_plugin_host_uuid_t *player, plugin_string_t *text, tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_action_bar_minimessage((int64_t) ((*player).high), (int64_t) ((*player).low), (uint8_t *) (*text).ptr, (*text).len, ptr);
   tuff_plugin_host_result_void_host_error_t result;
   switch ((int32_t) *((uint8_t*) (ptr + 0))) {
     case 0: {
@@ -13712,6 +13838,26 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+4*sizeof(void*))))), (*((size_t*) (arg + (24+5*sizeof(void*))))) },
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+6*sizeof(void*))))), (*((size_t*) (arg + (24+7*sizeof(void*))))) },
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (24+8*sizeof(void*))))), (*((size_t*) (arg + (24+9*sizeof(void*))))) },
+      };
+      break;
+    }
+    case 37: {
+      variant9.val.block_break_finish = (tuff_plugin_types_click_t) {
+        (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
+          (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
+          },
+          (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 24))), (*((size_t*) (arg + (24+1*sizeof(void*))))) },
+        },
+        (tuff_plugin_types_block_pos_t) (tuff_plugin_types_block_pos_t) {
+          (int32_t) *((int32_t*) (arg + (24+2*sizeof(void*)))),
+          (int32_t) *((int32_t*) (arg + (28+2*sizeof(void*)))),
+          (int32_t) *((int32_t*) (arg + (32+2*sizeof(void*)))),
+        },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (32+3*sizeof(void*))))), (*((size_t*) (arg + (32+4*sizeof(void*))))) },
+        (tuff_plugin_types_direction_t) (int32_t) *((uint8_t*) (arg + (32+5*sizeof(void*)))),
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (32+6*sizeof(void*))))), (*((size_t*) (arg + (32+7*sizeof(void*))))) },
       };
       break;
     }
