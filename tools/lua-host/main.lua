@@ -93,6 +93,13 @@ local function is_base_item(snbt)
     return util.contains(snbt, BASE_MARKER)
 end
 
+local function is_diamond_item(snbt)
+    if snbt == nil then
+        return false
+    end
+    return util.contains(snbt, 'id:"minecraft:diamond"')
+end
+
 local function is_bed_state(state)
     return state ~= nil and util.contains(state, "_bed[")
 end
@@ -633,10 +640,34 @@ tuff.on("block_place_pre", function(ctx)
     pending_base[player.uuid] = nil
     if is_bed_state(ctx.state) then
         local loc = ctx.location
-        if loc ~= nil and bases.owner_at(loc.dimension, loc.x, loc.y, loc.z) ~= nil then
-            ctx:cancel()
-            tell(player, "<red>チーム基地では眠れません。")
-            return
+        if loc ~= nil then
+            local owner = bases.owner_at(loc.dimension, loc.x, loc.y, loc.z)
+            if owner ~= nil then
+                ctx:cancel()
+                if player.team ~= nil and player.team.name == owner then
+                    local held = player:held_item()
+                    if is_diamond_item(held) then
+                        local repaired_owner, entry, hp, changed = bases.repair_at(
+                            loc.dimension, loc.x, loc.y, loc.z, 10
+                        )
+                        if repaired_owner ~= nil then
+                            if not changed then
+                                player:action_bar(mm("<gray>基地のHPは満タンです。"))
+                                return
+                            end
+                            player:take("minecraft:diamond", 1, false)
+                            displays.update_hp(repaired_owner, entry)
+                            player:action_bar(mm("<green>基地のHPを回復しました。 <white>"
+                                .. hp .. "/" .. bases.max_hp() .. "</white>"))
+                            return
+                        end
+                    end
+                    tell(player, "<red>チーム基地では眠れません。<gray>ダイヤモンドでHPを10回復できます。")
+                else
+                    tell(player, "<red>チーム基地では眠れません。")
+                end
+                return
+            end
         end
     end
     local held = player:held_item()

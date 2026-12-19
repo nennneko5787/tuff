@@ -185,6 +185,29 @@ function M.hit_at(dim, x, y, z, amount)
     return owner, entry, hp
 end
 
+-- Restores health to the base touched at (dim, x, y, z), capped at the
+-- maximum. Returns owner, entry, health and whether health increased.
+function M.repair_at(dim, x, y, z, amount)
+    local owner = M.owner_at(dim, x, y, z)
+    if owner == nil then
+        return nil
+    end
+    local entry = find_entry(owner, dim, x, y, z)
+    if entry == nil then
+        return nil
+    end
+    local before = M.hp_get(entry)
+    if before >= MAX_HP then
+        return owner, entry, before, false
+    end
+    local hp = before + (amount or 10)
+    if hp > MAX_HP then
+        hp = MAX_HP
+    end
+    M.hp_set(entry, hp)
+    return owner, entry, hp, true
+end
+
 -- Removes a base touched at (dim, x, y, z), looking up the owning team from
 -- the reverse index. Returns owner, removed_entry (both nil when none).
 function M.remove_at(dim, x, y, z)
