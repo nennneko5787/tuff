@@ -463,8 +463,8 @@ scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
   cleared from respawn points on sleep, and Team Base beds cannot be slept in.
   Every base has a glowing bed display and a `Team Base N` hologram showing
   its health as a green/gray block bar (`100` hits). The owning team can
-  right-click the base with a diamond to restore 10 HP (consuming one
-  diamond; 1 diamond can restore up to 10 HP). Outside a war only the
+  right-click the base with a diamond to restore 5 HP (consuming one
+  diamond; 1 diamond can restore up to 5 HP). Outside a war only the
   owning team sees them, and
   during a war every player sees base glow while the hologram stays team-only.
   Bases take 100 hits to destroy; the ordinary bed break is always cancelled

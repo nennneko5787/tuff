@@ -648,7 +648,7 @@ tuff.on("block_place_pre", function(ctx)
                     local held = player:held_item()
                     if is_diamond_item(held) then
                         local repaired_owner, entry, hp, changed = bases.repair_at(
-                            loc.dimension, loc.x, loc.y, loc.z, 10
+                            loc.dimension, loc.x, loc.y, loc.z, 5
                         )
                         if repaired_owner ~= nil then
                             if not changed then
@@ -662,7 +662,7 @@ tuff.on("block_place_pre", function(ctx)
                             return
                         end
                     end
-                    tell(player, "<red>チーム基地では眠れません。<gray>ダイヤモンドでHPを10回復できます。")
+                    tell(player, "<red>チーム基地では眠れません。<gray>ダイヤモンドでHPを5回復できます。")
                 else
                     tell(player, "<red>チーム基地では眠れません。")
                 end

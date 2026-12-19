@@ -200,7 +200,7 @@ function M.repair_at(dim, x, y, z, amount)
     if before >= MAX_HP then
         return owner, entry, before, false
     end
-    local hp = before + (amount or 10)
+    local hp = before + (amount or 5)
     if hp > MAX_HP then
         hp = MAX_HP
     end
