@@ -520,6 +520,9 @@ interface types {
         /// creative), before the server removes it. A listener may cancel
         /// it with `cancel-event` to keep the block.
         block-break-finish,
+        /// A player is about to take damage. A listener may change it with
+        /// `set-event-damage` or cancel the hit with `cancel-event`.
+        damage-pre,
     }
 
     enum direction {
@@ -630,10 +633,11 @@ interface types {
     }
 
     /// An event. Most are reports after the fact and cannot be cancelled.
-    /// `left-click`, `right-click`, `chat`, `command`, `join`, `leave` and
-    /// `block-break-finish` happen before the server acts, and a listener may
-    /// call `cancel-event` while handling one. Cancelling `join`/`leave`
-    /// suppresses only the vanilla yellow join/leave announcement.
+    /// `left-click`, `right-click`, `chat`, `command`, `join`, `leave`,
+    /// `block-break-finish` and `damage-pre` happen before the server acts,
+    /// and a listener may call `cancel-event` while handling one. Cancelling
+    /// `join`/`leave` suppresses only the vanilla yellow join/leave
+    /// announcement.
     variant event {
         join(player),
         leave(player),
@@ -696,6 +700,9 @@ interface types {
         /// removes it. A listener may cancel it with `cancel-event` to keep
         /// the block.
         block-break-finish(click),
+        /// A player is about to take damage; `set-event-damage` changes its
+        /// amount and `cancel-event` cancels the hit entirely.
+        damage-pre(damage-pre),
     }
 
     variant register-error {
@@ -1424,6 +1431,22 @@ interface types {
         scale: f32,
     }
 
+    /// A hit about to land on `player`. A listener may change its damage
+    /// with `set-event-damage` (0 keeps the hit's knockback and hurt
+    /// animation without health loss) or cancel it with `cancel-event`.
+    record damage-pre {
+        /// The victim.
+        player: player,
+        /// The attacking player, when a player caused the hit.
+        attacker: option<player>,
+        /// The attacker's entity type id (such as `minecraft:player`).
+        attacker-kind: option<string>,
+        damage-type: string,
+        damage: f32,
+        pos: vec3,
+        dimension: string,
+    }
+
     /// A change of player state.
     variant state-change {
         respawn(respawned),
@@ -1719,10 +1742,16 @@ interface host {
 
     /// Cancels the action a cancelable event reports: a block break or use
     /// of the held item (`left-click`/`right-click`), a chat message or
-    /// command (`chat`/`command`), or the vanilla yellow join/leave
-    /// announcement (`join`/`leave`). Only valid while handling that event.
-    /// An action is cancelled when any listener asks.
+    /// command (`chat`/`command`), the vanilla yellow join/leave
+    /// announcement (`join`/`leave`), or the damage of a `damage-pre` hit.
+    /// Only valid while handling that event. An action is cancelled when any
+    /// listener asks.
     cancel-event: func() -> result<_, host-error>;
+
+    /// Changes the damage a `damage-pre` hit will deal. 0 keeps the hit's
+    /// hurt animation and knockback while removing its health damage. Only
+    /// valid while handling `damage-pre`; not below 0.
+    set-event-damage: func(damage: f32) -> result<_, host-error>;
 
     /// Replaces the vanilla yellow join or leave announcement with plain
     /// text. Only valid while handling a `join` or `leave` event, where it
@@ -2100,11 +2129,6 @@ interface host {
     /// entirely (no knockback or hurt animation), 1 restores normal. Cleared
     /// when the plugin unloads.
     set-incoming-damage-scale: func(player: uuid, scale: f32) -> result<_, world-error>;
-
-    /// While enabled, damage between players on the same scoreboard team
-    /// deals no health damage but still lands with the hurt animation and
-    /// knockback. Cleared when the plugin unloads.
-    set-same-team-zero-damage-knockback: func(enabled: bool) -> result<_, world-error>;
 
     /// Makes dimension `key`, a key granted with `cap.dimension` (a grant
     /// may end in `*`, such as `game:arena_*`), with the dimension type,

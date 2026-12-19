@@ -32,6 +32,19 @@ pub type AnnouncementFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>
 /// A hook deciding whether to allow an action: `false` refuses it.
 pub type DecisionFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
+/// What a hook decided about a hit on a player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HurtDecision {
+    /// Cancel the hit entirely (no damage, knockback or hurt animation).
+    Cancel,
+    /// Let the hit land, with the given damage; `0` with
+    /// `keep_knockback = true` keeps the knockback and hurt animation.
+    Hit { amount: f32, keep_knockback: bool },
+}
+
+/// A hook deciding how much damage a hit deals, after the static modifiers.
+pub type HurtDecisionFuture<'a> = Pin<Box<dyn Future<Output = HurtDecision> + Send + 'a>>;
+
 fn done<'a>() -> HookFuture<'a> {
     Box::pin(async {})
 }
@@ -233,6 +246,24 @@ pub trait SessionHooks: Send + Sync {
         _source: &DamageSource,
     ) -> bool {
         false
+    }
+
+    /// A hit of `amount` is about to land on the player; hooks may change
+    /// its damage, keep knockout-only zero-damage hits, or cancel it. Called
+    /// after the synchronous damage scale above.
+    fn decide_player_hurt<'a>(
+        &'a self,
+        _session: &'a PlayerSession,
+        _source: &'a DamageSource,
+        amount: f32,
+        keep_knockback: bool,
+    ) -> HurtDecisionFuture<'a> {
+        Box::pin(async move {
+            HurtDecision::Hit {
+                amount,
+                keep_knockback,
+            }
+        })
     }
 
     /// Whether the player may take the dropped item `stack` offered to

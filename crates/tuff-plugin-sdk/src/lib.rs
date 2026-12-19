@@ -253,6 +253,9 @@ pub enum Event {
     /// A player finished breaking a block, before the server removes it;
     /// the payload is `"x y z dimension face state"`.
     BlockBreakFinish,
+    /// A player is about to take damage; the payload is
+    /// `"damage_type damage x y z dimension attacker_uuid_or_- attacker_kind_or_-"`.
+    DamagePre,
 }
 
 fn uuid_hex(uuid: wit::Uuid) -> String {
@@ -436,6 +439,21 @@ pub fn payload(event: wit::Event) -> (Event, String) {
             format!("{} {} {} {}", a.id, a.title, a.description, a.frame),
         ),
         wit::Event::BlockBreakFinish(c) => (Event::BlockBreakFinish, click(c)),
+        wit::Event::DamagePre(d) => {
+            let attacker = d
+                .attacker
+                .as_ref()
+                .map_or_else(|| "-".to_owned(), |attacker| uuid_hex(attacker.uuid));
+            let kind = d.attacker_kind.as_deref().unwrap_or("-");
+            let p = d.pos;
+            (
+                Event::DamagePre,
+                format!(
+                    "{} {} {} {} {} {} {} {}",
+                    d.damage_type, d.damage, p.x, p.y, p.z, d.dimension, attacker, kind
+                ),
+            )
+        }
         wit::Event::Payload(m) => (
             Event::Payload,
             format!(

@@ -41,5 +41,6 @@ pub fn kind_of(event: &Event) -> EventKinds {
         Event::Command(_) => EventKinds::COMMAND,
         Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
         Event::BlockBreakFinish(_) => EventKinds::BLOCK_BREAK_FINISH,
+        Event::DamagePre(_) => EventKinds::DAMAGE_PRE,
     }
 }

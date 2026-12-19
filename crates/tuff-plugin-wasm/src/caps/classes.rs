@@ -107,6 +107,7 @@ pub const HOST_CALL_GROUPS: &[(&str, Option<Kind>)] = &[
     ("intercept-damage", None),
     ("intercept-state", None),
     ("cancel-event", None),
+    ("set-event-damage", None),
     ("set-announcement", None),
     ("set-announcement-minimessage", None),
     ("suppress-announcement", None),
@@ -135,10 +136,6 @@ pub const HOST_CALL_GROUPS: &[(&str, Option<Kind>)] = &[
     ("clear-respawn-point", Some(Kind::PlayerWrite)),
     ("set-outgoing-damage-scale", Some(Kind::PlayerWrite)),
     ("set-incoming-damage-scale", Some(Kind::PlayerWrite)),
-    (
-        "set-same-team-zero-damage-knockback",
-        Some(Kind::PlayerWrite),
-    ),
     ("create-dimension", Some(Kind::Dimension)),
     ("discard-dimension", None),
     ("runtime-dimensions", None),

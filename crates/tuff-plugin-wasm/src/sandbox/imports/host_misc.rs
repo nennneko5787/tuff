@@ -214,6 +214,22 @@ impl State {
         Ok(Ok(()))
     }
 
+    pub(in crate::sandbox) fn host_set_event_damage(
+        &mut self,
+        damage: f32,
+    ) -> value::Result<Result<(), HostError>> {
+        if !self.deciding_damage {
+            return Ok(Err(HostError::WrongContext));
+        }
+        if !damage.is_finite() || damage < 0.0 {
+            return Ok(Err(HostError::Invalid(
+                "damage must be finite and not below 0".into(),
+            )));
+        }
+        self.effects.event_damage = Some(damage);
+        Ok(Ok(()))
+    }
+
     pub(in crate::sandbox) fn host_set_announcement(
         &mut self,
         message: &str,

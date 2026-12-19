@@ -750,18 +750,6 @@ impl PlayerSession {
             return HurtResult::default();
         }
         let hooks = self.shared.session_hooks.clone();
-        let keeps_knockback = hooks
-            .iter()
-            .any(|hook| hook.player_hurt_keeps_knockback(self, &source));
-        if let Some(attacker) = source
-            .attacker
-            .as_ref()
-            .and_then(|a| a.player_name().or(a.owner_name.as_deref()))
-            && !self.can_be_harmed_by(attacker)
-            && !(self.shared.rule_bool("pvp") && keeps_knockback)
-        {
-            return HurtResult::default();
-        }
         if !hooks
             .iter()
             .all(|hook| hook.allows_player_hurt(self, &source))
@@ -771,7 +759,40 @@ impl PlayerSession {
         let amount = hooks.iter().fold(amount, |amount, hook| {
             amount * hook.player_hurt_scale(self, &source)
         });
-        let knockback_only = amount <= 0.0 && keeps_knockback;
+        let keeps_knockback = hooks
+            .iter()
+            .any(|hook| hook.player_hurt_keeps_knockback(self, &source));
+        let mut decision = crate::world::session::hooks::HurtDecision::Hit {
+            amount,
+            keep_knockback: keeps_knockback,
+        };
+        for hook in hooks.iter() {
+            let crate::world::session::hooks::HurtDecision::Hit {
+                amount: current,
+                keep_knockback: keep,
+            } = decision
+            else {
+                return HurtResult::default();
+            };
+            decision = hook.decide_player_hurt(self, &source, current, keep).await;
+        }
+        let crate::world::session::hooks::HurtDecision::Hit {
+            amount,
+            keep_knockback,
+        } = decision
+        else {
+            return HurtResult::default();
+        };
+        if let Some(attacker) = source
+            .attacker
+            .as_ref()
+            .and_then(|a| a.player_name().or(a.owner_name.as_deref()))
+            && !self.can_be_harmed_by(attacker)
+            && !(self.shared.rule_bool("pvp") && keep_knockback)
+        {
+            return HurtResult::default();
+        }
+        let knockback_only = amount <= 0.0 && keep_knockback;
         let was_dead = self.is_dead();
         let by = HurtBy {
             kind: source.kind,

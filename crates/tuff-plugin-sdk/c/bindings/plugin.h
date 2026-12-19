@@ -1051,6 +1051,9 @@ typedef uint64_t tuff_plugin_types_event_kinds_t;
 // creative), before the server removes it. A listener may cancel
 // it with `cancel-event` to keep the block.
 #define TUFF_PLUGIN_TYPES_EVENT_KINDS_BLOCK_BREAK_FINISH (1ULL << 37)
+// A player is about to take damage. A listener may change it with
+// `set-event-damage` or cancel the hit with `cancel-event`.
+#define TUFF_PLUGIN_TYPES_EVENT_KINDS_DAMAGE_PRE (1ULL << 38)
 
 typedef uint8_t tuff_plugin_types_direction_t;
 
@@ -2011,6 +2014,22 @@ typedef struct tuff_plugin_types_damage_filtered_t {
   float   scale;
 } tuff_plugin_types_damage_filtered_t;
 
+// A hit about to land on `player`. A listener may change its damage
+// with `set-event-damage` (0 keeps the hit's knockback and hurt
+// animation without health loss) or cancel it with `cancel-event`.
+typedef struct tuff_plugin_types_damage_pre_t {
+  // The victim.
+  tuff_plugin_types_player_t   player;
+  // The attacking player, when a player caused the hit.
+  tuff_plugin_types_option_player_t   attacker;
+  // The attacker's entity type id (such as `minecraft:player`).
+  plugin_option_string_t   attacker_kind;
+  plugin_string_t   damage_type;
+  float   damage;
+  tuff_plugin_types_vec3_t   pos;
+  plugin_string_t   dimension;
+} tuff_plugin_types_damage_pre_t;
+
 // A `/tp` of `player` from `before` to `after`. `cancelled` is true
 // when a state filter refused it; the player then stays at `before`.
 typedef struct tuff_plugin_types_teleport_attempt_t {
@@ -2217,10 +2236,11 @@ typedef struct tuff_plugin_types_explosion_t {
 } tuff_plugin_types_explosion_t;
 
 // An event. Most are reports after the fact and cannot be cancelled.
-// `left-click`, `right-click`, `chat`, `command`, `join`, `leave` and
-// `block-break-finish` happen before the server acts, and a listener may
-// call `cancel-event` while handling one. Cancelling `join`/`leave`
-// suppresses only the vanilla yellow join/leave announcement.
+// `left-click`, `right-click`, `chat`, `command`, `join`, `leave`,
+// `block-break-finish` and `damage-pre` happen before the server acts,
+// and a listener may call `cancel-event` while handling one. Cancelling
+// `join`/`leave` suppresses only the vanilla yellow join/leave
+// announcement.
 typedef struct tuff_plugin_types_event_t {
   uint8_t tag;
   union {
@@ -2262,6 +2282,7 @@ typedef struct tuff_plugin_types_event_t {
     tuff_plugin_types_chat_message_t     command;
     tuff_plugin_types_advancement_t     advancement_completed;
     tuff_plugin_types_click_t     block_break_finish;
+    tuff_plugin_types_damage_pre_t     damage_pre;
   } val;
 } tuff_plugin_types_event_t;
 
@@ -2326,6 +2347,9 @@ typedef struct tuff_plugin_types_event_t {
 // removes it. A listener may cancel it with `cancel-event` to keep
 // the block.
 #define TUFF_PLUGIN_TYPES_EVENT_BLOCK_BREAK_FINISH 37
+// A player is about to take damage; `set-event-damage` changes its
+// amount and `cancel-event` cancels the hit entirely.
+#define TUFF_PLUGIN_TYPES_EVENT_DAMAGE_PRE 38
 
 // A box in which the server stops changes that no player makes.
 // Each flag says whether that kind of change is allowed.
@@ -3025,10 +3049,15 @@ extern bool tuff_plugin_host_panel_card_set(plugin_string_t *series, int64_t val
 extern bool tuff_plugin_host_refuse_login(plugin_string_t *reason, tuff_plugin_host_host_error_t *err);
 // Cancels the action a cancelable event reports: a block break or use
 // of the held item (`left-click`/`right-click`), a chat message or
-// command (`chat`/`command`), or the vanilla yellow join/leave
-// announcement (`join`/`leave`). Only valid while handling that event.
-// An action is cancelled when any listener asks.
+// command (`chat`/`command`), the vanilla yellow join/leave
+// announcement (`join`/`leave`), or the damage of a `damage-pre` hit.
+// Only valid while handling that event. An action is cancelled when any
+// listener asks.
 extern bool tuff_plugin_host_cancel_event(tuff_plugin_host_host_error_t *err);
+// Changes the damage a `damage-pre` hit will deal. 0 keeps the hit's
+// hurt animation and knockback while removing its health damage. Only
+// valid while handling `damage-pre`; not below 0.
+extern bool tuff_plugin_host_set_event_damage(float damage, tuff_plugin_host_host_error_t *err);
 // Replaces the vanilla yellow join or leave announcement with plain
 // text. Only valid while handling a `join` or `leave` event, where it
 // also suppresses the vanilla line. Calling it again replaces the
@@ -3353,10 +3382,6 @@ extern bool tuff_plugin_host_set_outgoing_damage_scale(tuff_plugin_host_uuid_t *
 // entirely (no knockback or hurt animation), 1 restores normal. Cleared
 // when the plugin unloads.
 extern bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player, float scale, tuff_plugin_host_world_error_t *err);
-// While enabled, damage between players on the same scoreboard team
-// deals no health damage but still lands with the hurt animation and
-// knockback. Cleared when the plugin unloads.
-extern bool tuff_plugin_host_set_same_team_zero_damage_knockback(bool enabled, tuff_plugin_host_world_error_t *err);
 // Makes dimension `key`, a key granted with `cap.dimension` (a grant
 // may end in `*`, such as `game:arena_*`), with the dimension type,
 // height, biomes and generator of the existing dimension `base`; the
@@ -3839,6 +3864,8 @@ void tuff_plugin_types_damaged_entity_free(tuff_plugin_types_damaged_entity_t *p
 void tuff_plugin_types_damage_victim_free(tuff_plugin_types_damage_victim_t *ptr);
 
 void tuff_plugin_types_damage_filtered_free(tuff_plugin_types_damage_filtered_t *ptr);
+
+void tuff_plugin_types_damage_pre_free(tuff_plugin_types_damage_pre_t *ptr);
 
 void tuff_plugin_types_teleport_attempt_free(tuff_plugin_types_teleport_attempt_t *ptr);
 

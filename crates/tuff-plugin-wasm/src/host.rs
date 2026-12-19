@@ -195,6 +195,11 @@ enum Request {
         player: Option<Player>,
         reply: oneshot::Sender<bool>,
     },
+    DecideDamage {
+        event: Event,
+        player: Option<Player>,
+        reply: oneshot::Sender<(bool, Option<f32>)>,
+    },
     DecideClick {
         event: Event,
         player: Option<Player>,
@@ -497,6 +502,36 @@ impl WasmHost {
         if self
             .requests
             .try_send(Request::Decide {
+                event,
+                player,
+                reply,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        tokio::time::timeout(timeout, answer)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    /// Asks plugins listening for a cancelable `damage-pre` event what to do:
+    /// `(cancelled, changed_damage)`. `None` means no plugin decided (allow
+    /// unchanged).
+    pub async fn decide_damage_event(
+        &self,
+        event: Event,
+        player: Option<Player>,
+        timeout: std::time::Duration,
+    ) -> Option<(bool, Option<f32>)> {
+        if !self.listens(sandbox::kind_of(&event)) {
+            return None;
+        }
+        let (reply, answer) = oneshot::channel();
+        if self
+            .requests
+            .try_send(Request::DecideDamage {
                 event,
                 player,
                 reply,
@@ -952,6 +987,14 @@ impl Actor {
             } => {
                 let cancelled = self.decide_event(event, player).await;
                 let _ = reply.send(cancelled);
+            }
+            Request::DecideDamage {
+                event,
+                player,
+                reply,
+            } => {
+                let outcome = self.decide_damage_event(event, player).await;
+                let _ = reply.send(outcome);
             }
             Request::DecideClick {
                 event,

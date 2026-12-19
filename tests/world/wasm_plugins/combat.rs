@@ -80,6 +80,63 @@ fn referee_of(kind: &str) -> Vec<u8> {
     module(&plain("referee"), &body)
 }
 
+fn zero_damage_event() -> Vec<u8> {
+    let mut data = Data::new();
+    let subscribe = data.call("subscribe", &[EventKinds::DAMAGE_PRE.to_value()]);
+    let zero = data.call("set-event-damage", &[WitValue::F32(0.0)]);
+    let body = format!(
+        "{} (func {} {zero}) {}",
+        register(&mut data, &[], &subscribe),
+        export("on-event"),
+        data.wat()
+    );
+    module(&plain("zero-damage"), &body)
+}
+
+#[tuff_core::watchdog]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damage_pre_can_zero_a_hit_and_keep_knockback() {
+    let dir = TestDir::new();
+    install(dir.path(), "zero.wasm", &zero_damage_event());
+    let world = start(dir.path()).await;
+    let mut client = Client::new(&world);
+    world
+        .shared
+        .scoreboard
+        .update(|board| {
+            let mut team = crate::world::scoreboard::Team::new("red");
+            team.friendly_fire = false;
+            board.add_team(team);
+            board.join_team("Steve", "red");
+            board.join_team("Alex", "red");
+        })
+        .await
+        .unwrap();
+    client.session.pose.position = [3.5, 80.0, 3.5];
+    client.session.pose.on_ground = true;
+    let health = client.session.body.health.value;
+    let hit = client
+        .session
+        .hurt(
+            DamageSource {
+                kind: &tuff_vanilla_data::damage_type::PLAYER_ATTACK,
+                attacker: Some(Culprit::player(9, 9, "Alex")),
+                projectile: None,
+                position: Some([5.5, 80.0, 5.5]),
+                weapon: None,
+                direct: true,
+            },
+            4.0,
+        )
+        .await;
+    assert!(hit.landed, "a 0-damage hit still lands");
+    assert_eq!(hit.health_lost, 0.0);
+    assert_eq!(client.session.body.health.value, health);
+    let motion = hit.motion.expect("knockback remains");
+    assert!(motion[0] < 0.0 && motion[2] < 0.0, "{motion:?}");
+    world.shutdown().await;
+}
+
 #[tuff_core::watchdog]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn damage_filters_cancel_and_scale_hits_on_players() {

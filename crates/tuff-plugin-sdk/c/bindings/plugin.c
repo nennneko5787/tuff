@@ -70,6 +70,9 @@ extern void __wasm_import_tuff_plugin_host_refuse_login(uint8_t *, size_t, uint8
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("cancel-event")))
 extern void __wasm_import_tuff_plugin_host_cancel_event(uint8_t *);
 
+__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-event-damage")))
+extern void __wasm_import_tuff_plugin_host_set_event_damage(float, uint8_t *);
+
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-announcement")))
 extern void __wasm_import_tuff_plugin_host_set_announcement(uint8_t *, size_t, uint8_t *);
 
@@ -369,9 +372,6 @@ extern void __wasm_import_tuff_plugin_host_set_outgoing_damage_scale(int64_t, in
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-incoming-damage-scale")))
 extern void __wasm_import_tuff_plugin_host_set_incoming_damage_scale(int64_t, int64_t, float, uint8_t *);
-
-__attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("set-same-team-zero-damage-knockback")))
-extern void __wasm_import_tuff_plugin_host_set_same_team_zero_damage_knockback(int32_t, uint8_t *);
 
 __attribute__((__import_module__("tuff:plugin/host@0.1.0"), __import_name__("create-dimension")))
 extern void __wasm_import_tuff_plugin_host_create_dimension(uint8_t *, size_t, uint8_t *, size_t, int32_t, int32_t, int32_t, int32_t, int32_t, uint8_t *);
@@ -2269,6 +2269,14 @@ void tuff_plugin_types_damage_filtered_free(tuff_plugin_types_damage_filtered_t 
   tuff_plugin_types_option_uuid_free(&ptr->attacker);
 }
 
+void tuff_plugin_types_damage_pre_free(tuff_plugin_types_damage_pre_t *ptr) {
+  tuff_plugin_types_player_free(&ptr->player);
+  tuff_plugin_types_option_player_free(&ptr->attacker);
+  plugin_option_string_free(&ptr->attacker_kind);
+  plugin_string_free(&ptr->damage_type);
+  plugin_string_free(&ptr->dimension);
+}
+
 void tuff_plugin_types_teleport_attempt_free(tuff_plugin_types_teleport_attempt_t *ptr) {
   tuff_plugin_types_player_free(&ptr->player);
   plugin_string_free(&ptr->before_dimension);
@@ -2536,6 +2544,10 @@ void tuff_plugin_types_event_free(tuff_plugin_types_event_t *ptr) {
     }
     case 37: {
       tuff_plugin_types_click_free(&ptr->val.block_break_finish);
+      break;
+    }
+    case 38: {
+      tuff_plugin_types_damage_pre_free(&ptr->val.damage_pre);
       break;
     }
   }
@@ -4388,6 +4400,64 @@ bool tuff_plugin_host_cancel_event(tuff_plugin_host_host_error_t *err) {
   uint8_t ret_area[(4*sizeof(void*))];
   uint8_t *ptr = (uint8_t *) &ret_area;
   __wasm_import_tuff_plugin_host_cancel_event(ptr);
+  tuff_plugin_host_result_void_host_error_t result;
+  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
+    case 0: {
+      result.is_err = false;
+      break;
+    }
+    case 1: {
+      result.is_err = true;
+      tuff_plugin_types_host_error_t variant;
+      variant.tag = (int32_t) *((uint8_t*) (ptr + sizeof(void*)));
+      switch ((int32_t) variant.tag) {
+        case 0: {
+          break;
+        }
+        case 1: {
+          break;
+        }
+        case 2: {
+          break;
+        }
+        case 3: {
+          break;
+        }
+        case 4: {
+          break;
+        }
+        case 5: {
+          break;
+        }
+        case 6: {
+          variant.val.invalid = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (ptr + (2*sizeof(void*))))), (*((size_t*) (ptr + (3*sizeof(void*))))) };
+          break;
+        }
+        case 7: {
+          break;
+        }
+        case 8: {
+          break;
+        }
+      }
+
+      result.val.err = variant;
+      break;
+    }
+  }
+  if (!result.is_err) {
+    return 1;
+  } else {
+    *err = result.val.err;
+    return 0;
+  }
+}
+
+bool tuff_plugin_host_set_event_damage(float damage, tuff_plugin_host_host_error_t *err) {
+  __attribute__((__aligned__(sizeof(void*))))
+  uint8_t ret_area[(4*sizeof(void*))];
+  uint8_t *ptr = (uint8_t *) &ret_area;
+  __wasm_import_tuff_plugin_host_set_event_damage(damage, ptr);
   tuff_plugin_host_result_void_host_error_t result;
   switch ((int32_t) *((uint8_t*) (ptr + 0))) {
     case 0: {
@@ -10117,54 +10187,6 @@ bool tuff_plugin_host_set_incoming_damage_scale(tuff_plugin_host_uuid_t *player,
   }
 }
 
-bool tuff_plugin_host_set_same_team_zero_damage_knockback(bool enabled, tuff_plugin_host_world_error_t *err) {
-  __attribute__((__aligned__(1)))
-  uint8_t ret_area[2];
-  uint8_t *ptr = (uint8_t *) &ret_area;
-  __wasm_import_tuff_plugin_host_set_same_team_zero_damage_knockback(enabled, ptr);
-  tuff_plugin_host_result_void_world_error_t result;
-  switch ((int32_t) *((uint8_t*) (ptr + 0))) {
-    case 0: {
-      result.is_err = false;
-      break;
-    }
-    case 1: {
-      result.is_err = true;
-      tuff_plugin_types_world_error_t variant;
-      variant.tag = (int32_t) *((uint8_t*) (ptr + 1));
-      switch ((int32_t) variant.tag) {
-        case 0: {
-          break;
-        }
-        case 1: {
-          break;
-        }
-        case 2: {
-          break;
-        }
-        case 3: {
-          break;
-        }
-        case 4: {
-          break;
-        }
-        case 5: {
-          break;
-        }
-      }
-
-      result.val.err = variant;
-      break;
-    }
-  }
-  if (!result.is_err) {
-    return 1;
-  } else {
-    *err = result.val.err;
-    return 0;
-  }
-}
-
 bool tuff_plugin_host_create_dimension(plugin_string_t *key, plugin_string_t *base, tuff_plugin_host_chunk_area_t *maybe_copy, tuff_plugin_host_dimension_error_t *err) {
   __attribute__((__aligned__(1)))
   uint8_t ret_area[2];
@@ -13069,11 +13091,11 @@ uint8_t * __wasm_export_exports_tuff_plugin_guest_suggest(uint8_t * arg, size_t 
 
 __attribute__((__export_name__("tuff:plugin/guest@0.1.0#on-event")))
 void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
-  tuff_plugin_types_event_t variant9;
-  variant9.tag = (int32_t) *((uint8_t*) (arg + 0));
-  switch ((int32_t) variant9.tag) {
+  tuff_plugin_types_event_t variant11;
+  variant11.tag = (int32_t) *((uint8_t*) (arg + 0));
+  switch ((int32_t) variant11.tag) {
     case 0: {
-      variant9.val.join = (tuff_plugin_types_player_t) {
+      variant11.val.join = (tuff_plugin_types_player_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13083,7 +13105,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 1: {
-      variant9.val.leave = (tuff_plugin_types_player_t) {
+      variant11.val.leave = (tuff_plugin_types_player_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13093,7 +13115,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 2: {
-      variant9.val.chat = (tuff_plugin_types_chat_message_t) {
+      variant11.val.chat = (tuff_plugin_types_chat_message_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13124,7 +13146,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.block_break = (tuff_plugin_types_block_change_t) {
+      variant11.val.block_break = (tuff_plugin_types_block_change_t) {
         (tuff_plugin_types_option_player_t) option,
         (tuff_plugin_types_block_pos_t) (tuff_plugin_types_block_pos_t) {
           (int32_t) *((int32_t*) (arg + (32+2*sizeof(void*)))),
@@ -13155,7 +13177,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.block_place = (tuff_plugin_types_block_change_t) {
+      variant11.val.block_place = (tuff_plugin_types_block_change_t) {
         (tuff_plugin_types_option_player_t) option0,
         (tuff_plugin_types_block_pos_t) (tuff_plugin_types_block_pos_t) {
           (int32_t) *((int32_t*) (arg + (32+2*sizeof(void*)))),
@@ -13168,7 +13190,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 5: {
-      variant9.val.left_click = (tuff_plugin_types_click_t) {
+      variant11.val.left_click = (tuff_plugin_types_click_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13188,7 +13210,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 6: {
-      variant9.val.right_click = (tuff_plugin_types_click_t) {
+      variant11.val.right_click = (tuff_plugin_types_click_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13208,7 +13230,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 7: {
-      variant9.val.entity_spawn = (tuff_plugin_types_entity_t) {
+      variant11.val.entity_spawn = (tuff_plugin_types_entity_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13224,7 +13246,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 8: {
-      variant9.val.entity_death = (tuff_plugin_types_entity_t) {
+      variant11.val.entity_death = (tuff_plugin_types_entity_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13240,7 +13262,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 9: {
-      variant9.val.entity_damage = (tuff_plugin_types_entity_t) {
+      variant11.val.entity_damage = (tuff_plugin_types_entity_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13256,7 +13278,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 10: {
-      variant9.val.player_hurt = (tuff_plugin_types_damage_t) {
+      variant11.val.player_hurt = (tuff_plugin_types_damage_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13276,7 +13298,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 11: {
-      variant9.val.player_death = (tuff_plugin_types_death_t) {
+      variant11.val.player_death = (tuff_plugin_types_death_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13295,7 +13317,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 12: {
-      variant9.val.inside_block = (tuff_plugin_types_inside_t) {
+      variant11.val.inside_block = (tuff_plugin_types_inside_t) {
         (bool) (int32_t) *((uint8_t*) (arg + 8)),
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13329,14 +13351,14 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.config_change = (tuff_plugin_types_config_change_t) {
+      variant11.val.config_change = (tuff_plugin_types_config_change_t) {
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 8))), (*((size_t*) (arg + (8+1*sizeof(void*))))) },
         (tuff_plugin_types_config_value_t) variant,
       };
       break;
     }
     case 14: {
-      variant9.val.login = (tuff_plugin_types_login_attempt_t) {
+      variant11.val.login = (tuff_plugin_types_login_attempt_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13349,7 +13371,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 15: {
-      variant9.val.menu_click = (tuff_plugin_types_menu_click_t) {
+      variant11.val.menu_click = (tuff_plugin_types_menu_click_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13364,7 +13386,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 16: {
-      variant9.val.menu_close = (tuff_plugin_types_menu_close_t) {
+      variant11.val.menu_close = (tuff_plugin_types_menu_close_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13389,7 +13411,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.entity_interact = (tuff_plugin_types_entity_interact_t) {
+      variant11.val.entity_interact = (tuff_plugin_types_entity_interact_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13408,7 +13430,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 18: {
-      variant9.val.use_item = (tuff_plugin_types_item_use_t) {
+      variant11.val.use_item = (tuff_plugin_types_item_use_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13426,7 +13448,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 19: {
-      variant9.val.projectile_hit = (tuff_plugin_types_entity_t) {
+      variant11.val.projectile_hit = (tuff_plugin_types_entity_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13454,7 +13476,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.player_attack = (tuff_plugin_types_player_attack_t) {
+      variant11.val.player_attack = (tuff_plugin_types_player_attack_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13512,7 +13534,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.damage_filtered = (tuff_plugin_types_damage_filtered_t) {
+      variant11.val.damage_filtered = (tuff_plugin_types_damage_filtered_t) {
         (tuff_plugin_types_damage_victim_t) variant3,
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (32+2*sizeof(void*))))), (*((size_t*) (arg + (32+3*sizeof(void*))))) },
         (tuff_plugin_types_option_uuid_t) option4,
@@ -13521,7 +13543,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 22: {
-      variant9.val.item_drop = (tuff_plugin_types_item_action_t) {
+      variant11.val.item_drop = (tuff_plugin_types_item_action_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13536,7 +13558,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 23: {
-      variant9.val.item_pickup = (tuff_plugin_types_item_action_t) {
+      variant11.val.item_pickup = (tuff_plugin_types_item_action_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13551,7 +13573,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 24: {
-      variant9.val.item_swap = (tuff_plugin_types_item_action_t) {
+      variant11.val.item_swap = (tuff_plugin_types_item_action_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13566,7 +13588,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 25: {
-      variant9.val.item_craft = (tuff_plugin_types_item_action_t) {
+      variant11.val.item_craft = (tuff_plugin_types_item_action_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13581,7 +13603,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 26: {
-      variant9.val.items_taken = (tuff_plugin_types_items_taken_t) {
+      variant11.val.items_taken = (tuff_plugin_types_items_taken_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13612,7 +13634,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.explosion = (tuff_plugin_types_explosion_t) {
+      variant11.val.explosion = (tuff_plugin_types_explosion_t) {
         (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 8))), (*((size_t*) (arg + (8+1*sizeof(void*))))) },
         (uint32_t) (uint32_t) (*((int32_t*) (arg + (8+2*sizeof(void*))))),
         (tuff_plugin_types_option_uuid_t) option5,
@@ -13626,7 +13648,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 28: {
-      variant9.val.inventory_click = (tuff_plugin_types_inventory_click_t) {
+      variant11.val.inventory_click = (tuff_plugin_types_inventory_click_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13644,7 +13666,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 29: {
-      variant9.val.inventory_open = (tuff_plugin_types_inventory_window_t) {
+      variant11.val.inventory_open = (tuff_plugin_types_inventory_window_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13657,7 +13679,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 30: {
-      variant9.val.inventory_close = (tuff_plugin_types_inventory_window_t) {
+      variant11.val.inventory_close = (tuff_plugin_types_inventory_window_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13788,11 +13810,11 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.player_state = variant6;
+      variant11.val.player_state = variant6;
       break;
     }
     case 32: {
-      variant9.val.payload = (tuff_plugin_types_payload_message_t) {
+      variant11.val.payload = (tuff_plugin_types_payload_message_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13833,7 +13855,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
           break;
         }
       }
-      variant9.val.fake_hurt = (tuff_plugin_types_fake_damage_t) {
+      variant11.val.fake_hurt = (tuff_plugin_types_fake_damage_t) {
         (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
           (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
@@ -13846,7 +13868,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 34: {
-      variant9.val.bed_sleep = (tuff_plugin_types_bed_sleep_t) {
+      variant11.val.bed_sleep = (tuff_plugin_types_bed_sleep_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13864,7 +13886,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 35: {
-      variant9.val.command = (tuff_plugin_types_chat_message_t) {
+      variant11.val.command = (tuff_plugin_types_chat_message_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13877,7 +13899,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 36: {
-      variant9.val.advancement_completed = (tuff_plugin_types_advancement_t) {
+      variant11.val.advancement_completed = (tuff_plugin_types_advancement_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13893,7 +13915,7 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       break;
     }
     case 37: {
-      variant9.val.block_break_finish = (tuff_plugin_types_click_t) {
+      variant11.val.block_break_finish = (tuff_plugin_types_click_t) {
         (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
           (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
             (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
@@ -13912,9 +13934,61 @@ void __wasm_export_exports_tuff_plugin_guest_on_event(uint8_t * arg) {
       };
       break;
     }
+    case 38: {
+      tuff_plugin_types_option_player_t option9;
+      switch ((int32_t) *((uint8_t*) (arg + (24+2*sizeof(void*))))) {
+        case 0: {
+          option9.is_some = false;
+          break;
+        }
+        case 1: {
+          option9.is_some = true;
+          option9.val = (tuff_plugin_types_player_t) {
+            (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
+              (uint64_t) (uint64_t) (*((int64_t*) (arg + (32+2*sizeof(void*))))),
+              (uint64_t) (uint64_t) (*((int64_t*) (arg + (40+2*sizeof(void*))))),
+            },
+            (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (48+2*sizeof(void*))))), (*((size_t*) (arg + (48+3*sizeof(void*))))) },
+          };
+          break;
+        }
+      }
+      plugin_option_string_t option10;
+      switch ((int32_t) *((uint8_t*) (arg + (48+4*sizeof(void*))))) {
+        case 0: {
+          option10.is_some = false;
+          break;
+        }
+        case 1: {
+          option10.is_some = true;
+          option10.val = (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (48+5*sizeof(void*))))), (*((size_t*) (arg + (48+6*sizeof(void*))))) };
+          break;
+        }
+      }
+      variant11.val.damage_pre = (tuff_plugin_types_damage_pre_t) {
+        (tuff_plugin_types_player_t) (tuff_plugin_types_player_t) {
+          (tuff_plugin_types_uuid_t) (tuff_plugin_types_uuid_t) {
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 8))),
+            (uint64_t) (uint64_t) (*((int64_t*) (arg + 16))),
+          },
+          (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + 24))), (*((size_t*) (arg + (24+1*sizeof(void*))))) },
+        },
+        (tuff_plugin_types_option_player_t) option9,
+        (plugin_option_string_t) option10,
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (48+7*sizeof(void*))))), (*((size_t*) (arg + (48+8*sizeof(void*))))) },
+        (float) *((float*) (arg + (48+9*sizeof(void*)))),
+        (tuff_plugin_types_vec3_t) (tuff_plugin_types_vec3_t) {
+          (double) *((double*) (arg + (48+10*sizeof(void*)))),
+          (double) *((double*) (arg + (56+10*sizeof(void*)))),
+          (double) *((double*) (arg + (64+10*sizeof(void*)))),
+        },
+        (plugin_string_t) (plugin_string_t) { (uint8_t*)(*((uint8_t **) (arg + (72+10*sizeof(void*))))), (*((size_t*) (arg + (72+11*sizeof(void*))))) },
+      };
+      break;
+    }
   }
-  exports_tuff_plugin_guest_event_t arg10 = variant9;
-  exports_tuff_plugin_guest_on_event(&arg10);
+  exports_tuff_plugin_guest_event_t arg12 = variant11;
+  exports_tuff_plugin_guest_on_event(&arg12);
   free(arg);
 }
 

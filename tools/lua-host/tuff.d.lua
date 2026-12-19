@@ -90,8 +90,12 @@
 ---@field state string|nil
 ---@field face string|nil
 ---@field cancel fun(self: EventContext)|nil
+---@field set_damage fun(self: EventContext, damage: number)|nil
 ---@field set_message fun(self: EventContext, value: string|MessageTable|nil)|nil
 ---@field location Location|nil
+---@field attacker Player|nil
+---@field attacker_kind string|nil
+---@field damage number|nil
 ---@field sneaking boolean|nil
 ---@field damage_type string|nil
 ---@field health_lost number|nil
@@ -142,7 +146,6 @@
 ---@field merge_entity fun(uuid: string, snbt: string): boolean
 ---@field command fun(name: string, handler: fun(ctx: CommandContext), suggest?: fun(ctx: CommandSuggestContext): string[]): boolean
 ---@field intercept_state fun(kind: "game_mode"|"hunger_loss"|"teleport"|"bed_spawn"): boolean
----@field set_same_team_zero_damage_knockback fun(enabled: boolean): boolean
 ---@field after fun(ticks: integer, fn: fun()): nil
 ---@field every fun(ticks: integer, fn: fun()): nil
 ---@field store Store

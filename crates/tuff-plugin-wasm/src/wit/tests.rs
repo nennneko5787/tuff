@@ -148,7 +148,7 @@ fn plugin_wit_lays_out_like_the_c_bindings() {
     let (_, event) = schema.export("on-event").unwrap();
     assert_eq!(event.core_params, [Flat::I32]);
     assert!(event.indirect_params);
-    assert_eq!((event.params[0].size, event.params[0].align), (112, 8));
+    assert_eq!((event.params[0].size, event.params[0].align), (120, 8));
     assert!(event.post_return.is_none());
 }
 

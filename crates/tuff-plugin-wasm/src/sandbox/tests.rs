@@ -1175,6 +1175,7 @@ fn listeners_cancel_only_while_deciding_a_cancelable_event() {
         | EventKinds::COMMAND
         | EventKinds::JOIN
         | EventKinds::LEAVE
+        | EventKinds::DAMAGE_PRE
         | EventKinds::ENTITY_SPAWN;
     let subscribe = data.call("subscribe", &[kinds.to_value()]);
     let cancel = data.call("cancel-event", &[]);
@@ -1228,6 +1229,23 @@ fn listeners_cancel_only_while_deciding_a_cancelable_event() {
             .event_cancelled,
         "a leave announcement can be suppressed"
     );
+    let hurt = Event::DamagePre(wit::DamagePre {
+        player: steve().to_wit(),
+        attacker: None,
+        attacker_kind: None,
+        damage_type: "minecraft:fall".into(),
+        damage: 3.0,
+        pos: wit::Vec3 {
+            x: 0.0,
+            y: 64.0,
+            z: 0.0,
+        },
+        dimension: "minecraft:overworld".into(),
+    });
+    assert!(
+        sandbox.event(&hurt, Some(steve())).unwrap().event_cancelled,
+        "damage-pre is cancelable"
+    );
     let spawn = Event::EntitySpawn(wit::Entity {
         uuid: wit::Uuid { high: 0, low: 9 },
         kind: "minecraft:zombie".into(),
@@ -1244,6 +1262,54 @@ fn listeners_cancel_only_while_deciding_a_cancelable_event() {
             .unwrap()
             .event_cancelled,
         "a non-cancelable event must not accept the cancel request"
+    );
+}
+
+#[tuff_core::watchdog]
+#[test]
+fn damage_pre_handlers_can_change_damage() {
+    let mut data = Data::new();
+    let kinds = EventKinds::DAMAGE_PRE | EventKinds::CHAT;
+    let subscribe = data.call("subscribe", &[kinds.to_value()]);
+    let zero = data.call("set-event-damage", &[Value::F32(0.0)]);
+    let negative = data.call("set-event-damage", &[Value::F32(-1.0)]);
+    let body = format!(
+        "(func {register} {subscribe} {ok}) (func {event} {zero} {negative}) {data}",
+        register = export("register"),
+        ok = ok_unit(),
+        event = export("on-event"),
+        data = data.wat(),
+    );
+    let mut sandbox = sandbox(&body);
+    assert_eq!(sandbox.register().unwrap().events, kinds);
+    let hurt = Event::DamagePre(wit::DamagePre {
+        player: steve().to_wit(),
+        attacker: None,
+        attacker_kind: None,
+        damage_type: "minecraft:player_attack".into(),
+        damage: 3.0,
+        pos: wit::Vec3 {
+            x: 0.0,
+            y: 64.0,
+            z: 0.0,
+        },
+        dimension: "minecraft:overworld".into(),
+    });
+    let effects = sandbox.event(&hurt, Some(steve())).unwrap();
+    assert_eq!(
+        effects.event_damage,
+        Some(0.0),
+        "negative damage is refused"
+    );
+    assert!(!effects.event_cancelled);
+    let chat = Event::Chat(wit::ChatMessage {
+        player: steve().to_wit(),
+        message: "hello".into(),
+    });
+    assert_eq!(
+        sandbox.event(&chat, Some(steve())).unwrap().event_damage,
+        None,
+        "set-event-damage is only valid while handling damage-pre"
     );
 }
 

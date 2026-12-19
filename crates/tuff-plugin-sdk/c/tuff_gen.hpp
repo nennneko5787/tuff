@@ -277,6 +277,13 @@ struct BlockBreakFinish {
         return ev->tag == TUFF_PLUGIN_TYPES_EVENT_BLOCK_BREAK_FINISH ? &ev->val.block_break_finish : nullptr;
     }
 };
+struct DamagePre {
+    using payload = raw::tuff_plugin_types_damage_pre_t;
+    static constexpr raw::tuff_event_kinds_t kind = TUFF_PLUGIN_TYPES_EVENT_KINDS_DAMAGE_PRE;
+    static const payload *get(const raw::tuff_event_t *ev) {
+        return ev->tag == TUFF_PLUGIN_TYPES_EVENT_DAMAGE_PRE ? &ev->val.damage_pre : nullptr;
+    }
+};
 } // namespace ev
 
 // Payload fields that event filters read.
@@ -313,6 +320,8 @@ inline const raw::tuff_player_t *player_of(const raw::tuff_plugin_types_payload_
 inline Str dimension_of(const raw::tuff_plugin_types_bed_sleep_t &p) { return p.dimension; }
 inline const raw::tuff_player_t *player_of(const raw::tuff_plugin_types_bed_sleep_t &p) { return &p.player; }
 inline const raw::tuff_player_t *player_of(const raw::tuff_plugin_types_advancement_t &p) { return &p.player; }
+inline Str dimension_of(const raw::tuff_plugin_types_damage_pre_t &p) { return p.dimension; }
+inline const raw::tuff_player_t *player_of(const raw::tuff_plugin_types_damage_pre_t &p) { return &p.player; }
 
 enum class Color : char {
     Black = '0',

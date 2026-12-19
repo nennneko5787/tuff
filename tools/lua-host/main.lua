@@ -38,6 +38,22 @@ local displays = require("displays")
 -- managed by this script instead.
 tuff.intercept_state("bed_spawn")
 
+-- Skript-style damage event: hits between teammates deal 0 damage but still
+-- knock back (set_damage(0) keeps the hurt animation and knockback).
+tuff.on("damage_pre", function(ctx)
+    local victim = ctx.player
+    local attacker = ctx.attacker
+    if victim == nil or attacker == nil or victim.uuid == attacker.uuid then
+        return
+    end
+    local victim_team = victim.team
+    local attacker_team = attacker.team
+    if victim_team ~= nil and attacker_team ~= nil
+        and victim_team.name == attacker_team.name then
+        ctx:set_damage(0)
+    end
+end)
+
 local BASE_MENU = "team-base-respawn"
 local BASE_TP_MENU = "team-base-teleport"
 local BASE_PAGE_SIZE = 45
@@ -933,7 +949,6 @@ end)
 
 -- Lifecycle: remove stale glow displays on unload and restore them on enable.
 tuff.on("enable", function(ctx)
-    tuff.set_same_team_zero_damage_knockback(true)
     refresh_displays()
 end)
 

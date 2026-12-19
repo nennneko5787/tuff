@@ -273,6 +273,12 @@ pub fn cancel_event() -> Result<(), crate::HostError> {
     host::cancel_event().map_err(Into::into)
 }
 
+/// Changes the damage of the `damage-pre` hit being handled. 0 keeps the
+/// hit's hurt animation and knockback without health damage.
+pub fn set_event_damage(damage: f32) -> Result<(), crate::HostError> {
+    host::set_event_damage(damage).map_err(Into::into)
+}
+
 /// Replaces the vanilla yellow join or leave announcement with plain text.
 /// Only valid while handling [`Event::Join`] or [`Event::Leave`]; doing so
 /// also suppresses the vanilla announcement and sends this instead. Calling

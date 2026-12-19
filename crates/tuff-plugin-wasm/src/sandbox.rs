@@ -254,6 +254,8 @@ pub struct Effects {
     pub login_refusal: Option<String>,
     /// A plugin cancelled the cancelable event being handled.
     pub event_cancelled: bool,
+    /// The damage a `damage-pre` handler asked the hit to deal.
+    pub event_damage: Option<f32>,
     /// A `join`/`leave` handler replaced or suppressed the vanilla yellow
     /// announcement; setting this also marks the event cancelled so the
     /// vanilla line is not sent.
@@ -445,6 +447,7 @@ pub(crate) struct State {
     caller: Option<Player>,
     deciding_login: bool,
     deciding_event: bool,
+    deciding_damage: bool,
     deciding_announcement: bool,
     players: HashMap<u128, HashMap<String, Vec<u8>>>,
     env: Option<Env>,
@@ -486,6 +489,7 @@ impl State {
             caller: None,
             deciding_login: false,
             deciding_event: false,
+            deciding_damage: false,
             deciding_announcement: false,
             players: HashMap::new(),
             env: None,
@@ -1010,13 +1014,6 @@ impl Imports for State {
         State::host_set_incoming_damage_scale(self, player, scale)
     }
 
-    fn host_set_same_team_zero_damage_knockback(
-        &mut self,
-        enabled: bool,
-    ) -> value::Result<Result<(), WorldError>> {
-        State::host_set_same_team_zero_damage_knockback(self, enabled)
-    }
-
     fn host_declare_permission(
         &mut self,
         node: &str,
@@ -1086,6 +1083,10 @@ impl Imports for State {
 
     fn host_cancel_event(&mut self) -> value::Result<Result<(), HostError>> {
         State::host_cancel_event(self)
+    }
+
+    fn host_set_event_damage(&mut self, damage: f32) -> value::Result<Result<(), HostError>> {
+        State::host_set_event_damage(self, damage)
     }
 
     fn host_set_announcement(&mut self, message: &str) -> value::Result<Result<(), HostError>> {

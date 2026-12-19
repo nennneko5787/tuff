@@ -239,16 +239,19 @@ impl Sandbox {
             Event::LeftClick(_)
                 | Event::RightClick(_)
                 | Event::BlockBreakFinish(_)
+                | Event::DamagePre(_)
                 | Event::Chat(_)
                 | Event::Command(_)
                 | Event::Join(_)
                 | Event::Leave(_)
         );
+        self.state().deciding_damage = matches!(event, Event::DamagePre(_));
         self.state().deciding_announcement = matches!(event, Event::Join(_) | Event::Leave(_));
         self.state().guard.detail = detail.cloned();
         let result = bindings::guest_on_event(&mut self.runtime, event);
         self.state().deciding_login = false;
         self.state().deciding_event = false;
+        self.state().deciding_damage = false;
         self.state().deciding_announcement = false;
         self.state().guard.detail = None;
         let effects = self.finish();

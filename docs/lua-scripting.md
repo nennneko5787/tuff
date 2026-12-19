@@ -8,7 +8,7 @@ the plugin without rebuilding the server.
 
 The Lua host is not part of the stable plugin ABI. Its API can change, and it
 does not expose settings or most of the rest of the ABI. Use the Rust or C++
-SDK for production plugins. This page describes `lua-host` 0.10.6 as
+SDK for production plugins. This page describes `lua-host` 0.10.7 as
 implemented in `tools/lua-host`.
 
 ## Build and install
@@ -175,7 +175,6 @@ A chat message argument is `string | MessageTable`: a plain string, or
 | `tuff.log(level, message)` | Write to the server log. Levels: `"info"`, `"warn"`, `"error"`, `"debug"`; anything else is `info`. |
 | `tuff.broadcast(text)` | Send a message to every player. A string is plain; a table `{ text = "...", minimessage = true }` is MiniMessage. |
 | `tuff.intercept_state(kind)` | Registration-time: refuse a player state change without running Lua handlers each time. `kind` is `"game_mode"`, `"hunger_loss"`, `"teleport"` or `"bed_spawn"` (beds never set respawn points). Returns `true` when accepted. |
-| `tuff.set_same_team_zero_damage_knockback(enabled)` | While enabled, hits between players on the same scoreboard team deal 0 health damage but still land with the hurt animation and knockback. Returns `true` when accepted. |
 | `tuff.players.online()` | Every online player as a `Player[]`. |
 | `tuff.players.by_name(name)` | An online player object, or `nil`. The name must match exactly. |
 | `tuff.players.by_uuid(uuid)` | An online player object, or `nil`. The uuid is 32 hex digits. |
@@ -216,6 +215,7 @@ The handler receives one context table. Player events put a player object in
 | `block_break_pre` | `location`, `state`, `face`; left-click start; call `ctx:cancel()` to refuse the click | yes |
 | `block_break_finish` | `location`, `state`, `face`; fires only when the break would actually remove the block; call `ctx:cancel()` to keep it | yes |
 | `block_place_pre` | `location`, `state`, `face`; call `ctx:cancel()` to refuse the use/placement | yes |
+| `damage_pre` | `damage_type`, `damage` (number), `attacker` (`Player` or `nil`), `attacker_kind` (`string` or `nil`), `location`; call `ctx:set_damage(0)` to deal 0 HP but keep knockback/hurt animation, or `ctx:cancel()` to cancel the hit | yes |
 | `bed_sleep` | `location` | yes |
 | `respawn` | `location` | yes |
 | `sneak` | `sneaking` (boolean) | yes |
@@ -251,9 +251,11 @@ fields.
 `drag`.
 
 Handlers observe events and cannot change them, except `chat`, `command`,
-`join`, `leave`, `block_break_pre`, `block_break_finish` and `block_place_pre`,
-which run before the server acts and may call `ctx:cancel()`. Any one handler can cancel the
-action. For `join`/`leave`, `ctx:set_message(value)` is the dedicated
+`join`, `leave`, `block_break_pre`, `block_break_finish`, `block_place_pre`
+and `damage_pre`, which run before the server acts and may call `ctx:cancel()`.
+Any one handler can cancel the action. For `damage_pre`, `ctx:set_damage(amount)`
+also changes the damage (0 keeps the hit's knockback and hurt animation with
+no health loss). For `join`/`leave`, `ctx:set_message(value)` is the dedicated
 Spigot-like setter: it replaces the vanilla yellow announcement with `value`
 (a plain string or MessageTable) in one call, while `ctx:set_message(nil)`
 suppresses it. Cancelling and broadcasting separately still works but is not
@@ -479,7 +481,8 @@ scoreboard teams (`/team create|join|leave|list|modify`) and `player.team`:
   `block_break_finish` and always cancelled so neither bed half drops.
 - Damage between players on the same scoreboard team is 0 HP, but the hit
   still lands with its hurt animation and knockback (and does not consume the
-  damage invulnerability window).
+  damage invulnerability window), written in Lua with a `damage_pre` handler
+  that calls `ctx:set_damage(0)`.
 - On respawn a menu lets the player choose one of the team's bases (paginated
   when there are many), teleports there, and grants one minute of invisibility
   and incoming invulnerability (damage scale 0) with outgoing damage scaled to
@@ -541,7 +544,7 @@ the server log; use `tuff.log`.
   `tuff.teams.*` and `player.team`; the acting player's held stack is available
   only during callbacks that know it (such as `block_place_pre`).
 - Cancelable events are `chat`, `command`, `join`, `leave`, `block_break_pre`,
-  `block_break_finish` and `block_place_pre`; every other event observes, and no event can change
+  `block_break_finish`, `block_place_pre` and `damage_pre`; every other event observes, and no event can change
   its action directly. Gameplay values can be changed through the host calls
   above (damage scales, effects, spawn points, inventory and entities).
 - No asynchronous work; timers are the only deferral.

@@ -14,7 +14,8 @@ use tuff_core::world::inventory::Inventory;
 use tuff_core::world::region_api::{BlockAction, PlayerBlockAction, RegionHooks, RegionWorld};
 use tuff_core::world::session::PlayerSession;
 use tuff_core::world::session::hooks::{
-    AnnouncementFuture, DecisionFuture, PacketInterceptor, SessionHooks, Verdict,
+    AnnouncementFuture, DecisionFuture, HurtDecision, HurtDecisionFuture, PacketInterceptor,
+    SessionHooks, Verdict,
 };
 use tuff_vanilla_data::BlockState;
 use tuff_world_model::{BlockPos as WorldBlockPos, Face};
@@ -29,8 +30,8 @@ use crate::host::{ClickQuery, WasmHost};
 use crate::line_filters::Outcome;
 use crate::sandbox::{Items, Player, Position, STANDING_EYE_HEIGHT, uuid};
 use crate::wit::bindings::types::{
-    Advancement, BedSleep, BlockChange, BlockPos, ChatMessage, Click, ClickKind, Direction, Entity,
-    Event, EventKinds, Vec3,
+    Advancement, BedSleep, BlockChange, BlockPos, ChatMessage, Click, ClickKind, DamagePre,
+    Direction, Entity, Event, EventKinds, Vec3,
 };
 
 /// After the anti-cheat's chat checks, beside the audit log.
@@ -372,6 +373,68 @@ impl SessionHooks for Sessions {
             host.decide_event(Event::BlockBreakFinish(click), Some(who), timeout)
                 .await
                 != Some(true)
+        })
+    }
+
+    fn decide_player_hurt<'a>(
+        &'a self,
+        session: &'a PlayerSession,
+        source: &'a tuff_core::world::session::DamageSource,
+        amount: f32,
+        keep_knockback: bool,
+    ) -> HurtDecisionFuture<'a> {
+        Box::pin(async move {
+            let shared = session.shared.clone();
+            let Some(host) = shared.services.get::<WasmHost>() else {
+                return HurtDecision::Hit {
+                    amount,
+                    keep_knockback,
+                };
+            };
+            if !host.listens(EventKinds::DAMAGE_PRE) {
+                return HurtDecision::Hit {
+                    amount,
+                    keep_knockback,
+                };
+            }
+            let who = player(session);
+            let attacker = source.attacker.as_ref().and_then(|attacker| {
+                attacker.is_player().then(|| {
+                    Player {
+                        uuid: attacker.uuid,
+                        name: attacker.player_name().unwrap_or("").to_owned(),
+                        level: None,
+                        position: None,
+                        items: None,
+                    }
+                    .to_wit()
+                })
+            });
+            let [x, y, z] = session.pose.position;
+            let event = Event::DamagePre(DamagePre {
+                player: who.to_wit(),
+                attacker,
+                attacker_kind: source
+                    .attacker
+                    .as_ref()
+                    .map(|attacker| attacker.kind.name().to_owned()),
+                damage_type: source.kind.name.to_owned(),
+                damage: amount,
+                pos: Vec3 { x, y, z },
+                dimension: session.shared.dimensions.get(session.dimension).key.clone(),
+            });
+            let timeout = event_timeout(session);
+            match host.decide_damage_event(event, Some(who), timeout).await {
+                Some((true, _)) => HurtDecision::Cancel,
+                Some((false, Some(damage))) => HurtDecision::Hit {
+                    amount: damage,
+                    keep_knockback: keep_knockback || damage <= 0.0,
+                },
+                _ => HurtDecision::Hit {
+                    amount,
+                    keep_knockback,
+                },
+            }
         })
     }
 

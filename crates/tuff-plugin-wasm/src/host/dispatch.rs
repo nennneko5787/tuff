@@ -165,6 +165,47 @@ impl Actor {
         self.decide_with(listeners, event, player).await
     }
 
+    /// Like [`Self::decide_event`], returning an optional replacement damage
+    /// set by a `damage-pre` listener alongside whether it cancelled the hit.
+    pub(super) async fn decide_damage_event(
+        &mut self,
+        event: Event,
+        player: Option<Player>,
+    ) -> (bool, Option<f32>) {
+        let kind = sandbox::kind_of(&event);
+        let listeners: Vec<String> = self
+            .plugins
+            .values()
+            .filter(|plugin| plugin.registration.events.intersects(kind))
+            .map(|plugin| plugin.manifest.id.clone())
+            .collect();
+        let event = Arc::new(event);
+        let mut cancelled = false;
+        let mut damage = None;
+        for id in listeners {
+            let (who, event) = (player.clone(), event.clone());
+            match self
+                .call(&id, move |sandbox| sandbox.event(&event, who))
+                .await
+            {
+                Some(Ok(effects)) => {
+                    if effects.event_damage.is_some() {
+                        damage = effects.event_damage;
+                    }
+                    let stop = effects.event_cancelled;
+                    self.apply(&id, effects).await;
+                    if stop {
+                        cancelled = true;
+                        break;
+                    }
+                }
+                Some(Err(fault)) => self.fail(&id, "a cancelable event", &fault).await,
+                None => {}
+            }
+        }
+        (cancelled, damage)
+    }
+
     /// Asks the plugins whose click filter matches `query` (and those with
     /// click listeners but no filter of that kind) whether to cancel the
     /// click; the others never hear it.

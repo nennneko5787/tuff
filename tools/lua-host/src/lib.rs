@@ -22,9 +22,11 @@
 //!   tuff.intercept_state(kind)      -- registration-time refusal of a player
 //!                                   --   state change: "game_mode", "hunger_loss",
 //!                                   --   "teleport" or "bed_spawn"
-//!   tuff.set_same_team_zero_damage_knockback(enabled)
-//!                                   -- hits between same-team players deal 0
-//!                                   --   health damage but still knock back
+//!   tuff.on("damage_pre", fn)      -- before a player takes damage; ctx has
+//!                                   --   `damage`, `attacker` and `player`;
+//!                                   --   `ctx:set_damage(0)` deals 0 HP while
+//!                                   --   keeping knockback, `ctx:cancel()`
+//!                                   --   cancels the hit
 //!   tuff.players.online()           -- every online player object
 //!   tuff.players.by_name(name)      -- an online player object, or nil
 //!   tuff.players.by_uuid(uuid)      -- an online player object, or nil
@@ -272,6 +274,7 @@ enum Field {
     Int(i64),
     Float(f64),
     Bool(bool),
+    Player(String, String),
     Nil,
 }
 
@@ -282,6 +285,7 @@ impl Field {
             Field::Int(value) => Value::Integer(*value),
             Field::Float(value) => Value::Number(*value),
             Field::Bool(value) => Value::Boolean(*value),
+            Field::Player(name, uuid) => Value::from(player_table(ctx, name, uuid)),
             Field::Nil => Value::Nil,
         };
         table.set(ctx, key.to_owned(), value).ok();
@@ -1138,20 +1142,6 @@ fn install_tuff(ctx: Context) {
     tuff.set(ctx, "intercept_state", Value::from(intercept_state_cb))
         .ok();
 
-    let same_team_zero_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
-        let enabled = pop_bool_default(&mut stack, true);
-        let applied = tuff_plugin_sdk::players::set_same_team_zero_damage_knockback(enabled)
-            .is_ok();
-        stack.push_back(Value::Boolean(applied));
-        Ok(CallbackReturn::Return)
-    });
-    tuff.set(
-        ctx,
-        "set_same_team_zero_damage_knockback",
-        Value::from(same_team_zero_cb),
-    )
-    .ok();
-
     let discord = Table::new(&ctx);
     let discord_notify_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
         let title = pop_string(&mut stack);
@@ -1503,6 +1493,17 @@ fn call_handler(
             });
             table
                 .set(ctx, "set_message", Value::from(set_message_cb))
+                .ok();
+        }
+        if event == "damage_pre" {
+            let set_damage_cb = Callback::from_fn(&ctx, |_ctx, _exec, mut stack| {
+                let _self_value = stack.pop_front();
+                let damage = pop_f64(&mut stack);
+                let _ = tuff_plugin_sdk::events::set_event_damage(damage as f32);
+                Ok(CallbackReturn::Return)
+            });
+            table
+                .set(ctx, "set_damage", Value::from(set_damage_cb))
                 .ok();
         }
         if let Some((dimension, x, y, z)) = location {
@@ -2003,6 +2004,37 @@ impl Plugin for LuaHost {
                 call_handler(lua, "damage", &fields, Some((&name, &uuid)), location);
             });
         })?;
+        maybe_on::<ev::DamagePre>(has_handler("damage_pre"), |damage| {
+            let victim = player_fields(&damage.player);
+            let attacker = damage.attacker.as_ref().map_or(Field::Nil, |player| {
+                Field::Player(player.name.clone(), player.uuid.to_string())
+            });
+            let attacker_kind = damage
+                .attacker_kind
+                .clone()
+                .map_or(Field::Nil, Field::Str);
+            let fields = [
+                ("damage_type", Field::Str(damage.damage_type.clone())),
+                ("damage", Field::Float(f64::from(damage.damage))),
+                ("attacker_kind", attacker_kind),
+                ("attacker", attacker),
+            ];
+            let location = Some((
+                damage.dimension.as_str(),
+                damage.pos.x,
+                damage.pos.y,
+                damage.pos.z,
+            ));
+            with_lua(|lua| {
+                call_handler(
+                    lua,
+                    "damage_pre",
+                    &fields,
+                    Some((&victim.0, &victim.1)),
+                    location,
+                );
+            });
+        })?;
         maybe_on::<ev::PlayerDeath>(has_handler("death"), |death| {
             let name = death.player.name.clone();
             let uuid = death.player.uuid.to_string();
@@ -2350,7 +2382,7 @@ impl Plugin for LuaHost {
 
 plugin!(LuaHost {
     id: "lua-host",
-    version: "0.10.6",
+    version: "0.10.7",
     description: "Runs main.lua (Lua 5.3, piccolo) with a tuff API",
     caps: [
         files("4 MiB", "Reads the Lua scripts"),

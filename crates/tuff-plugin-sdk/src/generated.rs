@@ -122,6 +122,9 @@ pub mod ev {
 
     /// `block-break-finish` events, carrying a [`crate::types::Click`].
     pub struct BlockBreakFinish;
+
+    /// `damage-pre` events, carrying a [`crate::types::DamagePre`].
+    pub struct DamagePre;
 }
 
 impl Case for ev::Join {
@@ -580,6 +583,18 @@ impl Case for ev::BlockBreakFinish {
     }
 }
 
+impl Case for ev::DamagePre {
+    const KIND: EventKinds = EventKinds::DAMAGE_PRE;
+    type Payload = types::DamagePre;
+
+    fn get(event: &Event) -> Option<&types::DamagePre> {
+        match event {
+            Event::DamagePre(payload) => Some(payload),
+            _ => None,
+        }
+    }
+}
+
 /// The kind flag of `event`.
 pub fn kind(event: &Event) -> EventKinds {
     match event {
@@ -621,6 +636,7 @@ pub fn kind(event: &Event) -> EventKinds {
         Event::Command(_) => EventKinds::COMMAND,
         Event::AdvancementCompleted(_) => EventKinds::ADVANCEMENT_COMPLETED,
         Event::BlockBreakFinish(_) => EventKinds::BLOCK_BREAK_FINISH,
+        Event::DamagePre(_) => EventKinds::DAMAGE_PRE,
     }
 }
 
@@ -817,6 +833,18 @@ impl HasPlayer for types::BedSleep {
 }
 
 impl HasPlayer for types::Advancement {
+    fn player(&self) -> Option<&types::Player> {
+        Some(&self.player)
+    }
+}
+
+impl HasDimension for types::DamagePre {
+    fn dimension(&self) -> &str {
+        &self.dimension
+    }
+}
+
+impl HasPlayer for types::DamagePre {
     fn player(&self) -> Option<&types::Player> {
         Some(&self.player)
     }
