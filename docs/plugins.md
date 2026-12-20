@@ -25,10 +25,12 @@ an error in the log.
 |---------|---------|--------|
 | `tuff.plugins.wasm.enabled` | `true` | `false` unloads every runtime plugin and refuses to load more; `true` again rescans the directory |
 | `tuff.plugins.wasm.directory` | `plugins` | The directory modules load from |
+| `tuff.plugins.wasm.memoryLimitMegabytes` | `64` | Largest linear memory each plugin instance may grow to, in MiB (1–4096). A new limit applies when a plugin is loaded or reloaded; generator and content plugins use it at the next start |
 
-The host reads both again before each request, so
-`/tuff config tuff.plugins.wasm.enabled false` takes effect without a
-restart.
+The host reads `enabled`, `directory` and `memoryLimitMegabytes` again as
+configuration changes, so `/tuff config tuff.plugins.wasm.enabled false` takes
+effect without a restart and `/tuff plugin reload <id>` picks up a changed
+memory cap. `loginTimeoutMillis` and `eventTimeoutMillis` bound plugin calls.
 
 ## Managing plugins
 

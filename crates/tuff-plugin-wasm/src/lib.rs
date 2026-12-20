@@ -82,8 +82,36 @@ pub const DIRECTORY_KEY: &str = "tuff.plugins.wasm.directory";
 pub const LOGIN_TIMEOUT_KEY: &str = "tuff.plugins.wasm.loginTimeoutMillis";
 pub const LOGIN_FAIL_CLOSED_KEY: &str = "tuff.plugins.wasm.loginFailClosed";
 pub const EVENT_TIMEOUT_KEY: &str = "tuff.plugins.wasm.eventTimeoutMillis";
+pub const MEMORY_LIMIT_KEY: &str = "tuff.plugins.wasm.memoryLimitMegabytes";
 
-fn config_keys() -> [Key; 5] {
+const MIN_MEMORY_LIMIT_MEGABYTES: i64 = 1;
+const MAX_MEMORY_LIMIT_MEGABYTES: i64 = 4096;
+const DEFAULT_MEMORY_LIMIT_MEGABYTES: i64 = (sandbox::DEFAULT_MEMORY / (1024 * 1024)) as i64;
+
+/// The configured linear-memory cap for one plugin instance, in bytes.
+pub(crate) fn configured_memory(settings: &tuff_core::config::ConfigStore) -> usize {
+    settings
+        .get_int(MEMORY_LIMIT_KEY)
+        .filter(|mib| (MIN_MEMORY_LIMIT_MEGABYTES..=MAX_MEMORY_LIMIT_MEGABYTES).contains(mib))
+        .map_or(sandbox::DEFAULT_MEMORY, |mib| (mib as usize) << 20)
+}
+
+/// Applies the configured memory cap unless the caller supplied a custom
+/// limit (tests and embedders).
+pub(crate) fn effective_limits(
+    base: Limits,
+    settings: &tuff_core::config::ConfigStore,
+) -> Limits {
+    if base.memory != sandbox::DEFAULT_MEMORY {
+        return base;
+    }
+    Limits {
+        memory: configured_memory(settings),
+        ..base
+    }
+}
+
+fn config_keys() -> [Key; 6] {
     [
         Key::new(
             ENABLED_KEY,
@@ -117,6 +145,21 @@ fn config_keys() -> [Key; 5] {
         .validated(|value| match value {
             Value::Int(ms) if (1..=10_000).contains(ms) => Ok(()),
             _ => Err("must be between 1 and 10000".to_owned()),
+        }),
+        Key::new(
+            MEMORY_LIMIT_KEY,
+            Value::Int(DEFAULT_MEMORY_LIMIT_MEGABYTES),
+            "Largest linear memory one WebAssembly plugin instance may grow to, in megabytes (1 to 4096); loaded plugins use a new value when reloaded, generators and content at the next start",
+        )
+        .validated(|value| match value {
+            Value::Int(mib)
+                if (MIN_MEMORY_LIMIT_MEGABYTES..=MAX_MEMORY_LIMIT_MEGABYTES).contains(mib) =>
+            {
+                Ok(())
+            }
+            _ => Err(format!(
+                "must be between {MIN_MEMORY_LIMIT_MEGABYTES} and {MAX_MEMORY_LIMIT_MEGABYTES}"
+            )),
         }),
     ]
 }
@@ -248,3 +291,29 @@ impl Feature for WasmPluginsFeature {
 compile_error!("features `runtime-wasmi` and `runtime-wasmtime` are mutually exclusive");
 #[cfg(not(any(feature = "runtime-wasmi", feature = "runtime-wasmtime")))]
 compile_error!("enable exactly one of the features `runtime-wasmi` and `runtime-wasmtime`");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuff_core::config::ConfigStore;
+
+    #[test]
+    fn configured_memory_limit_applies_unless_overridden() {
+        let store = ConfigStore::new();
+        for key in config_keys() {
+            store.register(key).unwrap();
+        }
+        assert_eq!(configured_memory(&store), sandbox::DEFAULT_MEMORY);
+        store.set_text(MEMORY_LIMIT_KEY, "256").unwrap();
+        assert_eq!(configured_memory(&store), 256 << 20);
+        let base = Limits::default();
+        assert_eq!(effective_limits(base, &store).memory, 256 << 20);
+        let custom = Limits {
+            memory: 4 << 20,
+            ..base
+        };
+        assert_eq!(effective_limits(custom, &store).memory, 4 << 20);
+        assert!(store.set_text(MEMORY_LIMIT_KEY, "0").is_err());
+        assert!(store.set_text(MEMORY_LIMIT_KEY, "4097").is_err());
+    }
+}

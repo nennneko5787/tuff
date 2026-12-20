@@ -53,6 +53,9 @@ pub const FUEL_ENV: &str = "TUFF_WASM_FUEL";
 /// Default fuel per call: seconds of guest work, enough for large edits.
 pub const DEFAULT_FUEL: u64 = 5_000_000_000;
 
+/// Default largest linear memory for one plugin instance, in bytes.
+pub const DEFAULT_MEMORY: usize = 64 << 20;
+
 /// Resource caps for one plugin.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -89,7 +92,7 @@ impl Default for Limits {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(DEFAULT_FUEL),
-            memory: 64 << 20,
+            memory: DEFAULT_MEMORY,
             text: 32 << 10,
             messages: 64,
             schedules: 64,

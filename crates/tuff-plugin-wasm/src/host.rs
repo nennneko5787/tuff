@@ -229,6 +229,8 @@ pub struct WasmHost {
     startup: Mutex<Option<Startup>>,
     directory: Option<PathBuf>,
     limits: Limits,
+    /// Use [`crate::MEMORY_LIMIT_KEY`] instead of the fixed default cap.
+    memory_from_config: bool,
     menus: Arc<crate::menus::Menus>,
 }
 
@@ -237,6 +239,7 @@ impl WasmHost {
         let (requests, inbox) = mpsc::channel(QUEUE);
         let (index, index_rx) = watch::channel(Arc::new(Index::default()));
         let menus = Arc::<crate::menus::Menus>::default();
+        let memory_from_config = limits.memory == crate::sandbox::DEFAULT_MEMORY;
         Self {
             requests,
             index: index_rx,
@@ -247,6 +250,7 @@ impl WasmHost {
             })),
             directory,
             limits,
+            memory_from_config,
             menus,
         }
     }
@@ -627,13 +631,18 @@ impl tuff_core::world::services::WorldService for WasmHost {
         let Some(startup) = self.startup.lock().unwrap().take() else {
             return;
         };
+        let mut limits = self.limits;
+        if self.memory_from_config {
+            limits.memory = crate::configured_memory(&shared.config);
+        }
         let (io_queue, io_events) = mpsc::unbounded_channel();
         let actor = Actor {
             shared: shared.clone(),
             engine: sandbox::engine(),
             directory: self.directory.clone(),
             enabled: true,
-            limits: self.limits,
+            limits,
+            memory_from_config: self.memory_from_config,
             plugins: BTreeMap::new(),
             commands: HashMap::new(),
             tuff_subcommands: HashMap::new(),
@@ -714,6 +723,8 @@ struct Actor {
     directory: Option<PathBuf>,
     enabled: bool,
     limits: Limits,
+    /// Follow [`crate::MEMORY_LIMIT_KEY`] as the configuration changes.
+    memory_from_config: bool,
     plugins: BTreeMap<String, Loaded>,
     /// Command name to the plugin that owns it.
     commands: HashMap<String, String>,
@@ -885,6 +896,16 @@ impl Actor {
     /// Turning runtime plugins off unloads them all; turning them back on
     /// loads the plugin directory again.
     async fn reconfigure(&mut self) {
+        if self.memory_from_config {
+            let memory = crate::configured_memory(&self.shared.config);
+            if memory != self.limits.memory {
+                self.limits.memory = memory;
+                log::info!(
+                    "runtime plugin memory limit is now {} MB; reload or newly loaded plugins use it",
+                    memory >> 20
+                );
+            }
+        }
         let enabled = self.setting();
         if enabled == self.enabled {
             return;

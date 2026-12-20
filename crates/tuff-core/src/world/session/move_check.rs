@@ -12,8 +12,9 @@ const MAX_PACKETS_PER_TICK: i64 = 5;
 const HORIZONTAL_LIMIT: f64 = 3.0e7;
 const VERTICAL_LIMIT: f64 = 2.0e7;
 const SHRINK: f64 = 1.0e-5;
-/// Ticks a block change near the player excuses the replay: the client may
-/// have moved through what it predicted before the server's copy changed.
+/// Ticks a block change near the player excuses the replay before adding the
+/// measured round trip: the client may have moved through what it predicted
+/// before the server's copy changed.
 const BLOCK_CHANGE_GRACE: u64 = 3;
 /// Ticks a velocity given to the player stays part of what it may cover.
 const VELOCITY_MEMORY: u64 = 20;
@@ -104,7 +105,15 @@ impl PlayerSession {
         let new_box = physics::offset(old_box, delta);
         let reach = physics::expand_towards(old_box, delta);
         let mirror = &self.view.mirror;
-        if mirror.touches_unknown(reach) || mirror.changed_within(reach, BLOCK_CHANGE_GRACE) {
+        // A block change reaches a remote client a round trip later; during
+        // that window its prediction may legitimately disagree with this
+        // mirror (walking into a new block or off a removed floor). Correcting
+        // it immediately is what shows up as rubber-banding.
+        let round_trip_ticks =
+            (u64::try_from(self.net.latency_ms.max(0)).unwrap_or(0) * 2).div_ceil(50);
+        let grace = (BLOCK_CHANGE_GRACE + round_trip_ticks)
+            .min(crate::world::session::mirror::RECENT_TICKS);
+        if mirror.touches_unknown(reach) || mirror.changed_within(reach, grace) {
             return false;
         }
         let shapes = |pos| match mirror.block_at(pos) {

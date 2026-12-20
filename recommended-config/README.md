@@ -35,6 +35,9 @@
   - 高密度 mob 地域の押し合い・AI更新を軽量化する（閾値は1500）。
 - `tuff.world.entityCaps.*` をデフォルト値に戻す
   - 半減設定ではチャンク保存/読み込み時にアイテム・矢・経験値オーブが黙って削除されるため。
+- `tuff.plugins.wasm.memoryLimitMegabytes=256`（デフォルト64）
+  - Lua プラグインの wasm メモリ上限。64 MiB 超過・OOM による `wasm unreachable` trap と自動アンロードを避ける。
+  - 変更後はプラグインを reload（またはサーバー再起動）する。既に読み込まれたインスタンスの上限は変わらない。
 - `entity-broadcast-range-percentage=80`
   - 遠距離エンティティの同期負荷を軽減。
 - `max-chained-neighbor-updates=100000`

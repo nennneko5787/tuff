@@ -158,9 +158,10 @@ impl WorldgenProvider {
 
     fn scan(&self, ctx: &ProviderContext) -> Vec<Declared> {
         let (modules, grants) = modules(self.directory.as_deref(), ctx);
+        let limits = crate::effective_limits(self.limits, &ctx.settings);
         let mut declared = Vec::new();
         for (manifest, bytes) in modules {
-            let pool = Arc::new(Pool::new(bytes, self.limits));
+            let pool = Arc::new(Pool::new(bytes, limits));
             let decls = match pool.declare() {
                 Ok(decls) => decls,
                 Err(fault) => {

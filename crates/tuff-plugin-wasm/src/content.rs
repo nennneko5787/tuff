@@ -57,13 +57,13 @@ impl WasmContent {
         }
     }
 
-    fn declare(&self, wasm: &[u8]) -> Result<Option<ContentDecl>, Fault> {
+    fn declare(&self, wasm: &[u8], limits: Limits) -> Result<Option<ContentDecl>, Fault> {
         let mut runtime = Runtime::new(
             &engine(),
             crate::wit::schema(),
             wasm,
             Stub,
-            self.limits,
+            limits,
             bounds(),
         )?;
         if !runtime.exports(bindings::CONTENT_DECLARE_CONTENT) {
@@ -76,9 +76,10 @@ impl WasmContent {
 impl ContentProvider for WasmContent {
     fn attach(&self, ctx: &ProviderContext) {
         let (modules, grants) = modules(self.directory.as_deref(), ctx);
+        let limits = crate::effective_limits(self.limits, &ctx.settings);
         let mut declared = Vec::new();
         for (manifest, bytes) in modules {
-            let decl = match self.declare(&bytes) {
+            let decl = match self.declare(&bytes, limits) {
                 Ok(Some(decl)) => decl,
                 Ok(None) => continue,
                 Err(fault) => {

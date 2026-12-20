@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::io::{ErrorKind, IoSlice};
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use bytes::{Bytes, BytesMut};
@@ -21,10 +20,6 @@ const READ_CHUNK: usize = 4096;
 /// chunk frames cannot block a worker on a huge synchronous encrypt+write or
 /// sit in front of a keep-alive for long.
 const WRITE_BATCH_BYTES: usize = 128 * 1024;
-/// How long the writer waits for more frames after the first one arrives, so
-/// a tick's burst of small entity/event packets becomes one socket write
-/// instead of one TCP segment per packet.
-const WRITE_LINGER: Duration = Duration::from_millis(1);
 /// Cipher work at or above this many bytes runs on the blocking pool instead
 /// of occupying an async worker shared with the game's actors.
 const ENCRYPT_OFFLOAD_BYTES: usize = 32 * 1024;
@@ -400,11 +395,11 @@ impl ConnectionWriter {
     /// [`ConnectionWriter::pump_outbound`] that also returns once `stop` has
     /// resolved and everything queued before it has been written.
     ///
-    /// Batches are bounded by both frame count and payload bytes, and a
-    /// newly arrived frame is held for a very short linger so the rest of
-    /// the same tick's burst leaves in one socket write. The waiting-bytes
-    /// cap is tracked in O(1) as frames arrive, so a client that stops
-    /// reading is dropped without quadratic bookkeeping.
+    /// Batches are bounded by both frame count and payload bytes, and the
+    /// waiting-bytes cap is tracked in O(1) as frames arrive, so a client
+    /// that stops reading is dropped without quadratic bookkeeping. Frames
+    /// already queued are coalesced without waiting for more: an artificial
+    /// linger adds timer jitter to every gameplay packet and keep-alive.
     pub async fn pump_outbound_until(
         &mut self,
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<Bytes>,
@@ -433,7 +428,6 @@ impl ConnectionWriter {
         loop {
             batch.clear();
             let mut batch_bytes = 0usize;
-            let mut fresh = false;
             // First take frames that arrived while the last batch was being
             // written, preserving their order.
             while batch.len() < batch_size {
@@ -468,7 +462,6 @@ impl ConnectionWriter {
                 }
                 batch_bytes = first.len();
                 batch.push(first);
-                fresh = pending.is_empty();
             }
             // Coalesce frames already queued, up to the batch caps, only when
             // no older frame is waiting in `pending` (order must be kept).
@@ -497,51 +490,6 @@ impl ConnectionWriter {
                         Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                             closed = true;
                             break;
-                        }
-                    }
-                }
-                // Add a short linger so frames produced in the same tick
-                // leave together; skip it when a batch is already full or a
-                // backlog is waiting.
-                if fresh
-                    && !closed
-                    && batch.len() < batch_size
-                    && batch_bytes < WRITE_BATCH_BYTES
-                {
-                    let _linger = tuff_timings::timer!("net.linger");
-                    let deadline = tokio::time::Instant::now() + WRITE_LINGER;
-                    loop {
-                        let received = tokio::select! {
-                            received = rx.recv() => received,
-                            _ = tokio::time::sleep_until(deadline) => break,
-                        };
-                        match received {
-                            Some(frame) => {
-                                if frame.is_empty() {
-                                    continue;
-                                }
-                                if batch.len() >= batch_size
-                                    || batch_bytes + frame.len() > WRITE_BATCH_BYTES
-                                {
-                                    pending_bytes += frame.len();
-                                    pending.push_back(frame);
-                                    if pending_bytes + batch_bytes > limit {
-                                        return Pumped::Overflow(pending_bytes + batch_bytes);
-                                    }
-                                    break;
-                                }
-                                batch_bytes += frame.len();
-                                batch.push(frame);
-                                if batch.len() >= batch_size
-                                    || batch_bytes >= WRITE_BATCH_BYTES
-                                {
-                                    break;
-                                }
-                            }
-                            None => {
-                                closed = true;
-                                break;
-                            }
                         }
                     }
                 }

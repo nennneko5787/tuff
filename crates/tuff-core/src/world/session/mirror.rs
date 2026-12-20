@@ -41,11 +41,19 @@ impl ChunkMirror {
     pub(super) fn clear(&mut self) {
         self.predicted.clear();
         self.chunks.clear();
+        self.recent.clear();
     }
 
     fn forget_predictions_in(&mut self, pos: ChunkPos) {
         self.predicted
             .retain(|(_, at, _)| ChunkPos::of_block(*at) != pos);
+    }
+
+    fn mark_recent(&mut self, pos: BlockPos) {
+        if self.recent.len() >= RECENT_CAP {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((self.clock, pos));
     }
 
     pub fn apply(&mut self, pos: ChunkPos, changes: &[(BlockPos, BlockState)]) {
@@ -54,10 +62,7 @@ impl ChunkMirror {
             self.predicted
                 .retain(|(_, at, _)| !changes.iter().any(|(changed, _)| changed == at));
             for (at, _) in changes {
-                if self.recent.len() >= RECENT_CAP {
-                    self.recent.pop_front();
-                }
-                self.recent.push_back((self.clock, *at));
+                self.mark_recent(*at);
             }
         }
     }
@@ -141,6 +146,10 @@ impl ChunkMirror {
             let (_, pos, state) = self.predicted.remove(index);
             if let Some(chunk) = self.chunks.get_mut(&ChunkPos::of_block(pos)) {
                 apply_changes(chunk, &[(pos, state)]);
+                // The client may have predicted the rejected state and keep
+                // standing on or moving against it until the correction
+                // packet reaches it a round trip later.
+                self.mark_recent(pos);
             }
         }
     }
