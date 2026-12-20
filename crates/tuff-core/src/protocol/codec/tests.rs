@@ -575,6 +575,7 @@ fn display_components_round_trip_on_the_wire() {
     };
     other.insert("minecraft:custom_model_data", data.to_nbt());
     let display = TooltipDisplay {
+        split_lines: false,
         hide_tooltip: true,
         hidden: vec![DataComponentType::Lore],
     };
@@ -626,6 +627,41 @@ fn display_components_round_trip_on_the_wire() {
 
 #[tuff_core::watchdog]
 #[test]
+fn tooltip_display_writes_split_lines_before_hide_tooltip() {
+    use tuff_item::item::display::TooltipDisplay;
+    let mut stack = ItemStack::mint(Item::Paper, 1, MintReason::Test);
+    let display = TooltipDisplay {
+        split_lines: false,
+        hide_tooltip: true,
+        hidden: vec![DataComponentType::Lore],
+    };
+    stack
+        .components
+        .other
+        .insert("minecraft:tooltip_display", display.to_nbt());
+    let mut w = PacketWriter::new();
+    w.write_item_template(stack.view());
+    let mut r = reader(w);
+    assert_eq!(r.read_var_int().unwrap(), Item::Paper.id() as i32);
+    assert_eq!(r.read_var_int().unwrap(), 1);
+    assert_eq!(r.read_var_int().unwrap(), 1, "one added component");
+    assert_eq!(r.read_var_int().unwrap(), 0, "no removed components");
+    assert_eq!(
+        r.read_var_int().unwrap(),
+        DataComponentType::TooltipDisplay.id() as i32
+    );
+    assert!(!r.read_bool().unwrap(), "split_lines comes first");
+    assert!(r.read_bool().unwrap(), "then hide_tooltip");
+    assert_eq!(r.read_var_int().unwrap(), 1);
+    assert_eq!(
+        r.read_var_int().unwrap(),
+        DataComponentType::Lore.id() as i32
+    );
+    assert_eq!(r.remaining(), 0);
+}
+
+#[tuff_core::watchdog]
+#[test]
 fn display_component_reads_are_bounded() {
     let payload = |kind: DataComponentType, body: &dyn Fn(&mut PacketWriter)| {
         let mut w = PacketWriter::new();
@@ -642,6 +678,7 @@ fn display_component_reads_are_bounded() {
     );
     assert!(
         payload(DataComponentType::TooltipDisplay, &|w| {
+            w.write_bool(true);
             w.write_bool(false);
             w.write_var_int(1);
             w.write_var_int(i32::MAX);

@@ -208,6 +208,7 @@ impl WriteExt for PacketWriter {
                 }
             }
             NetworkComponent::TooltipDisplay(display) => {
+                self.write_bool(display.split_lines);
                 self.write_bool(display.hide_tooltip);
                 self.write_var_int(display.hidden.len() as i32);
                 for kind in &display.hidden {

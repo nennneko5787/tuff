@@ -328,6 +328,7 @@ impl ReadExt for PacketReader {
                 NetworkComponent::CustomModelData(data)
             }
             DataComponentType::TooltipDisplay => {
+                let split_lines = self.read_bool()?;
                 let hide_tooltip = self.read_bool()?;
                 let len = self.read_var_int()?;
                 if !(0..=tuff_item::item::display::MAX_DISPLAY_ENTRIES as i32).contains(&len) {
@@ -345,6 +346,7 @@ impl ReadExt for PacketReader {
                     }
                 }
                 NetworkComponent::TooltipDisplay(tuff_item::item::display::TooltipDisplay {
+                    split_lines,
                     hide_tooltip,
                     hidden,
                 })

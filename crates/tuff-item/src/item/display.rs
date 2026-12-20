@@ -193,17 +193,32 @@ impl ModelData {
     }
 }
 
-/// `tooltip_display`: hides the whole tooltip or the lines of some
-/// components.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// `tooltip_display`: splits tooltips over lines, hides the whole tooltip
+/// or hides some component lines.
+#[derive(Debug, Clone, PartialEq)]
 pub struct TooltipDisplay {
+    pub split_lines: bool,
     pub hide_tooltip: bool,
     pub hidden: Vec<DataComponentType>,
+}
+
+impl Default for TooltipDisplay {
+    fn default() -> Self {
+        Self {
+            split_lines: true,
+            hide_tooltip: false,
+            hidden: Vec::new(),
+        }
+    }
 }
 
 impl TooltipDisplay {
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
         let nbt = tag.as_compound()?;
+        let split_lines = match nbt.get("split_lines") {
+            Some(flag) => flag.as_bool()?,
+            None => true,
+        };
         let hide_tooltip = match nbt.get("hide_tooltip") {
             Some(flag) => flag.as_bool()?,
             None => false,
@@ -218,6 +233,7 @@ impl TooltipDisplay {
             }
         }
         (hidden.len() <= MAX_DISPLAY_ENTRIES).then_some(Self {
+            split_lines,
             hide_tooltip,
             hidden,
         })
@@ -225,6 +241,9 @@ impl TooltipDisplay {
 
     pub fn to_nbt(&self) -> Tag {
         let mut nbt = Compound::new();
+        if !self.split_lines {
+            nbt.insert("split_lines", false);
+        }
         if self.hide_tooltip {
             nbt.insert("hide_tooltip", true);
         }
@@ -244,6 +263,9 @@ impl TooltipDisplay {
 
     pub fn canon(&self) -> Canon {
         let mut fields = Vec::new();
+        if !self.split_lines {
+            fields.push(("split_lines".to_owned(), Canon::Bool(false)));
+        }
         if self.hide_tooltip {
             fields.push(("hide_tooltip".to_owned(), Canon::Bool(true)));
         }
@@ -350,6 +372,7 @@ mod tests {
                 N::TooltipDisplay(TooltipDisplay {
                     hide_tooltip: true,
                     hidden: vec![DataComponentType::Lore],
+                    ..Default::default()
                 }),
                 1370755610,
             ),
@@ -365,8 +388,24 @@ mod tests {
         let display = TooltipDisplay {
             hide_tooltip: false,
             hidden: vec![DataComponentType::Lore, DataComponentType::Enchantments],
+            ..Default::default()
         };
         assert_eq!(TooltipDisplay::from_nbt(&display.to_nbt()), Some(display));
+        let split = TooltipDisplay {
+            split_lines: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            split
+                .to_nbt()
+                .as_compound()
+                .and_then(|nbt| nbt.get_bool("split_lines")),
+            Some(false),
+            "a non-default split_lines is stored"
+        );
+        assert_eq!(TooltipDisplay::from_nbt(&split.to_nbt()), Some(split));
+        let legacy = Tag::Compound(Compound::new());
+        assert!(TooltipDisplay::from_nbt(&legacy).unwrap().split_lines);
         let short = Tag::Compound(Compound::new().with(
             "hidden_components",
             Tag::List(vec![Tag::String("lore".into()), Tag::String("lore".into())]),
